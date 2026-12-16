@@ -1,11 +1,20 @@
 #pragma header
 uniform sampler2D mapTex;
+uniform sampler2D modelDataTex;
+uniform sampler2D playerSkinTex;
+uniform sampler2D weaponSkinTex;
 uniform vec4 uCam;    // x, y (tiles), yaw, pitch
 uniform vec4 uSt;     // time, eye height, recoil kick, weapon (0 pistol,1 rifle,2 shotgun,3 sniper)
-uniform vec4 uView;   // gun bob side, gun bob up, view team (0 raiders, 1 defenders), 0
+uniform vec4 uView;   // gun bob side, gun bob up, view team (0 raiders, 1 defenders), GoldSrc meshes enabled
 uniform vec4 uFx;     // damage flash, muzzle flash, dead (0/1), bomb pulse
 uniform vec4 uBomb;   // x, y, active, 0
 uniform vec4 uSite;   // ax, ay, bx, by
+uniform vec4 uPlayerInfo0; uniform vec4 uPlayerInfo1;
+uniform vec4 uWeaponMeshInfo0; uniform vec4 uWeaponMeshInfo1;
+uniform vec4 uWeaponMeshInfo2; uniform vec4 uWeaponMeshInfo3;
+uniform vec4 uWeaponFrameBase;
+uniform vec4 uWeaponAnim; // frame A, frame B, blend, unused
+uniform vec4 uWeaponScreenBounds; // min/max screen-right and screen-up slopes
 uniform vec4 uP0a; uniform vec4 uP0b;
 uniform vec4 uP1a; uniform vec4 uP1b;
 uniform vec4 uP2a; uniform vec4 uP2b;
@@ -149,6 +158,182 @@ bool boxHit(vec3 lo, vec3 ld, vec3 mn, vec3 mx, inout float tb, inout vec3 nrm) 
     return true;
 }
 
+vec2 readModelPair(float pairIndex) {
+    vec2 p = vec2(mod(pairIndex, 1024.0), floor(pairIndex / 1024.0));
+    vec3 c = floor(texture2D(modelDataTex, (p + 0.5) / 1024.0).rgb * 255.0 + 0.5);
+    return vec2(c.r * 16.0 + floor(c.g / 16.0), mod(c.g, 16.0) * 256.0 + c.b);
+}
+
+vec3 decodeModelPosition3(vec3 value) {
+    return value * (8.0 / 4095.0) - 4.0;
+}
+
+bool modelBoundsHit(vec3 ro, vec3 rd, vec3 mn, vec3 mx, float maxT) {
+    vec3 safeRd = vec3(
+        abs(rd.x) < 1e-6 ? (rd.x < 0.0 ? -1e-6 : 1e-6) : rd.x,
+        abs(rd.y) < 1e-6 ? (rd.y < 0.0 ? -1e-6 : 1e-6) : rd.y,
+        abs(rd.z) < 1e-6 ? (rd.z < 0.0 ? -1e-6 : 1e-6) : rd.z
+    );
+    vec3 inv = 1.0 / safeRd;
+    vec3 t0 = (mn - ro) * inv, t1 = (mx - ro) * inv;
+    vec3 tmin = min(t0, t1), tmax = max(t0, t1);
+    float tn = max(max(tmin.x, tmin.y), tmin.z);
+    float tf = min(min(tmax.x, tmax.y), tmax.z);
+    return tf >= max(tn, 0.0) && tn < maxT;
+}
+
+bool modelTriangleHit(vec3 ro, vec3 rd, vec3 v0, vec3 v1, vec3 v2, float maxT,
+    out float hitT, out vec3 barycentric, out vec3 normal) {
+    vec3 e1 = v1 - v0, e2 = v2 - v0;
+    vec3 p = cross(rd, e2);
+    float det = dot(e1, p);
+    if (abs(det) < 1e-7) return false;
+    float invDet = 1.0 / det;
+    vec3 fromV0 = ro - v0;
+    float u = dot(fromV0, p) * invDet;
+    if (u < 0.0 || u > 1.0) return false;
+    vec3 q = cross(fromV0, e1);
+    float v = dot(rd, q) * invDet;
+    if (v < 0.0 || u + v > 1.0) return false;
+    float t = dot(e2, q) * invDet;
+    if (t <= 0.0 || t >= maxT) return false;
+    hitT = t;
+    barycentric = vec3(1.0 - u - v, u, v);
+    normal = normalize(cross(e1, e2));
+    if (dot(normal, rd) > 0.0) normal = -normal;
+    return true;
+}
+
+bool traceGoldSrcMesh(vec3 ro, vec3 rd, vec4 info, float maxT,
+    out float hitT, out vec2 hitUv, out vec3 hitNormal) {
+    hitT = maxT;
+    hitUv = vec2(0.0);
+    hitNormal = vec3(0.0, 0.0, 1.0);
+    float node = 0.0;
+    bool found = false;
+    for (int visit = 0; visit < 512; visit++) {
+        if (node >= info.y) break;
+        float record = info.x + node * 5.0;
+        vec2 p0 = readModelPair(record);
+        vec2 p1 = readModelPair(record + 1.0);
+        vec2 p2 = readModelPair(record + 2.0);
+        vec2 boundsMeta = readModelPair(record + 3.0);
+        float escape = readModelPair(record + 4.0).x;
+        vec3 mn = decodeModelPosition3(vec3(p0.x, p0.y, p1.x));
+        vec3 mx = decodeModelPosition3(vec3(p1.y, p2.x, p2.y));
+        if (!modelBoundsHit(ro, rd, mn, mx, hitT)) {
+            node = escape;
+            continue;
+        }
+        float firstTriangle = boundsMeta.x;
+        float triangleCount = boundsMeta.y;
+        if (triangleCount < 0.5) {
+            node += 1.0;
+            continue;
+        }
+        for (int leafTriangle = 0; leafTriangle < 8; leafTriangle++) {
+            if (float(leafTriangle) >= triangleCount) break;
+            float tri = info.z + (firstTriangle + float(leafTriangle)) * 8.0;
+            vec2 t0 = readModelPair(tri);
+            vec2 t1 = readModelPair(tri + 1.0);
+            vec2 t2 = readModelPair(tri + 2.0);
+            vec2 t3 = readModelPair(tri + 3.0);
+            vec2 t4 = readModelPair(tri + 4.0);
+            vec2 t5 = readModelPair(tri + 5.0);
+            vec2 t6 = readModelPair(tri + 6.0);
+            vec2 t7 = readModelPair(tri + 7.0);
+            vec3 v0 = decodeModelPosition3(vec3(t0.x, t0.y, t1.x));
+            vec3 v1 = decodeModelPosition3(vec3(t2.y, t3.x, t3.y));
+            vec3 v2 = decodeModelPosition3(vec3(t5.x, t5.y, t6.x));
+            float triangleT;
+            vec3 barycentric, normal;
+            if (modelTriangleHit(ro, rd, v0, v1, v2, hitT, triangleT, barycentric, normal)) {
+                vec2 uv0 = vec2(t1.y, t2.x) / 4095.0;
+                vec2 uv1 = t4 / 4095.0;
+                vec2 uv2 = vec2(t6.y, t7.x) / 4095.0;
+                hitT = triangleT;
+                hitUv = uv0 * barycentric.x + uv1 * barycentric.y + uv2 * barycentric.z;
+                hitNormal = normal;
+                found = true;
+            }
+        }
+        node = escape;
+    }
+    return found;
+}
+
+bool traceGoldSrcAnimatedMesh(vec3 ro, vec3 rd, vec4 info, float frameBase, vec4 animation,
+    float maxT, out float hitT, out vec2 hitUv, out vec3 hitNormal) {
+    hitT = maxT;
+    hitUv = vec2(0.0);
+    hitNormal = vec3(0.0, 0.0, 1.0);
+    float node = 0.0;
+    bool found = false;
+    for (int visit = 0; visit < 512; visit++) {
+        if (node >= info.y) break;
+        float record = info.x + node * 5.0;
+        vec2 p0 = readModelPair(record);
+        vec2 p1 = readModelPair(record + 1.0);
+        vec2 p2 = readModelPair(record + 2.0);
+        vec2 boundsMeta = readModelPair(record + 3.0);
+        float escape = readModelPair(record + 4.0).x;
+        vec3 mn = decodeModelPosition3(vec3(p0.x, p0.y, p1.x));
+        vec3 mx = decodeModelPosition3(vec3(p1.y, p2.x, p2.y));
+        if (!modelBoundsHit(ro, rd, mn, mx, hitT)) {
+            node = escape;
+            continue;
+        }
+        float firstTriangle = boundsMeta.x;
+        float triangleCount = boundsMeta.y;
+        if (triangleCount < 0.5) {
+            node += 1.0;
+            continue;
+        }
+        for (int leafTriangle = 0; leafTriangle < 8; leafTriangle++) {
+            if (float(leafTriangle) >= triangleCount) break;
+            float triangleIndex = firstTriangle + float(leafTriangle);
+            float frameA = frameBase + animation.x * info.w * 5.0 + triangleIndex * 5.0;
+            float frameB = frameBase + animation.y * info.w * 5.0 + triangleIndex * 5.0;
+            vec2 a0 = readModelPair(frameA);
+            vec2 a1 = readModelPair(frameA + 1.0);
+            vec2 a2 = readModelPair(frameA + 2.0);
+            vec2 a3 = readModelPair(frameA + 3.0);
+            vec2 a4 = readModelPair(frameA + 4.0);
+            vec3 v0a = decodeModelPosition3(vec3(a0.x, a0.y, a1.x));
+            vec3 v1a = decodeModelPosition3(vec3(a1.y, a2.x, a2.y));
+            vec3 v2a = decodeModelPosition3(vec3(a3.x, a3.y, a4.x));
+            vec3 v0 = v0a, v1 = v1a, v2 = v2a;
+            if (uView.w >= 1.5) {
+                vec2 b0 = readModelPair(frameB);
+                vec2 b1 = readModelPair(frameB + 1.0);
+                vec2 b2 = readModelPair(frameB + 2.0);
+                vec2 b3 = readModelPair(frameB + 3.0);
+                vec2 b4 = readModelPair(frameB + 4.0);
+                vec3 v0b = decodeModelPosition3(vec3(b0.x, b0.y, b1.x));
+                vec3 v1b = decodeModelPosition3(vec3(b1.y, b2.x, b2.y));
+                vec3 v2b = decodeModelPosition3(vec3(b3.x, b3.y, b4.x));
+                v0 = mix(v0a, v0b, animation.z);
+                v1 = mix(v1a, v1b, animation.z);
+                v2 = mix(v2a, v2b, animation.z);
+            }
+            float triangleT;
+            vec3 barycentric, normal;
+            if (modelTriangleHit(ro, rd, v0, v1, v2, hitT, triangleT, barycentric, normal)) {
+                float uvRecord = info.z + triangleIndex * 3.0;
+                vec2 uv0 = readModelPair(uvRecord) / 4095.0;
+                vec2 uv1 = readModelPair(uvRecord + 1.0) / 4095.0;
+                vec2 uv2 = readModelPair(uvRecord + 2.0) / 4095.0;
+                hitT = triangleT;
+                hitUv = uv0 * barycentric.x + uv1 * barycentric.y + uv2 * barycentric.z;
+                hitNormal = normal;
+                found = true;
+            }
+        }
+        node = escape;
+    }
+    return found;
+}
+
 void tracePlayer(vec4 a, vec4 b, vec3 ro, vec3 rd, inout float tBest, inout vec3 col) {
     if (b.x < -0.5) return;
     vec2 rel = ro.xy - a.xy;
@@ -159,7 +344,28 @@ void tracePlayer(vec4 a, vec4 b, vec3 ro, vec3 rd, inout float tBest, inout vec3
     if (tc > 0.0) { vec2 cp = rel + dh * tc; if (dot(cp, cp) > 0.62 && d2 > 0.62) return; }
     vec2 f = vec2(cos(a.z), sin(a.z));
     vec2 r = vec2(-f.y, f.x);
-    vec3 lo = vec3(dot(rel, f), dot(rel, r), ro.z);
+    if (uView.w > 0.5) {
+        float meshRange = uView.w < 1.5 ? 10.0 : (uView.w < 2.5 ? 24.0 : 70.0);
+        if (d2 < meshRange * meshRange) {
+            vec3 localRo = vec3(dot(rel, f), dot(rel, r), ro.z - b.w);
+            vec3 localRd = vec3(dot(rd.xy, f), dot(rd.xy, r), rd.z);
+            vec4 modelInfo = b.x > 0.5 ? uPlayerInfo1 : uPlayerInfo0;
+            float modelT;
+            vec2 modelUv;
+            vec3 modelNormal;
+            if (traceGoldSrcMesh(localRo, localRd, modelInfo, tBest, modelT, modelUv, modelNormal)) {
+                vec4 texel = texture2D(playerSkinTex, modelUv);
+                vec3 normalWorld = vec3(f * modelNormal.x + r * modelNormal.y, modelNormal.z);
+                float lighting = 0.60 + 0.40 * max(dot(normalWorld, normalize(toSun)), 0.0);
+                col = texel.rgb * lighting;
+                if (b.z > 0.5) col = mix(col, vec3(1.0), 0.8);
+                tBest = modelT;
+            }
+            return;
+        }
+    }
+
+    vec3 lo = vec3(dot(rel, f), dot(rel, r), ro.z - b.w);
     vec3 ld = vec3(dot(rd.xy, f), dot(rd.xy, r), rd.z);
     float tb = tBest;
     vec3 n = vec3(0.0), nn = vec3(0.0);
@@ -198,13 +404,24 @@ float contactShadow(vec4 a, vec4 b, vec2 p) {
 }
 
 void traceBullet(vec4 B, vec3 ro, vec3 rd, float tBest, inout vec3 add) {
-    if (B.w < 0.5) return;
-    vec3 oc = B.xyz - ro;
-    float tc = dot(oc, rd);
-    if (tc < 0.05 || tc > tBest) return;
-    float d2 = dot(oc, oc) - tc * tc;
-    vec3 tc3 = B.w > 1.5 ? vec3(0.35, 0.65, 1.0) : vec3(1.0, 0.6, 0.2);
-    add += tc3 * (0.010 / (d2 + 0.006)) * 0.5 + vec3(1.0, 0.95, 0.8) * step(d2, 0.0040) * 1.2;
+    vec3 start = vec3(B.xy, 1.25);
+    vec3 segment = vec3(B.zw, 1.25) - start;
+    float segmentLength2 = dot(segment, segment);
+    if (segmentLength2 < 1e-6) return;
+    vec3 fromStart = ro - start;
+    float raySegment = dot(rd, segment);
+    float rayFromStart = dot(rd, fromStart);
+    float segmentFromStart = dot(segment, fromStart);
+    float denominator = segmentLength2 - raySegment * raySegment;
+    float segmentT = abs(denominator) < 1e-6
+        ? clamp(-segmentFromStart / segmentLength2, 0.0, 1.0)
+        : clamp((segmentFromStart - raySegment * rayFromStart) / denominator, 0.0, 1.0);
+    vec3 closestOnSegment = start + segment * segmentT;
+    float rayT = dot(closestOnSegment - ro, rd);
+    if (rayT < 0.05 || rayT > tBest) return;
+    vec3 delta = ro + rd * rayT - closestOnSegment;
+    float distance2 = dot(delta, delta);
+    add += vec3(1.0, 0.82, 0.42) * (0.24 * exp(-distance2 * 4200.0) + 0.035 * exp(-distance2 * 380.0));
 }
 
 vec3 weaponView(vec3 rv, float wid, vec3 teamC, out float hit, out float depth) {
@@ -412,11 +629,30 @@ void main() {
     col = mix(col, hazeCol * 0.95, fog * (kind < 0.5 ? 0.0 : 1.0));
 
     // ---- first person weapon -------------------------------------------------------------------------------------------
-    vec3 teamV = uView.z > 0.5 ? vec3(0.22, 0.48, 0.95) : vec3(0.95, 0.48, 0.14);
     vec3 rv = normalize(vec3(1.0, sc.x, sc.y));
-    float whit, wdepth;
-    vec3 wc = weaponView(rv, uSt.w, teamV, whit, wdepth);
-    if (whit > 0.5 && uFx.z < 0.5) col = wc;
+    if (uView.w > 0.5) {
+        vec4 weaponInfo = uSt.w < 0.5 ? uWeaponMeshInfo0 : (uSt.w < 1.5 ? uWeaponMeshInfo1 :
+            (uSt.w < 2.5 ? uWeaponMeshInfo2 : uWeaponMeshInfo3));
+        float frameBase = uSt.w < 0.5 ? uWeaponFrameBase.x : (uSt.w < 1.5 ? uWeaponFrameBase.y :
+            (uSt.w < 2.5 ? uWeaponFrameBase.z : uWeaponFrameBase.w));
+        float weaponT;
+        vec2 weaponUv;
+        vec3 weaponNormal;
+        if (uFx.z < 0.5 && sc.x >= uWeaponScreenBounds.x && sc.x <= uWeaponScreenBounds.y &&
+            sc.y >= uWeaponScreenBounds.z && sc.y <= uWeaponScreenBounds.w) {
+            if (traceGoldSrcAnimatedMesh(vec3(0.0), rv, weaponInfo, frameBase,
+                uWeaponAnim, 99.0, weaponT, weaponUv, weaponNormal)) {
+                vec4 texel = texture2D(weaponSkinTex, weaponUv);
+                float lighting = 0.72 + 0.28 * max(dot(weaponNormal, normalize(vec3(-0.3, -0.5, 0.8))), 0.0);
+                col = texel.rgb * lighting;
+            }
+        }
+    } else {
+        vec3 teamV = uView.z > 0.5 ? vec3(0.22, 0.48, 0.95) : vec3(0.95, 0.48, 0.14);
+        float whit, wdepth;
+        vec3 wc = weaponView(rv, uSt.w, teamV, whit, wdepth);
+        if (whit > 0.5 && uFx.z < 0.5) col = wc;
+    }
     // muzzle flash
     if (uFx.y > 0.01 && uFx.z < 0.5) {
         float mzx = uSt.w < 0.5 ? 0.86 : (uSt.w < 1.5 ? 1.38 : (uSt.w < 2.5 ? 1.14 : 1.44));

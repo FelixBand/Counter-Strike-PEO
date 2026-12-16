@@ -1,14 +1,14 @@
 -- This is a Counter-Strike clone made in Psych Online as a cool experiment as to what Psych Online can do.
 -- Silent 4 minute "song" = lobby + shared clock; everything FNF is hidden and the whole 3D view is ONE fragment shader
--- (shaders/cs3d.frag): a GPU raycaster over the tile map (walls/crates/containers with different heights, textured floor with
--- baked sun shadows, sky, soldiers made of 3D boxes, first person weapon, tracers). The game logic below stays 2D.
+-- (shaders/cs3d_v2.frag): a GPU raycaster over the tile map (walls/crates/containers with different heights, textured floor with
+-- baked sun shadows, GoldSrc mesh soldiers and animated weapons, hitscan tracers). Movement and collision remain 2D.
 --   BF side = Defenders (blue), Opponent side = Raiders (orange). Alone in a room you get bots.
 -- Raiders arm the charge on site A or B (hold E), Defenders disarm it (hold E) or eliminate the raiders.
 --
 -- Networking (no server code): every player simulates their own character and broadcasts through the built-in "charPlay"
 -- message (relayed to everyone WITH the sender's id; swallowed with Function_Stop). Messages (prefix BL|):
 --   S|x|y|yaw|hp|alive|weapon|team|kills|deaths     own state, 15x/s
---   F|weapon|x|y|yaw|songMs|seed                    a shot (everybody simulates the bullets; spread comes from the seed)
+--   F|weapon|x|y|yaw|songMs|seed|pitch               a shot (everybody traces the same hitscan)
 --   K|killerSid|weapon                              "I died" (the victim decides about hits)
 --   P|x|y|songMs   charge armed          D|   charge disarmed
 --   G|phase|round|phaseMs|scoreT|scoreCT|winner|reason|planted|plantMs|bx|by|defused   round state from the "authority"
@@ -17,7 +17,7 @@
 -- ===== tuning ==============================================================================================================
 local TS = 40                         -- tile size in px
 local VIEW_W, VIEW_H = 1280, 720
-local SHIP_R, BULLET_R = 14, 3
+local SHIP_R = 14
 local BASE_SPEED = 235
 local MAX_HP = 100
 local FREEZE_MS, ROUND_MS, OVER_MS = 4000, 100000, 4500
@@ -28,16 +28,56 @@ local WIN_ROUNDS = 6                  -- first team to this many rounds wins the
 local MATCH_END_MS = 232000
 local VIEW_RANGE = 1000               -- how far a teammate can spot an enemy for the minimap radar (needs line of sight)
 local SEND_DT = 1 / 15
-local MAX_BULLETS, MAX_FX = 120, 24
+local MAX_TRACERS, MAX_FX = 120, 24
 local BOTS_PER_TEAM = 3               -- when you're alone: you + bots vs bots
 local PREFIX = 'BL|'
 local COLOR_T, COLOR_CT = 'FFA640', '5AA9FF'
+local JUMP_SPEED, GRAVITY = 4.8, 12
+local FOOTSTEP_DISTANCE = 78
+local renderQuality = 2
+local renderQualityNames = { 'Low', 'Balanced', 'High' }
 
 local weapons = {
-    { name = 'PISTOL',  cd = 0.30, dmg = 25,  speed = 1300, range = 950,  pellets = 1, spread = 0.025, auto = false, move = 1.00 },
-    { name = 'RIFLE',   cd = 0.10, dmg = 17,  speed = 1500, range = 1100, pellets = 1, spread = 0.060, auto = true,  move = 0.92 },
-    { name = 'SHOTGUN', cd = 0.80, dmg = 15,  speed = 1100, range = 520,  pellets = 6, spread = 0.200, auto = false, move = 0.97 },
-    { name = 'SNIPER',  cd = 1.40, dmg = 100, speed = 2600, range = 2300, pellets = 1, spread = 0.000, auto = false, move = 0.78 },
+    { name = 'USP',   model = 'cstrike/models/v_usp.mdl',   sound = 'cstrike/weapons/usp1',   cd = 0.30, dmg = 25, range = 950,  pellets = 1, spread = 0.025, recoil = 0.012, auto = false, move = 1.00, mag = 12, reserve = 100 },
+    { name = 'AK-47', model = 'cstrike/models/v_ak47.mdl',  sound = 'cstrike/weapons/ak47-1', cd = 0.10, dmg = 17, range = 1100, pellets = 1, spread = 0.060, recoil = 0.018, auto = true,  move = 0.92, mag = 30, reserve = 90 },
+    { name = 'M3',    model = 'cstrike/models/v_m3.mdl',   sound = 'cstrike/weapons/m3-1',   cd = 0.80, dmg = 15, range = 520,  pellets = 6, spread = 0.200, recoil = 0.025, auto = false, move = 0.97, mag = 8, reserve = 32 },
+    { name = 'AWP',   model = 'cstrike/models/v_awp.mdl',  sound = 'cstrike/weapons/awp1',   cd = 1.40, dmg = 100, range = 2300, pellets = 1, spread = 0.000, recoil = 0.035, auto = false, move = 0.78, mag = 10, reserve = 30 },
+}
+local weaponClips = {
+    { idle = { 0, 8, 11, 16, true }, shoot = { 8, 8, 31, 30 }, reload = { 16, 12, 101, 37 }, draw = { 28, 7, 49, 48 } },
+    { idle = { 0, 8, 17, 30, true }, shoot = { 8, 8, 17, 20 }, reload = { 16, 12, 91, 37 }, draw = { 28, 7, 31, 30 } },
+    {
+        idle = { 0, 8, 11, 12, true }, shoot = { 8, 8, 38, 32 }, draw = { 16, 7, 31, 30 },
+        reloadStart = { 23, 4, 16, 30 }, reloadInsert = { 27, 8, 28, 65 }, reloadEnd = { 35, 7, 34, 38 },
+    },
+    { idle = { 0, 8, 9, 16, true }, shoot = { 8, 8, 42, 35 }, reload = { 16, 12, 88, 30 }, draw = { 28, 7, 31, 30 } },
+}
+local weaponScreenBounds = {
+    {
+        idle = { -0.22631, 0.54503, -0.29386, 0.00231 }, shoot = { -0.23356, 0.54704, -0.30021, 0.08230 },
+        reload = { -0.23857, 0.60251, -0.47689, 0.12532 }, draw = { -0.27149, 0.55714, -0.82338, 0.16871 },
+    },
+    {
+        idle = { -0.38746, 0.69701, -0.34905, -0.01899 }, shoot = { -0.43752, 0.69701, -0.35333, -0.00662 },
+        reload = { -0.40933, 0.76479, -0.43495, 0.10908 }, draw = { -0.45163, 0.69701, -1.33813, 0.04190 },
+    },
+    {
+        idle = { -0.33144, 0.64300, -0.29759, -0.01642 }, shoot = { -0.39143, 0.64087, -0.67164, 0.20681 },
+        draw = { -0.40590, 0.64300, -0.74218, -0.01520 },
+        reloadStart = { -0.35474, 0.64087, -0.49202, 0.28201 },
+        reloadInsert = { -0.36456, 0.41217, -0.49202, 0.29539 },
+        reloadEnd = { -0.36456, 0.64087, -0.69585, 0.28829 },
+    },
+    {
+        idle = { -0.43869, 0.74228, -0.32621, -0.02942 }, shoot = { -0.44099, 0.99841, -0.39815, 0.02390 },
+        reload = { -0.47065, 0.75645, -0.53824, 0.09135 }, draw = { -0.43869, 0.86522, -0.54550, 0.02565 },
+    },
+}
+local reloadSounds = {
+    { out = 'usp_clipout', clipIn = 'usp_clipin', bolt = 'usp_sliderelease' },
+    { out = 'ak47_clipout', clipIn = 'ak47_clipin', bolt = 'ak47_boltpull' },
+    { shell = 'm3_insertshell', bolt = 'm3_pump' },
+    { out = 'awp_clipout', clipIn = 'awp_clipin', bolt = 'boltpull1' },
 }
 
 local MAP_ROWS = {
@@ -133,14 +173,18 @@ local online, botsOn = false, false
 local meSid = 'me'
 local me = nil
 local ships, order = {}, {}
-local bullets, fx = {}, {}
+local tracers, fx = {}, {}
 local clock = 0
 local sendTimer, hbTimer, seenCheck, spotTimer = 0, 0, 0, 0
 local shipCount = 0
 local feed = {}
 local camX, camY = MAP_W / 2, MAP_H / 2
 local endedSong = false
-local V = { pitch = 0, kick = 0, muzzle = 0, dmg = 0, lastSlots = 12, lastBul = 20, lookOK = true, shader = false }
+local V = {
+    pitch = 0, recoilPitch = 0, recoilYaw = 0, kick = 0, muzzle = 0, dmg = 0, lastSlots = 12, lastTracer = 20,
+    lookOK = true, shader = false, anim = { action = 'idle', elapsed = 0, weapon = 2 },
+}
+local ammo = {}
 local NPL, NBUL = 12, 20
 local distCache = {}
 
@@ -161,6 +205,10 @@ local function net(payload)
 end
 
 local function nowMs() return getSongPosition() end
+
+local function playCsSound(path, volume)
+    if type(_G.playSound) == 'function' then playSound(path, volume or 1) end
+end
 
 local function mkRect(tag, x, y, w, h, color, alpha, cam)
     makeLuaSprite(tag, '', x, y)
@@ -339,6 +387,7 @@ local function createShip(sid, name, isLocal, isBot, team)
         weapon = isBot and (getRandomInt(1, 100) < 60 and 2 or getRandomInt(1, 3)) or 2, fireT = 0, flash = 0,
         lastSeen = clock, spotUntil = 0, thinkT = 0, strafe = 1, botFire = 1, aimErr = 0, botPlant = 0, botDefuse = 0, goalSite = 'A',
         walk = 0, speed = 0, px = -500, py = -500, gotAng = false,
+        jumpZ = 0, jumpVZ = 0, onGround = true, stepDistance = 0,
         label = 'blS' .. n .. 'name', dot = 'blD' .. n,
     }
     local col = teamColor(team)
@@ -374,22 +423,17 @@ local function ensureRemote(sid, team)
     return createShip(sid, shipName(sid), false, false, team or sideTeam(sid))
 end
 
--- ===== bullets / fx / feed ==================================================================================================
-local function spawnBullet(owner, team, wIdx, x, y, ang, advance)
+-- ===== tracers / fx / feed ================================================================================================
+local function spawnTracer(owner, team, wIdx, x, y, endX, endY)
     local b
-    for _, c in ipairs(bullets) do if not c.active then b = c break end end
+    for _, c in ipairs(tracers) do if not c.active then b = c break end end
     if not b then return end
-    local w = weapons[wIdx]
     b.active, b.owner, b.team, b.w = true, owner, team, wIdx
-    b.x, b.y = x + cos(ang) * 24, y + sin(ang) * 24
-    b.vx, b.vy = cos(ang) * w.speed, sin(ang) * w.speed
-    b.life = w.range / w.speed
-    if advance and advance > 0 then
-        b.x, b.y, b.life = b.x + b.vx * advance, b.y + b.vy * advance, b.life - advance
-    end
+    b.x, b.y, b.endX, b.endY = x, y, endX, endY
+    b.life = 0.075
 end
 
-local function killBullet(b)
+local function killTracer(b)
     b.active = false
 end
 
@@ -398,6 +442,12 @@ local function spawnFx() end
 local function pushFeed(text)
     table.insert(feed, { text = text, untilT = clock + 6 })
     while #feed > 5 do table.remove(feed, 1) end
+end
+
+local function resetLocalAmmo()
+    for i, w in ipairs(weapons) do
+        ammo[i] = { clip = w.mag, reserve = w.reserve }
+    end
 end
 
 -- ===== round logic ==========================================================================================================
@@ -410,12 +460,15 @@ end
 
 local function sendState()
     if not (online and me) then return end
-    net(string.format('S|%d|%d|%.2f|%d|%d|%d|%d|%d|%d', floor(me.x), floor(me.y), me.ang, floor(max(0, me.hp)),
-        me.alive and 1 or 0, me.weapon, me.team, me.kills, me.deaths))
+    net(string.format('S|%d|%d|%.2f|%d|%d|%d|%d|%d|%d|%.3f', floor(me.x), floor(me.y), me.ang, floor(max(0, me.hp)),
+        me.alive and 1 or 0, me.weapon, me.team, me.kills, me.deaths, me.jumpZ))
 end
 
-local function startRound()               -- everyone back to their spawn, full health, bullets cleared
-    for _, b in ipairs(bullets) do if b.active then killBullet(b) end end
+local function startRound()               -- everyone back to their spawn, full health, tracers cleared
+    for _, b in ipairs(tracers) do if b.active then killTracer(b) end end
+    resetLocalAmmo()
+    V.pitch, V.recoilPitch, V.recoilYaw = 0, 0, 0
+    V.anim = { action = 'draw', elapsed = 0, weapon = me.weapon }
     bomb.planted, bomb.defused = false, false
     plantProg, defuseProg = 0, 0
     distCache = {}
@@ -426,6 +479,7 @@ local function startRound()               -- everyone back to their spawn, full 
             s.x, s.y = p[1] * TS + TS / 2, p[2] * TS + TS / 2
             s.tx, s.ty = s.x, s.y
             s.hp, s.alive, s.fireT, s.spotUntil = MAX_HP, true, 0, 0
+            s.jumpZ, s.jumpVZ, s.onGround, s.stepDistance = 0, 0, true, 0
             s.botPlant, s.botDefuse, s.thinkT = 0, 0, 0
             s.goalSite = (getRandomInt(0, 1) == 0) and 'A' or 'B'
             spawnFx(s.x, s.y, teamColor(team), false)
@@ -448,9 +502,9 @@ local function applyG(phase, round, phaseMs, scoreT, scoreCT, winner, reason, pl
         game.phase, game.round, game.phaseMs = phase, round, phaseMs
         if phase == PH_FREEZE and newRound then startRound() end
         if phase == PH_OVER then
-            setTextString('csBanner', (winner == 1 and 'DEFENDERS WIN' or 'RAIDERS WIN') .. '\n' .. reason)
+            setTextString('csBanner', (winner == 1 and 'COUNTER-TERRORISTS WIN' or 'TERRORISTS WIN') .. '\n' .. reason)
             setTextColor('csBanner', teamColor(winner))
-            if reason == 'The charge detonated' then spawnFx(bomb.x, bomb.y, 'FF6030', true) end
+            if reason == 'The bomb detonated' then spawnFx(bomb.x, bomb.y, 'FF6030', true) end
         elseif phase == PH_MATCH then
             setTextString('csBanner', 'MATCH OVER\n' .. teamName(winner) .. ' WIN THE MATCH')
             setTextColor('csBanner', teamColor(winner))
@@ -501,13 +555,13 @@ local function authorityTick()
             if s.alive then if s.team == 0 then aliveT = aliveT + 1 else aliveCT = aliveCT + 1 end end
         end
         if bomb.defused then
-            setPhase(PH_OVER, g.round, 1, 'The charge was disarmed')
+            setPhase(PH_OVER, g.round, 1, 'Bomb has been defused')
         elseif bomb.planted and t >= bomb.plantMs + BOMB_MS then
-            setPhase(PH_OVER, g.round, 0, 'The charge detonated')
+            setPhase(PH_OVER, g.round, 0, 'The bomb detonated')
         elseif aliveCT == 0 then
-            setPhase(PH_OVER, g.round, 0, 'All Defenders eliminated')
+            setPhase(PH_OVER, g.round, 0, 'All Counter-Terrorists eliminated')
         elseif aliveT == 0 and not bomb.planted then
-            setPhase(PH_OVER, g.round, 1, 'All Raiders eliminated')
+            setPhase(PH_OVER, g.round, 1, 'All Terrorists eliminated')
         elseif not bomb.planted and t >= g.phaseMs + ROUND_MS then
             setPhase(PH_OVER, g.round, 1, 'Time ran out')
         end
@@ -528,6 +582,7 @@ end
 local function die(victim, killerSid, wIdx)
     victim.alive = false
     victim.hp = 0
+    victim.jumpZ, victim.jumpVZ, victim.onGround = 0, 0, true
     victim.deaths = victim.deaths + 1
     spawnFx(victim.x, victim.y, teamColor(victim.team), false)
     local killer = ships[killerSid]
@@ -541,23 +596,160 @@ local function die(victim, killerSid, wIdx)
 end
 
 local function hurt(s, b)
-    killBullet(b)
-    s.hp = s.hp - weapons[b.w].dmg
+    killTracer(b)
+    s.hp = s.hp - (b.damage or weapons[b.w].dmg)
     s.flash = 0.08
     if s == me then V.dmg = 1 end
     if s.hp <= 0 then die(s, b.owner, b.w) elseif s == me then sendState() end
 end
 
+local function fireHitscan(owner, team, wIdx, x, y, ang, pitch, canDamage)
+    local w = weapons[wIdx]
+    local dx, dy = cos(ang), sin(ang)
+    local startX, startY = x + dx * 24, y + dy * 24
+    local horizontalRange = w.range * max(cos(pitch), 0.01)
+    local wallDistance = horizontalRange
+    for distance = 0, horizontalRange, 10 do
+        if solidAt(floor((startX + dx * distance) / TS), floor((startY + dy * distance) / TS)) then
+            wallDistance = max(0, distance - 10)
+            break
+        end
+    end
+
+    local hit, hitDistance
+    hitDistance = wallDistance
+    local source = ships[owner]
+    local originZ = 1.6 + (source and source.jumpZ or 0)
+    for _, target in ipairs(order) do
+        if target.alive and target.team ~= team and target.sid ~= owner then
+            local toX, toY = target.x - startX, target.y - startY
+            local along = toX * dx + toY * dy
+            local lateral2 = toX * toX + toY * toY - along * along
+            local radius2 = SHIP_R * SHIP_R
+            if along > 0 and lateral2 < radius2 then
+                local contact = along - sqrt(radius2 - lateral2)
+                local shotZ = originZ + contact / TS * math.tan(pitch)
+                if contact < hitDistance and shotZ >= target.jumpZ and shotZ <= target.jumpZ + 1.8 then
+                    hit, hitDistance = target, contact
+                end
+            end
+        end
+    end
+
+    local endX, endY = startX + dx * hitDistance, startY + dy * hitDistance
+    spawnTracer(owner, team, wIdx, startX, startY, endX, endY)
+    if hit and canDamage and (hit.isLocal or (owner == meSid and hit.isBot)) then
+        hurt(hit, { active = true, owner = owner, team = team, w = wIdx })
+    end
+end
+
+local function setWeaponAnimation(action)
+    V.anim = { action = action, elapsed = 0, weapon = me.weapon }
+    if action == 'reloadInsert' then
+        playCsSound('cstrike/weapons/' .. reloadSounds[me.weapon].shell)
+    elseif action == 'reloadEnd' then
+        playCsSound('cstrike/weapons/' .. reloadSounds[me.weapon].bolt)
+    end
+end
+
+local function isReloading()
+    return V.anim.action == 'reload' or V.anim.action == 'reloadStart' or
+        V.anim.action == 'reloadInsert' or V.anim.action == 'reloadEnd'
+end
+
+local function beginReload()
+    local w = weapons[me.weapon]
+    local a = ammo[me.weapon]
+    if not a or a.clip >= w.mag or a.reserve <= 0 or isReloading() then return end
+    setWeaponAnimation(me.weapon == 3 and 'reloadStart' or 'reload')
+    local sound = reloadSounds[me.weapon]
+    if sound.out then playCsSound('cstrike/weapons/' .. sound.out) end
+end
+
 local function fireWeapon(s)
     local w = weapons[s.weapon]
     local seed = (floor(clock * 1000) + s.n * 131) % 100000
+    local shotAngle = s.ang + (s == me and V.recoilYaw or 0)
+    local shotPitch = s == me and max(-1.5698, min(1.5698, V.pitch + V.recoilPitch)) or 0
+    if s == me then
+        local a = ammo[s.weapon]
+        if not a or a.clip <= 0 or isReloading() then return end
+        a.clip = a.clip - 1
+        setWeaponAnimation('shoot')
+    end
     for i = 1, w.pellets do
-        local ang = s.ang + seededRand(seed, i) * w.spread
-        spawnBullet(s.sid, s.team, s.weapon, s.x, s.y, ang, 0)
+        local ang = shotAngle + seededRand(seed, i) * w.spread
+        fireHitscan(s.sid, s.team, s.weapon, s.x, s.y, ang, shotPitch, game.phase == PH_LIVE)
     end
     if s == me then
+        V.recoilPitch = min(0.65, V.recoilPitch + w.recoil)
+        V.recoilYaw = V.recoilYaw + seededRand(seed + 317, 1) * w.recoil * 0.32
         V.kick, V.muzzle = 1, 0.07
-        net(string.format('F|%d|%d|%d|%.3f|%d|%d', s.weapon, floor(s.x), floor(s.y), s.ang, floor(nowMs()), seed))
+        playCsSound(w.sound)
+        net(string.format('F|%d|%d|%d|%.3f|%d|%d|%.4f', s.weapon, floor(s.x), floor(s.y), shotAngle,
+            floor(nowMs()), seed, shotPitch))
+    elseif s.isBot then
+        local volume = 1
+        if me then
+            local distance = sqrt((me.x - s.x) ^ 2 + (me.y - s.y) ^ 2)
+            volume = max(0.12, 1 - distance / (VIEW_RANGE * 2))
+        end
+        playCsSound(w.sound, volume)
+    end
+end
+
+local function transferAmmo(amount)
+    local w, a = weapons[me.weapon], ammo[me.weapon]
+    if not a then return end
+    local loaded = min(w.mag - a.clip, a.reserve, amount or w.mag)
+    a.clip, a.reserve = a.clip + loaded, a.reserve - loaded
+end
+
+local function updateWeaponAnimation(dt)
+    V.recoilPitch = max(0, V.recoilPitch - dt * 0.28)
+    V.recoilYaw = V.recoilYaw * max(0, 1 - dt * 1.5)
+    if V.anim.weapon ~= me.weapon then setWeaponAnimation('draw') end
+    local anim = V.anim
+    local clip = weaponClips[me.weapon][anim.action]
+    if not clip then
+        setWeaponAnimation('idle')
+        return
+    end
+    if anim.action == 'idle' then
+        anim.elapsed = anim.elapsed + dt
+        return
+    end
+
+    anim.elapsed = anim.elapsed + dt
+    local duration = max(0.01, (clip[3] - 1) / clip[4])
+    if anim.action == 'reload' then
+        local sound = reloadSounds[me.weapon]
+        if not anim.clipInPlayed and anim.elapsed >= duration * 0.55 then
+            anim.clipInPlayed = true
+            playCsSound('cstrike/weapons/' .. sound.clipIn)
+        end
+        if not anim.boltPlayed and anim.elapsed >= duration * 0.88 then
+            anim.boltPlayed = true
+            playCsSound('cstrike/weapons/' .. sound.bolt)
+        end
+    end
+    if anim.elapsed < duration then return end
+
+    if anim.action == 'reload' then
+        transferAmmo()
+        setWeaponAnimation('idle')
+    elseif anim.action == 'reloadStart' then
+        setWeaponAnimation('reloadInsert')
+    elseif anim.action == 'reloadInsert' then
+        transferAmmo(1)
+        local a = ammo[me.weapon]
+        if a.clip < weapons[me.weapon].mag and a.reserve > 0 then
+            setWeaponAnimation('reloadInsert')
+        else
+            setWeaponAnimation('reloadEnd')
+        end
+    else
+        setWeaponAnimation('idle')
     end
 end
 
@@ -571,7 +763,7 @@ end
 local function defuseBomb()
     if not bomb.planted or bomb.defused then return end
     bomb.defused = true
-    pushFeed('THE CHARGE WAS DISARMED')
+    pushFeed('Bomb has been defused')
     spawnFx(bomb.x, bomb.y, '30FF60', false)
 end
 
@@ -673,14 +865,21 @@ local function handleNet(sid, body)
         s.hp, s.alive, s.weapon = tonumber(v[4]) or s.hp, alive, tonumber(v[6]) or s.weapon
         if team then s.team = team end
         s.kills, s.deaths = tonumber(v[8]) or s.kills, tonumber(v[9]) or s.deaths
+        s.jumpZ = max(0, tonumber(v[10]) or s.jumpZ)
     elseif kind == 'F' then
         local s = ensureRemote(sid)
-        local wIdx, x, y, ang, t, seed = tonumber(v[1]), tonumber(v[2]), tonumber(v[3]), tonumber(v[4]), tonumber(v[5]), tonumber(v[6])
+        local wIdx, x, y, ang, t, seed, pitch = tonumber(v[1]), tonumber(v[2]), tonumber(v[3]), tonumber(v[4]),
+            tonumber(v[5]), tonumber(v[6]), tonumber(v[7]) or 0
         if not (wIdx and weapons[wIdx] and x and y and ang) then return end
         local w = weapons[wIdx]
-        local adv = t and max(0, min(0.25, (nowMs() - t) / 1000)) or 0
+        local volume = 1
+        if me then
+            local distance = sqrt((me.x - s.x) ^ 2 + (me.y - s.y) ^ 2)
+            volume = max(0.12, 1 - distance / (VIEW_RANGE * 2))
+        end
+        playCsSound(w.sound, volume)
         for i = 1, w.pellets do
-            spawnBullet(sid, s.team, wIdx, x, y, ang + seededRand(seed or 0, i) * w.spread, adv)
+            fireHitscan(sid, s.team, wIdx, x, y, ang + seededRand(seed or 0, i) * w.spread, pitch, game.phase == PH_LIVE)
         end
     elseif kind == 'K' then
         local victim = ships[sid]
@@ -812,10 +1011,21 @@ function onCreatePost()
     makeGraphic('csView', VIEW_W, VIEW_H, 'FFFFFF')
     setObjectCamera('csView', 'other')
     addLuaSprite('csView', true)
-    V.shader = (initLuaShader and initLuaShader('cs3d')) and true or false
+    V.shader = (initLuaShader and initLuaShader('cs3d_v2')) and true or false
     if V.shader then
-        setSpriteShader('csView', 'cs3d')
+        setSpriteShader('csView', 'cs3d_v2')
         setShaderSampler2D('csView', 'mapTex', 'bl_map')
+        setShaderSampler2D('csView', 'modelDataTex', 'cstrike/generated/mesh/model_data_v2')
+        setShaderSampler2D('csView', 'playerSkinTex', 'cstrike/generated/mesh/player_skin')
+        setShaderSampler2D('csView', 'weaponSkinTex', 'cstrike/generated/mesh/weapon_skin')
+        setShaderFloatArray('csView', 'uPlayerInfo0', { 0, 255, 1275, 837 })
+        setShaderFloatArray('csView', 'uPlayerInfo1', { 7971, 255, 9246, 740 })
+        setShaderFloatArray('csView', 'uWeaponMeshInfo0', { 60614, 413, 62679, 1103 })
+        setShaderFloatArray('csView', 'uWeaponMeshInfo1', { 259013, 303, 260528, 1048 })
+        setShaderFloatArray('csView', 'uWeaponMeshInfo2', { 447072, 445, 449297, 1119 })
+        setShaderFloatArray('csView', 'uWeaponMeshInfo3', { 687644, 511, 690199, 1366 })
+        setShaderFloatArray('csView', 'uWeaponFrameBase', { 65988, 263672, 452654, 694297 })
+        setShaderFloatArray('csView', 'uWeaponAnim', { 0, 0, 0, 0 })
         for i = 0, NPL - 1 do
             setShaderFloatArray('csView', 'uP' .. i .. 'a', { 0, 0, 0, 0 })
             setShaderFloatArray('csView', 'uP' .. i .. 'b', { -1, 0, 0, 0 })
@@ -824,8 +1034,8 @@ function onCreatePost()
         setShaderFloatArray('csView', 'uSite', { SITES.A[1], SITES.A[2], SITES.B[1], SITES.B[2] })
     end
 
-    for i = 1, MAX_BULLETS do
-        bullets[i] = { tag = 'blB' .. i, active = false, owner = '', team = 0, w = 1, x = 0, y = 0, vx = 0, vy = 0, life = 0 }
+    for i = 1, MAX_TRACERS do
+        tracers[i] = { active = false, owner = '', team = 0, w = 1, x = 0, y = 0, endX = 0, endY = 0, life = 0 }
     end
 
     -- players
@@ -835,6 +1045,8 @@ function onCreatePost()
     local myTeam = online and sideTeam(meSid) or 1
     me = createShip(meSid, online and shipName(meSid) or 'YOU', true, false, myTeam)
     me.weapon = 2
+    for i, w in ipairs(weapons) do ammo[i] = { clip = w.mag, reserve = w.reserve } end
+    V.anim = { action = 'draw', elapsed = 0, weapon = me.weapon }
     if botsOn then
         local n = 0
         for team = 0, 1 do
@@ -853,7 +1065,7 @@ function onCreatePost()
     mkText('csPlayers', '', 24, 24, 420, 15, 'FFFFFF', 'left')
     mkText('csFeed', '', VIEW_W - 460, 24, 440, 15, 'FFFFFF', 'right')
     mkText('csMy', '', 24, VIEW_H - 74, 700, 22, 'FFFFFF', 'left')
-    mkText('csHint', 'WASD move   mouse look   click shoot   E arm / disarm   1-4 weapon (before the round)', 0, VIEW_H - 28, VIEW_W, 14, 'DDDDDD', 'center')
+    mkText('csHint', 'WASD move   SPACE jump   mouse look   click shoot   R reload   E arm / disarm   1-4 weapon   Q detail: Balanced', 0, VIEW_H - 28, VIEW_W, 14, 'DDDDDD', 'center')
     mkRect('csBarBG', VIEW_W / 2 - 150, 560, 300, 14, '000000', 0.6, 'other')
     mkRect('csBar', VIEW_W / 2 - 150, 560, 1, 14, 'FFFFFF', 1, 'other')
     mkText('csBarT', '', 0, 536, VIEW_W, 18, 'FFFFFF', 'center')
@@ -904,10 +1116,27 @@ local function updateMe(dt, t, mxs, mys, live, frozen)
         local ok, dx = pcall(csLookX)
         if ok and type(dx) == 'number' then lx, ly = dx, (csLookY() or 0) else V.lookOK = false end
     end
+    if keyboardJustPressed('Q') then
+        renderQuality = renderQuality % #renderQualityNames + 1
+        setTextString('csHint', 'WASD move   SPACE jump   mouse look   click shoot   R reload   E arm / disarm   1-4 weapon   Q detail: ' .. renderQualityNames[renderQuality])
+    end
     if me.alive and game.phase ~= PH_MATCH then
         me.ang = me.ang + lx * 0.0026 + ((keyboardPressed('RIGHT') and 1 or 0) - (keyboardPressed('LEFT') and 1 or 0)) * 2.4 * dt
         me.ang = ((me.ang + PI) % (2 * PI)) - PI
-        V.pitch = max(-0.55, min(0.55, V.pitch - ly * 0.0022))
+        V.pitch = max(-1.5698, min(1.5698, V.pitch - ly * 0.0022))
+
+        for i, key in ipairs({ 'ONE', 'TWO', 'THREE', 'FOUR' }) do
+            if keyboardJustPressed(key) and me.weapon ~= i then
+                me.weapon = i
+                setWeaponAnimation('draw')
+            end
+        end
+        if keyboardJustPressed('R') then beginReload() end
+
+        if live and me.onGround and not keyboardPressed('E') and keyboardJustPressed('SPACE') then
+            me.jumpVZ, me.onGround = JUMP_SPEED, false
+            playCsSound('cstrike/player/pl_jump' .. getRandomInt(1, 2))
+        end
 
         local fw = (keyboardPressed('W') and 1 or 0) - (keyboardPressed('S') and 1 or 0)
         local st = (keyboardPressed('D') and 1 or 0) - (keyboardPressed('A') and 1 or 0)
@@ -915,29 +1144,44 @@ local function updateMe(dt, t, mxs, mys, live, frozen)
         local w = weapons[me.weapon]
         local site = inSite(me.x, me.y)
         local holding = keyboardPressed('E')
-        local planting = live and me.team == 0 and not bomb.planted and site ~= nil and holding
-        local defusing = live and me.team == 1 and bomb.planted and not bomb.defused and holding and
+        local planting = live and me.onGround and me.team == 0 and not bomb.planted and site ~= nil and holding
+        local defusing = live and me.onGround and me.team == 1 and bomb.planted and not bomb.defused and holding and
             ((me.x - bomb.x) ^ 2 + (me.y - bomb.y) ^ 2) < 55 ^ 2
 
+        local oldX, oldY = me.x, me.y
         if not frozen and not planting and not defusing and len > 0 then
             local sp = BASE_SPEED * w.move
             local ca, sa = cos(me.ang), sin(me.ang)
             local dx, dy = ca * fw - sa * st, sa * fw + ca * st
             moveShip(me, dx / len * sp * dt, dy / len * sp * dt)
         end
-
-        me.fireT = me.fireT - dt
-        if live and not planting and not defusing and me.fireT <= 0 then
-            local pressed = w.auto and mousePressed('left') or mouseClicked('left')
-            if pressed or keyboardPressed('J') and w.auto then
-                me.fireT = w.cd
-                fireWeapon(me)
+        if me.onGround then
+            me.stepDistance = me.stepDistance + sqrt((me.x - oldX) ^ 2 + (me.y - oldY) ^ 2)
+            if me.stepDistance >= FOOTSTEP_DISTANCE then
+                me.stepDistance = me.stepDistance - FOOTSTEP_DISTANCE
+                playCsSound('cstrike/player/pl_step' .. getRandomInt(1, 4), 0.7)
             end
         end
-        -- weapon choice before the round
-        if frozen then
-            for i, key in ipairs({ 'ONE', 'TWO', 'THREE', 'FOUR' }) do
-                if keyboardJustPressed(key) then me.weapon = i end
+        if not me.onGround then
+            me.jumpZ = me.jumpZ + me.jumpVZ * dt
+            me.jumpVZ = me.jumpVZ - GRAVITY * dt
+            if me.jumpZ <= 0 then
+                me.jumpZ, me.jumpVZ, me.onGround = 0, 0, true
+            end
+        end
+
+        me.fireT = me.fireT - dt
+        if live and not planting and not defusing then
+            local pressed = (w.auto and mousePressed('left')) or mouseClicked('left') or (w.auto and keyboardPressed('J'))
+            if pressed then
+                local canInterruptShellReload = me.weapon == 3 and V.anim.action == 'reloadInsert'
+                if canInterruptShellReload then setWeaponAnimation('idle') end
+                if ammo[me.weapon].clip <= 0 then
+                    beginReload()
+                elseif not isReloading() and me.fireT <= 0 then
+                    me.fireT = w.cd
+                    fireWeapon(me)
+                end
             end
         end
 
@@ -983,36 +1227,13 @@ local function updateWorld(dt, t, mxs, mys, live, frozen)
 
 end
 
-local function updateBullets(dt, t, mxs, mys, live, frozen)
-    -- bullets (sub-stepped so fast bullets can't skip through thin walls)
-    for _, b in ipairs(bullets) do
+local function updateTracers(dt, t, mxs, mys, live, frozen)
+    for _, b in ipairs(tracers) do
         if b.active then
-            local dist = sqrt(b.vx * b.vx + b.vy * b.vy) * dt
-            local steps = max(1, ceil(dist / 10))
-            local sdt = dt / steps
-            for _ = 1, steps do
-                if not b.active then break end
-                b.x, b.y, b.life = b.x + b.vx * sdt, b.y + b.vy * sdt, b.life - sdt
-                if b.life <= 0 or solidAt(floor(b.x / TS), floor(b.y / TS)) then
-                    killBullet(b)
-                else
-                    for _, s in ipairs(order) do
-                        if b.active and s.alive and s.team ~= b.team then
-                            local dx, dy = s.x - b.x, s.y - b.y
-                            if dx * dx + dy * dy < (SHIP_R + BULLET_R) ^ 2 then
-                                if s.isLocal then
-                                    if live then hurt(s, b) else killBullet(b) end
-                                elseif ships[b.owner] and ships[b.owner].isLocal then
-                                    killBullet(b)       -- visual hit for the shooter; the victim's game decides the damage
-                                end
-                            end
-                        end
-                    end
-                end
-            end
+            b.life = b.life - dt
+            if b.life <= 0 then killTracer(b) end
         end
     end
-
 end
 
 local function updateSpotting(dt, t, mxs, mys, live, frozen)
@@ -1040,6 +1261,25 @@ end
 local TANH, ASPECT = 0.85, 16 / 9
 local function setU(name, a, b, c, d) setShaderFloatArray('csView', name, { a, b, c, d }) end
 
+local function weaponAnimationFrames(weapon, useLocalAnimation)
+    local anim = useLocalAnimation and V.anim or { action = 'idle', elapsed = clock }
+    local clip = weaponClips[weapon][anim.action] or weaponClips[weapon].idle
+    local sourceFrame = anim.elapsed * clip[4]
+    if clip[5] then
+        sourceFrame = sourceFrame % clip[3]
+    else
+        sourceFrame = min(sourceFrame, clip[3] - 1)
+    end
+    local frame = sourceFrame * (clip[2] - 1) / max(clip[3] - 1, 1)
+    local first = floor(frame)
+    local blend = frame - first
+    local nextFrame = first + 1
+    if nextFrame >= clip[2] then
+        if clip[5] then nextFrame = 0 else nextFrame, blend = first, 0 end
+    end
+    return clip[1] + first, clip[1] + nextFrame, blend
+end
+
 local function updateCamera(dt, t, mxs, mys, live, frozen)
     if not V.shader then return end
     local ct = camTarget()
@@ -1056,14 +1296,20 @@ local function updateCamera(dt, t, mxs, mys, live, frozen)
     V.muzzle = max(0, V.muzzle - dt)
     V.dmg = max(0, V.dmg - dt * 1.6)
     local mine = (ct == me)
-    local pitch = mine and V.pitch or 0
-    local eye = 1.6 + sin(ct.walk * 2) * 0.025 * ct.speed
+    local cameraYaw = ct.ang + (mine and V.recoilYaw or 0)
+    local pitch = mine and max(-1.5698, min(1.5698, V.pitch + V.recoilPitch)) or 0
+    local eye = 1.6 + ct.jumpZ + sin(ct.walk * 2) * 0.025 * ct.speed
     if not ct.alive then eye = 0.5 end
     local pulse = 0.5 + 0.5 * sin(clock * (bomb.planted and (8 + 14 * min(1, (nowMs() - bomb.plantMs) / BOMB_MS)) or 8))
 
-    setU('uCam', ct.x / TS, ct.y / TS, ct.ang, pitch)
+    setU('uCam', ct.x / TS, ct.y / TS, cameraYaw, pitch)
     setU('uSt', clock, eye, mine and V.kick or 0, ct.weapon - 1)
-    setU('uView', sin(ct.walk) * 0.012 * ct.speed, -abs(sin(ct.walk)) * 0.012 * ct.speed, ct.team, 0)
+    local frameA, frameB, frameBlend = weaponAnimationFrames(ct.weapon, mine)
+    setU('uWeaponAnim', frameA, frameB, frameBlend, 0)
+    local displayAction = mine and V.anim.action or 'idle'
+    local screenBounds = weaponScreenBounds[ct.weapon][displayAction] or weaponScreenBounds[ct.weapon].idle
+    setU('uWeaponScreenBounds', screenBounds[1], screenBounds[2], screenBounds[3], screenBounds[4])
+    setU('uView', sin(ct.walk) * 0.012 * ct.speed, -abs(sin(ct.walk)) * 0.012 * ct.speed, ct.team, renderQuality)
     setU('uFx', mine and V.dmg or 0, (mine and V.muzzle > 0) and (V.muzzle / 0.07) or 0, ct.alive and 0 or 1, pulse)
     setU('uBomb', bomb.x / TS, bomb.y / TS, (bomb.planted and not bomb.defused) and 1 or 0, 0)
 
@@ -1072,26 +1318,26 @@ local function updateCamera(dt, t, mxs, mys, live, frozen)
     for _, s in ipairs(order) do
         if s ~= ct and s.alive and s.x > -400 and slots < NPL then
             setU('uP' .. slots .. 'a', s.x / TS, s.y / TS, s.ang, s.walk)
-            setU('uP' .. slots .. 'b', s.team, s.speed, s.flash > 0 and 1 or 0, 0)
+            setU('uP' .. slots .. 'b', s.team, s.speed, s.flash > 0 and 1 or 0, s.jumpZ)
             slots = slots + 1
         end
     end
     for i = slots, V.lastSlots - 1 do setU('uP' .. i .. 'b', -1, 0, 0, 0) end
     V.lastSlots = slots
 
-    -- bullets
+    -- tracers
     local nb = 0
-    for _, b in ipairs(bullets) do
+    for _, b in ipairs(tracers) do
         if b.active and nb < NBUL then
-            setU('uB' .. nb, b.x / TS, b.y / TS, 1.25, b.team == 1 and 2 or 1)
+            setU('uB' .. nb, b.x / TS, b.y / TS, b.endX / TS, b.endY / TS)
             nb = nb + 1
         end
     end
-    for i = nb, V.lastBul - 1 do setU('uB' .. i, 0, 0, 0, 0) end
-    V.lastBul = nb
+    for i = nb, V.lastTracer - 1 do setU('uB' .. i, 0, 0, 0, 0) end
+    V.lastTracer = nb
 
     -- name tags above teammates (projected by hand, only with line of sight)
-    local ca, sa = cos(ct.ang), sin(ct.ang)
+    local ca, sa = cos(cameraYaw), sin(cameraYaw)
     local cp, sp2 = cos(pitch), sin(pitch)
     for _, s in ipairs(order) do
         local show = false
@@ -1179,7 +1425,9 @@ local function updateHud(dt, t, mxs, mys, live, frozen)
     local fl = {}
     for _, f in ipairs(feed) do table.insert(fl, f.text) end
     setTextString('csFeed', table.concat(fl, '\n'))
-    setTextString('csMy', me.alive and string.format('%s   HP %d   [%s]', teamName(me.team), floor(max(0, me.hp)), weapons[me.weapon].name)
+    local currentAmmo = ammo[me.weapon]
+    setTextString('csMy', me.alive and string.format('%s   HP %d   [%s]   %d / %d', teamName(me.team),
+        floor(max(0, me.hp)), weapons[me.weapon].name, currentAmmo.clip, currentAmmo.reserve)
         or 'ELIMINATED - spectating your team until the next round')
 
     local prog, label = 0, ''
@@ -1213,8 +1461,9 @@ function onUpdate(elapsed)
     end
 
     updateMe(dt, t, mxs, mys, live, frozen)
+    updateWeaponAnimation(dt)
     updateWorld(dt, t, mxs, mys, live, frozen)
-    updateBullets(dt, t, mxs, mys, live, frozen)
+    updateTracers(dt, t, mxs, mys, live, frozen)
     updateSpotting(dt, t, mxs, mys, live, frozen)
     updateCamera(dt, t, mxs, mys, live, frozen)
     updateNetwork(dt, t, mxs, mys, live, frozen)
