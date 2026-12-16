@@ -1,0 +1,25 @@
+{
+ "storyName": "Counter-Strike",
+ "hideFreeplay": false,
+ "weekBackground": "black",
+ "startUnlocked": true,
+ "weekCharacters": [
+  "",
+  "",
+  ""
+ ],
+ "songs": [
+  [
+   "counter-strike",
+   "face",
+   [
+    255,
+    120,
+    40
+   ]
+  ]
+ ],
+ "hideStoryMode": true,
+ "weekName": "Counter-Strike",
+ "difficulties": "Normal"
+}
