@@ -276,7 +276,7 @@ def append_model(pairs, model_name, model, cells):
         for triangle, _ in frame:
             for index, point in enumerate(triangle):
                 triangle[index] = Vector(
-                    (1.0 - (point.y - center_y) * 0.03, 0.15 + (point.x - center_x) * 0.03, -0.30 + (point.z - bottom_z) * 0.03)
+                    (1.0 + (point.x - center_x) * 0.03, 0.15 + (point.y - center_y) * 0.03, -0.30 + (point.z - bottom_z) * 0.03)
                 )
 
     reference_uvs = animation_frames[0]
