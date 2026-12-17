@@ -313,10 +313,10 @@ end
 
 local function sortedSids()
     local list = {}
+    local seen = {}
     if online then
         local ok, l = pcall(listPlayers)
         if ok and type(l) == 'table' then
-            local seen = {}
             for _, sid in pairs(l) do
                 local key = tostring(sid)
                 if not seen[key] then
@@ -324,6 +324,11 @@ local function sortedSids()
                     table.insert(list, key)
                 end
             end
+        end
+        -- Some room APIs list peers only; include self so every client elects the same authority.
+        local selfSid = tostring(meSid)
+        if not seen[selfSid] then
+            table.insert(list, selfSid)
         end
     end
     table.sort(list)
@@ -1563,7 +1568,10 @@ local function updateNetwork(dt)
     if timers.seen >= 1 then
         timers.seen = 0
         local present = {}
-        for _, sid in ipairs(sortedSids()) do present[sid] = true end
+        for _, sid in ipairs(sortedSids()) do
+            present[sid] = true
+            if sid ~= meSid then ensureRemote(sid, sideTeam(sid)) end
+        end
         for i = #order, 1, -1 do
             local s = order[i]
             if not s.isLocal and not s.isBot and not present[s.sid] and clock - s.lastSeen > 3 then removeShip(s) end
