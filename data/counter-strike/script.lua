@@ -1078,9 +1078,12 @@ local function handleNet(sid, body)
     elseif kind == 'D' then
         defuseBomb()
     elseif kind == 'G' then
-        -- the authority's heartbeat / round change. Only the current authority is trusted.
-        if sid == authoritySid() then
-            applyG(tonumber(v[1]) or 0, tonumber(v[2]) or 0, tonumber(v[3]) or 0, tonumber(v[4]) or 0, tonumber(v[5]) or 0,
+        -- Membership snapshots can differ briefly between clients; accept peer state
+        -- updates, but never let a delayed packet roll the round back.
+        local phase, round = tonumber(v[1]), tonumber(v[2])
+        if phase and round and phase >= PH_WAIT and phase <= PH_MATCH and round >= game.round and
+            (round > game.round or (round == game.round and phase >= game.phase)) then
+            applyG(phase, round, tonumber(v[3]) or 0, tonumber(v[4]) or 0, tonumber(v[5]) or 0,
                 tonumber(v[6]) or -1, v[7] or '', v[8] == '1', tonumber(v[9]) or 0, tonumber(v[10]) or 0, tonumber(v[11]) or 0, v[12] == '1')
         end
     end
