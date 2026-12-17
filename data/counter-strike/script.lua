@@ -315,7 +315,16 @@ local function sortedSids()
     local list = {}
     if online then
         local ok, l = pcall(listPlayers)
-        if ok and type(l) == 'table' then for _, sid in ipairs(l) do table.insert(list, sid) end end
+        if ok and type(l) == 'table' then
+            local seen = {}
+            for _, sid in pairs(l) do
+                local key = tostring(sid)
+                if not seen[key] then
+                    seen[key] = true
+                    table.insert(list, key)
+                end
+            end
+        end
     end
     table.sort(list)
     return list
@@ -430,8 +439,13 @@ local function isSpotted(s)               -- the radar: any teammate has line of
 end
 
 local function ensureRemote(sid, team)
+    sid = tostring(sid)
+    if sid == tostring(meSid) then return me end
     local s = ships[sid]
-    if s then return s end
+    if s then
+        if team ~= nil then s.team = team end
+        return s
+    end
     if botsOn then                          -- a real player showed up: the bots leave
         botsOn = false
         for i = #order, 1, -1 do if order[i].isBot then removeShip(order[i]) end end
@@ -1073,7 +1087,7 @@ function onMessageCharPlay(sid, message)
     if type(first) ~= 'string' or string.sub(first, 1, #PREFIX) ~= PREFIX then
         return FUNCTION_CONTINUE
     end
-    if sid ~= meSid then handleNet(sid, string.sub(first, #PREFIX + 1)) end
+    if tostring(sid) ~= tostring(meSid) then handleNet(tostring(sid), string.sub(first, #PREFIX + 1)) end
     return FUNCTION_STOP
 end
 
@@ -1166,7 +1180,7 @@ function onCreatePost()
     setProperty('gf.visible', false)
     runHaxeCode('game.camGame.target = null; game.camGame.followLerp = 0; FlxG.mouse.visible = false;')
     setProperty('camZooming', false)
-    meSid = online and getPlayerSelfSID() or 'me'
+    meSid = online and tostring(getPlayerSelfSID()) or 'me'
 
     -- the 3D view
     makeLuaSprite('csView', '', 0, 0)
@@ -1209,8 +1223,11 @@ function onCreatePost()
 
     -- players
     local humans = online and sortedSids() or {}
-    local others = online and (#humans - 1) or 0
-    botsOn = (not online) or others <= 0
+    local others = 0
+    for _, sid in ipairs(humans) do
+        if sid ~= meSid then others = others + 1 end
+    end
+    botsOn = (not online) or others == 0
     local myTeam = online and sideTeam(meSid) or 1
     me = createShip(meSid, online and shipName(meSid) or 'YOU', true, false, myTeam)
     me.weapon = 2
@@ -1220,6 +1237,11 @@ function onCreatePost()
     me.ang = myTeam == 1 and PI / 2 or -PI / 2
     V.nextAttack = weapons[me.weapon].deploy
     V.anim = { action = 'draw', elapsed = 0, weapon = me.weapon, sound = 1 }
+    if online and not botsOn then
+        for _, sid in ipairs(humans) do
+            if sid ~= meSid then ensureRemote(sid, sideTeam(sid)) end
+        end
+    end
     if botsOn then
         local n = 0
         for team = 0, 1 do

@@ -9,6 +9,11 @@ R: reload
 E: arm or disarm the charge
 1-4: choose USP, AK-47, M3, or AWP
 
+Online rounds support 1v1 and larger lobbies. Room members are registered
+from the lobby roster at startup, so a round can detect both teams before
+the first position update arrives. Offline play and solo rooms still fill
+the teams with bots.
+
 Player characters and first-person weapons are rendered from converted
 GoldSrc triangle meshes and original model textures in the runtime shader.
 The mesh data comes from the Guerilla and GIGN player models and the USP,
