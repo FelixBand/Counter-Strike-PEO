@@ -8,6 +8,14 @@ E: plant / defuse
 1-4: USP, AK-47, M3, AWP                    Q: last weapon
 Z: scoreboard (Tab also works offline)
 
+Bot commands (enter in chat)
+/bot_add [count] [ct|t]    Add bots to the less-populated team by default
+/bot_kick [ct|t|all]       Remove bots
+/bot_stop [0|1]            Toggle bot movement, or set it explicitly
+/bot_status                Show the current bot roster
+
+Only the multiplayer host can change bots. The total bot limit is 16.
+
 Everyone in an online match needs the same version of the mod.
 
 How it renders

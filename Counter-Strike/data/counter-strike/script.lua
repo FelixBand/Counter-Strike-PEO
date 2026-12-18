@@ -6,9 +6,11 @@
 -- Units: 1 tile = 40 px = 40 GoldSrc units, so speeds, ranges and heights below are the real CS numbers.
 --
 -- Networking (no server code): every player simulates their own character and broadcasts through the built-in "charPlay"
--- message (relayed to everyone WITH the sender's id; swallowed with Function_Stop). Messages (prefix CS2|):
+-- message (relayed to everyone WITH the sender's id; swallowed with Function_Stop). Messages (prefix CS3|):
 --   S|x|y|yaw|hp|alive|weapon|team|kills|deaths|jumpZ|duck|reloading   own state, 15x/s
 --   F|weapon|x|y|yaw|songMs|seed|pitch|spread|eyeZ                     a shot (everybody traces the same hitscan)
+--   B|stopped|id,team,x,y,yaw,hp,alive,weapon,kills,deaths,jumpZ,duck,armor;...   host bot snapshot
+--   Q|botSid|team|weapon|x|y|yaw|seed|pitch|spread|eyeZ               host bot shot
 --   K|killerSid|weapon|headshot                                        "I died" (the victim decides about hits)
 --   P|x|y|songMs   bomb planted          D|   bomb defused
 --   G|phase|round|phaseMs|scoreT|scoreCT|winner|reason|planted|plantMs|bx|by|defused   round state from the "authority"
@@ -29,6 +31,8 @@ local VIEW_RANGE = 1000
 local SEND_DT = 1 / 15
 local MAX_TRACERS = 60
 local BOTS_PER_TEAM = 3
+local MAX_BOTS = 16
+local BOT_SYNC_DT = 0.15
 local PREFIX = 'CS3|'
 local COLOR_T, COLOR_CT = 'FFA640', '5AA9FF'
 local HUD_COLOR = 'FFA000'            -- the classic CS HUD orange
@@ -159,15 +163,16 @@ end
 local PH_WAIT, PH_FREEZE, PH_LIVE, PH_OVER, PH_MATCH = 0, 1, 2, 3, 4
 
 -- ===== state ================================================================================================================
-local online, botsOn = false, false
+local online = false
 local BSP = nil                              -- set when the song is a converted map (maps/<song>/), see maps/bsp_world.lua
-local CHEATS = { on = false, typing = false, chatReady = false }
+local CHEATS = { on = false, typing = false, chatReady = false, botStop = false }
 local meSid = 'me'
 local me = nil
 local ships, order = {}, {}
+local botSequence = 0
 local tracers = {}
 local clock = 0
-local timers = { send = 0, hb = 0, seen = 0, spot = 0, hud = 0 }
+local timers = { send = 0, hb = 0, seen = 0, spot = 0, hud = 0, bots = 0 }
 local shipCount = 0
 local feed = {}
 local endedSong = false
@@ -448,11 +453,6 @@ end
 local function ensureRemote(sid, team)
     local s = ships[sid]
     if s then return s end
-    if botsOn then                          -- a real player showed up: the bots leave
-        botsOn = false
-        for i = #order, 1, -1 do if order[i].isBot then removeShip(order[i]) end end
-        game.phase, game.round = PH_WAIT, 0
-    end
     return createShip(sid, shipName(sid), false, false, team or sideTeam(sid))
 end
 
@@ -610,6 +610,21 @@ local function teamMembers(team)
     return list
 end
 
+local function spawnShip(s, index)
+    resetBody(s)
+    if BSP then
+        s.x, s.y, s.jumpZ, s.ang = BSP.spawn(s.team, index)
+    else
+        local spawns = s.team == 1 and SPAWN_CT or SPAWN_T
+        local p = spawns[((index - 1) % #spawns) + 1]
+        s.x, s.y = p[1] * TS + TS / 2, p[2] * TS + TS / 2
+        s.ang = s.team == 1 and PI / 2 or -PI / 2
+    end
+    s.tx, s.ty, s.px, s.py, s.tAng, s.targetZ = s.x, s.y, s.x, s.y, s.ang, s.jumpZ
+    s.clip = weapons[s.weapon].mag
+    s.goalSite = getRandomInt(0, 1) == 0 and 'A' or 'B'
+end
+
 local function sendState()
     if not (online and me) then return end
     net(string.format('S|%d|%d|%.2f|%d|%d|%d|%d|%d|%d|%d|%d|%d', floor(me.x), floor(me.y), me.ang, floor(max(0, me.hp)),
@@ -628,25 +643,53 @@ local function startRound()               -- everyone back to their spawn, full 
     plantProg, defuseProg = 0, 0
     distCache = {}
     for team = 0, 1 do
-        local spawns = team == 1 and SPAWN_CT or SPAWN_T
         for i, s in ipairs(teamMembers(team)) do
-            resetBody(s)
-            if BSP then
-                s.x, s.y, s.jumpZ, s.ang = BSP.spawn(team, i)
-            else
-                local p = spawns[((i - 1) % #spawns) + 1]
-                s.x, s.y = p[1] * TS + TS / 2, p[2] * TS + TS / 2
-                s.ang = team == 1 and PI / 2 or -PI / 2      -- CTs face down the map, Ts face up
-            end
-            s.tx, s.ty, s.px, s.py, s.tAng, s.targetZ = s.x, s.y, s.x, s.y, s.ang, s.jumpZ
-            s.clip = weapons[s.weapon].mag
-            s.goalSite = (getRandomInt(0, 1) == 0) and 'A' or 'B'
+            spawnShip(s, i)
         end
     end
     -- all Terrorist bots go to the same site so they actually do something together
     local pick = (getRandomInt(0, 1) == 0) and 'A' or 'B'
     for _, s in ipairs(teamMembers(0)) do if s.isBot then s.goalSite = pick end end
     sendState()
+end
+
+local function botName(sid, team)
+    return (team == 1 and 'CT BOT ' or 'T BOT ') .. (sid:match('(%d+)$') or sid)
+end
+
+local function createBot(team)
+    repeat botSequence = botSequence + 1 until not ships['csbot' .. botSequence]
+    local sid = 'csbot' .. botSequence
+    local bot = createShip(sid, botName(sid, team), false, true, team)
+    for i, member in ipairs(teamMembers(team)) do
+        if member == bot then spawnShip(bot, i) break end
+    end
+    return bot
+end
+
+local function botCount()
+    local count = 0
+    for _, s in ipairs(order) do if s.isBot then count = count + 1 end end
+    return count
+end
+
+local function autoBotTeam()
+    local t, ct = #teamMembers(0), #teamMembers(1)
+    if t < ct then return 0 end
+    if ct < t then return 1 end
+    return getRandomInt(0, 1)
+end
+
+local function kickBots(team)
+    local removed = 0
+    for i = #order, 1, -1 do
+        local s = order[i]
+        if s.isBot and (team == nil or s.team == team) then
+            removeShip(s)
+            removed = removed + 1
+        end
+    end
+    return removed
 end
 
 local function explodeBomb()
@@ -686,6 +729,23 @@ local function authoritySid()
     if not online then return meSid end
     local l = sortedSids()
     return l[1] or meSid
+end
+
+local function isBotAuthority()
+    return not online or authoritySid() == meSid
+end
+
+local function broadcastBots()
+    if not online or not isBotAuthority() then return end
+    local records = {}
+    for _, s in ipairs(order) do
+        if s.isBot then
+            records[#records + 1] = string.format('%s,%d,%d,%d,%.3f,%d,%d,%d,%d,%d,%d,%d,%d',
+                s.sid, s.team, floor(s.x), floor(s.y), s.ang, floor(max(0, s.hp)), s.alive and 1 or 0, s.weapon,
+                s.kills, s.deaths, floor(s.jumpZ), s.duck and 1 or 0, floor(max(0, s.armor)))
+        end
+    end
+    net('B|' .. (CHEATS.botStop and '1' or '0') .. '|' .. table.concat(records, ';'))
 end
 
 local function broadcastG()
@@ -763,7 +823,7 @@ local function die(victim, killerSid, wIdx, headshot)
     victim.deaths = victim.deaths + 1
     local killer = ships[killerSid]
     feedLine(killer, victim, wIdx, headshot)
-    if killer and killer ~= victim and (killer.isLocal or not online) then
+    if killer and killer ~= victim and (killer.isLocal or killer.isBot or not online) then
         killer.kills = killer.kills + 1
     end
     if victim == me then
@@ -966,6 +1026,10 @@ local function botFire(b, target, dist)
     local seed = getRandomInt(1, 99999)
     local spread = ({ 0.035, 0.06, 0.0675, 0.02 })[b.weapon]
     fireShot(b.sid, b.team, b.weapon, b.x, b.y, eyeZ, b.ang, pitch, spread, seed)
+    if online then
+        net(string.format('Q|%s|%d|%d|%d|%d|%.4f|%d|%.4f|%.4f|%d',
+            b.sid, b.team, b.weapon, floor(b.x), floor(b.y), b.ang, seed, pitch, spread, floor(eyeZ)))
+    end
     playAt(w.sound, b.x, b.y, 2400)
     -- short bursts, then a pause to settle
     b.burst = b.burst - 1
@@ -1019,12 +1083,18 @@ local function updateBot(b, dt)
 
     if b.team == 0 and not bomb.planted and onSite then
         b.botPlant = b.botPlant + dt
-        if b.botPlant >= PLANT_TIME then plantBomb(b.x, b.y, b.jumpZ) end
+        if b.botPlant >= PLANT_TIME then
+            plantBomb(b.x, b.y, b.jumpZ)
+            if online then net(string.format('P|%d|%d|%d|%d', floor(bomb.x), floor(bomb.y), floor(bomb.plantMs), floor(bomb.z))) end
+        end
         return
     end
     if b.team == 1 and bomb.planted and not bomb.defused and dGoal < 45 and atHeight then
         b.botDefuse = b.botDefuse + dt
-        if b.botDefuse >= DEFUSE_TIME then defuseBomb() end
+        if b.botDefuse >= DEFUSE_TIME then
+            defuseBomb()
+            if online then net('D|1') end
+        end
         return
     end
     b.botPlant, b.botDefuse = 0, 0
@@ -1049,12 +1119,69 @@ local function updateBot(b, dt)
 end
 
 -- ===== networking ===========================================================================================================
+local function applyBotSnapshot(sid, rest)
+    if sid ~= authoritySid() then return end
+    local stopped, records = rest:match('^(%d)|(.*)$')
+    if not stopped then return end
+    CHEATS.botStop = stopped == '1'
+    local present = {}
+    for record in string.gmatch(records, '[^;]+') do
+        local f = {}
+        for value in string.gmatch(record, '[^,]+') do f[#f + 1] = value end
+        if #f == 13 and f[1]:match('^csbot%d+$') then
+            local team, x, y, ang, hp, alive, weapon, kills, deaths, z, duck, armor =
+                tonumber(f[2]), tonumber(f[3]), tonumber(f[4]), tonumber(f[5]), tonumber(f[6]), tonumber(f[7]),
+                tonumber(f[8]), tonumber(f[9]), tonumber(f[10]), tonumber(f[11]), tonumber(f[12]), tonumber(f[13])
+            if (team == 0 or team == 1) and x and y and ang and hp and (alive == 0 or alive == 1) and weapons[weapon]
+                and kills and deaths and z and (duck == 0 or duck == 1) and armor then
+                local bot = ships[f[1]]
+                if bot and not bot.isBot then
+                    bot = nil
+                elseif not bot then
+                    bot = createShip(f[1], botName(f[1], team), false, true, team)
+                end
+                if bot then
+                    present[f[1]] = true
+                    local isAlive = alive == 1
+                    if bot.x < -400 or (isAlive and not bot.alive) then
+                        bot.x, bot.y, bot.px, bot.py, bot.jumpZ = x, y, x, y, z
+                    end
+                    if bot.alive and not isAlive then markDead(bot, false)
+                    elseif isAlive and not bot.alive then bot.deadAt = 0 end
+                    bot.team, bot.tx, bot.ty, bot.tAng, bot.targetZ = team, x, y, ang, z
+                    if not bot.gotAng then bot.ang, bot.gotAng = ang, true end
+                    bot.hp, bot.alive, bot.weapon = hp, isAlive, weapon
+                    bot.kills, bot.deaths, bot.duck, bot.armor = kills, deaths, duck == 1, armor
+                    bot.lastSeen = clock
+                end
+            end
+        end
+    end
+    for i = #order, 1, -1 do
+        local bot = order[i]
+        if bot.isBot and not present[bot.sid] then removeShip(bot) end
+    end
+end
+
 local function handleNet(sid, body)
     local kind = string.sub(body, 1, 1)
     local rest = string.sub(body, 3)
+    if kind == 'B' then
+        applyBotSnapshot(sid, rest)
+        return
+    end
     local v = {}
     for part in string.gmatch(rest, '[^|]+') do table.insert(v, part) end
-    if kind == 'S' then
+    if kind == 'Q' then
+        local team, wIdx, x, y, ang, seed, pitch, spread, eyeZ = tonumber(v[2]), tonumber(v[3]), tonumber(v[4]),
+            tonumber(v[5]), tonumber(v[6]), tonumber(v[7]), tonumber(v[8]), tonumber(v[9]), tonumber(v[10])
+        local bot = ships[v[1]]
+        if sid == authoritySid() and bot and bot.isBot and team == bot.team and weapons[wIdx]
+            and x and y and ang and seed and pitch and spread and eyeZ then
+            playAt(weapons[wIdx].sound, x, y, 2400)
+            fireShot(bot.sid, team, wIdx, x, y, eyeZ, ang, pitch, spread, seed)
+        end
+    elseif kind == 'S' then
         local team = tonumber(v[7])
         local s = ensureRemote(sid, team)
         s.lastSeen = clock
@@ -1091,6 +1218,8 @@ local function handleNet(sid, body)
         if victim then
             if victim.alive then markDead(victim, headshot) else victim.headshot = headshot end
             feedLine(ships[killerSid], victim, wIdx, headshot)
+            local killer = ships[killerSid]
+            if killer and killer.isBot and killer ~= victim then killer.kills = killer.kills + 1 end
         end
         if killerSid == meSid and me then
             me.kills = me.kills + 1
@@ -1137,7 +1266,7 @@ local function loadMap()
 end
 
 -- The in-game chat: make it exist (also offline), keep it above the game view, and catch our own /commands.
-local COMMANDS = 'help noclip god pos kill restart bot_stop sv_cheats sky mouse glfix cull alpha'
+local COMMANDS = 'help noclip god pos kill restart bot_add bot_kick bot_stop bot_status sv_cheats sky mouse glfix cull alpha'
 local function setupChat()
     addHaxeLibrary('ChatBox', 'online.objects')
     addHaxeLibrary('SideUI', 'online.gui.sidebar')
@@ -1195,8 +1324,13 @@ local function runCommand(text)
         if not allowed then say('Cheats are off. The host can type /sv_cheats 1') end
         return not allowed
     end
+    local function needBotAuthority()
+        if online and authoritySid() ~= meSid then say('Only the host can manage bots') return false end
+        return true
+    end
     if cmd == 'help' then
-        say('/noclip  /god  /kill  /pos  /restart  /bot_stop  /sv_cheats 0|1')
+        say('/bot_add [count] [ct|t]  /bot_kick [ct|t|all]  /bot_stop [0|1]  /bot_status')
+        say('/noclip  /god  /kill  /pos  /restart  /sv_cheats 0|1')
     elseif cmd == 'sky' then
         if BSP then BSP.sky(arg == '1') say('sky polygons ' .. (arg == '1' and 'ON' or 'OFF')) end
     elseif cmd == 'mouse' then                              -- debugging: give the pointer back (arrow keys still turn)
@@ -1233,10 +1367,57 @@ local function runCommand(text)
         if online and authoritySid() ~= meSid then say('Only the host can restart') return end
         game.scoreT, game.scoreCT = 0, 0
         setPhase(PH_FREEZE, game.round + 1)
+    elseif cmd == 'bot_add' then
+        if not needBotAuthority() then return end
+        local count, teamArg = 1, words[2]
+        local requested = tonumber(words[2])
+        if requested then count, teamArg = requested, words[3] end
+        if count < 1 or count > MAX_BOTS or count % 1 ~= 0 then
+            say('Usage: /bot_add [count] [ct|t] (max ' .. MAX_BOTS .. ' bots)')
+            return
+        end
+        local team
+        if teamArg == 'ct' or teamArg == '1' then team = 1
+        elseif teamArg == 't' or teamArg == '0' then team = 0
+        elseif teamArg ~= nil and teamArg ~= 'auto' then
+            say('Usage: /bot_add [count] [ct|t]')
+            return
+        end
+        local added = min(count, MAX_BOTS - botCount())
+        if added < 1 then say('Bot limit reached (' .. MAX_BOTS .. ')') return end
+        for _ = 1, added do createBot(team or autoBotTeam()) end
+        broadcastBots()
+        say('Added ' .. added .. (added == 1 and ' bot' or ' bots'))
+    elseif cmd == 'bot_kick' then
+        if not needBotAuthority() then return end
+        local teamArg = words[2]
+        local team
+        if teamArg == 'ct' or teamArg == '1' then team = 1
+        elseif teamArg == 't' or teamArg == '0' then team = 0
+        elseif teamArg ~= nil and teamArg ~= 'all' then
+            say('Usage: /bot_kick [ct|t|all]')
+            return
+        end
+        local removed = kickBots(team)
+        broadcastBots()
+        say('Removed ' .. removed .. (removed == 1 and ' bot' or ' bots'))
     elseif cmd == 'bot_stop' then
-        if needCheats() then return end
-        CHEATS.botStop = not CHEATS.botStop
-        say('bots ' .. (CHEATS.botStop and 'frozen' or 'moving'))
+        if not needBotAuthority() then return end
+        if arg == nil then CHEATS.botStop = not CHEATS.botStop
+        elseif arg == '0' then CHEATS.botStop = false
+        elseif arg == '1' then CHEATS.botStop = true
+        else say('Usage: /bot_stop [0|1]') return end
+        broadcastBots()
+        say('bots ' .. (CHEATS.botStop and 'stopped' or 'moving'))
+    elseif cmd == 'bot_status' then
+        local ct, t = 0, 0
+        for _, s in ipairs(order) do
+            if s.isBot then
+                if s.team == 1 then ct = ct + 1 else t = t + 1 end
+            end
+        end
+        say(string.format('Bots: CT %d, T %d (total %d/%d, %s)', ct, t, ct + t, MAX_BOTS,
+            CHEATS.botStop and 'stopped' or 'moving'))
     end
 end
 
@@ -1415,7 +1596,7 @@ function onCreatePost()
     -- players
     local humans = online and sortedSids() or {}
     local others = online and (#humans - 1) or 0
-    botsOn = (not online) or others <= 0
+    local spawnDefaultBots = not online or (others == 0 and isBotAuthority())
     local myTeam = 1
     if online then
         myTeam = sideTeam(meSid)
@@ -1436,14 +1617,10 @@ function onCreatePost()
     me.alive = true
     V.nextAttack = weapons[me.weapon].deploy
     V.anim = { action = 'draw', elapsed = 0, weapon = me.weapon, sound = 1 }
-    if botsOn then
-        local n = 0
+    if spawnDefaultBots then
         for team = 0, 1 do
             local have = (team == myTeam) and 1 or 0
-            for i = 1, BOTS_PER_TEAM - have do
-                n = n + 1
-                createShip('bot' .. n, (team == 1 and 'CT ' or 'T ') .. 'BOT ' .. i, false, true, team)
-            end
+            for _ = 1, BOTS_PER_TEAM - have do createBot(team) end
         end
     end
 
@@ -1468,10 +1645,11 @@ function onCreatePost()
         setText('csBanner', '3D VIEW FAILED TO START - please send this message:\n' .. tostring(V.viewError))
     elseif not V.shader then
         setText('csBanner', 'SHADERS ARE OFF - turn on "Shaders" in the options (the 3D view is a shader)')
-    elseif not botsOn then
+    elseif online and others > 0 then
         setText('csBanner', 'WAITING FOR PLAYERS ON BOTH SIDES\n(BF side = Counter-Terrorists, Opponent side = Terrorists)')
     end
     sendState()
+    broadcastBots()
 end
 
 -- ===== frame ================================================================================================================
@@ -1623,16 +1801,23 @@ local function updateMe(dt, live, frozen)
 end
 
 local function updateWorld(dt)
-    if botsOn then
-        for _, s in ipairs(order) do
-            if s.isBot and not CHEATS.botStop then
+    local botHost = isBotAuthority()
+    local k = min(1, dt * 14)
+    for _, s in ipairs(order) do
+        if s.isBot then
+            if botHost and not CHEATS.botStop then
                 s.wx, s.wy, s.wspeed, s.wjump, s.wduck = 0, 0, 0, false, false
                 updateBot(s, dt)
                 if BSP and s.alive then BSP.move(s, dt, s.wx, s.wy, s.wspeed, s.wduck, s.wjump) end
+            elseif not botHost then
+                s.x, s.y = s.x + (s.tx - s.x) * k, s.y + (s.ty - s.y) * k
+                s.ang = s.ang + angDiff(s.ang, s.tAng) * k
+                s.jumpZ = s.jumpZ + (s.targetZ - s.jumpZ) * k
+                s.onGround = s.jumpZ < 2
+                if BSP then s.onGround = s.alive and s.jumpZ - BSP.floorUnder(s.x, s.y, s.jumpZ) < 4 end
             end
         end
     end
-    local k = min(1, dt * 14)
     for _, s in ipairs(order) do
         if not s.isLocal and not s.isBot then              -- remote players glide to the last position we heard of
             s.x, s.y = s.x + (s.tx - s.x) * k, s.y + (s.ty - s.y) * k
@@ -1818,6 +2003,13 @@ local function updateNetwork(dt)
     if not online then return end
     timers.send = timers.send + dt
     if timers.send >= SEND_DT then timers.send = 0 sendState() end
+    if isBotAuthority() then
+        timers.bots = timers.bots + dt
+        if timers.bots >= BOT_SYNC_DT then
+            timers.bots = 0
+            broadcastBots()
+        end
+    end
     timers.seen = timers.seen + dt
     if timers.seen >= 1 then
         timers.seen = 0
