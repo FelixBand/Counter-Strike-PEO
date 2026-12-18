@@ -466,6 +466,8 @@ function W.createView()
     addHaxeLibrary('IntVector', 'openfl._Vector')
     addHaxeLibrary('Vector3D', 'openfl.geom')
     addHaxeLibrary('BitmapData', 'openfl.display')
+    addHaxeLibrary('NullBounds', 'away3d.bounds')
+    addHaxeLibrary('BoundingSphere', 'away3d.bounds')
     runHaxeCode([==[
         var W3 = { quads: new haxe.ds.StringMap() };
         game.variables.set('w3', W3);
@@ -528,8 +530,12 @@ function W.createView()
                 var sky = new ColorMaterial(data.sky);
                 sky.bothSides = true;
                 W3.skyMeshes = [];
+                W3.pages = pages;
+                W3.world = [];
                 for (m in data.meshes) {
                     var made = mesh(m.v, m.i, m.tex < 0 ? sky : pages[Std.int(m.tex)]);
+                    W3.world.push(made.mesh);
+                    made.mesh.bounds = new NullBounds(true);      // never frustum-cull the map (see /cull)
                     if (m.tex < 0) { made.mesh.visible = false; W3.skyMeshes.push(made.mesh); }   // the clear colour is the sky
                 }
 
@@ -588,6 +594,15 @@ function W.createView()
                     Reflect.setField(st, f, f == '__enableGLScissorTest');
             } catch (e:Dynamic) {}
         });
+        createCallback('w3Cull', function(on:Bool) {
+            for (m in W3.world) {
+                if (on) { m.bounds = new BoundingSphere(); m.bounds.fromGeometry(m.geometry); }
+                else m.bounds = new NullBounds(true);
+            }
+        });
+        createCallback('w3Alpha', function(on:Bool) {
+            for (p in W3.pages) p.alphaThreshold = on ? 0.5 : 0;
+        });
         createCallback('w3Sky', function(on:Bool) {
             for (m in W3.skyMeshes) m.visible = on;
         });
@@ -621,6 +636,8 @@ function W.camera(x, y, z, yaw, pitch, zoomTan)
 end
 
 function W.sky(on) w3Sky(on) end
+function W.cull(on) w3Cull(on) end
+function W.alpha(on) w3Alpha(on) end
 function W.invalidate() w3Invalidate() end
 
 local shown = {}

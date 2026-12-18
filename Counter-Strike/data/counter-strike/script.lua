@@ -1137,7 +1137,7 @@ local function loadMap()
 end
 
 -- The in-game chat: make it exist (also offline), keep it above the game view, and catch our own /commands.
-local COMMANDS = 'help noclip god pos kill restart bot_stop sv_cheats sky mouse glfix'
+local COMMANDS = 'help noclip god pos kill restart bot_stop sv_cheats sky mouse glfix cull alpha'
 local function setupChat()
     addHaxeLibrary('ChatBox', 'online.objects')
     addHaxeLibrary('SideUI', 'online.gui.sidebar')
@@ -1204,6 +1204,10 @@ local function runCommand(text)
         if arg == '1' then CHEATS.freeMouse = true end
         runHaxeCode('FlxG.mouse.visible = ' .. (CHEATS.freeMouse and 'true' or 'false') .. ';')
         say('mouse capture ' .. (CHEATS.freeMouse and 'OFF (pointer free)' or 'ON'))
+    elseif cmd == 'cull' then                               -- debugging: frustum culling of the map (off by default)
+        if BSP then BSP.cull(arg == '1') say('frustum culling ' .. (arg == '1' and 'ON' or 'OFF')) end
+    elseif cmd == 'alpha' then                              -- debugging: alpha test on the map textures (on by default)
+        if BSP then BSP.alpha(arg ~= '0') say('alpha test ' .. (arg ~= '0' and 'ON' or 'OFF')) end
     elseif cmd == 'glfix' then                              -- debugging: the per-frame graphics-state reset (on by default)
         CHEATS.noGlFix = arg == '0'
         say('glfix ' .. (CHEATS.noGlFix and 'OFF' or 'ON'))
