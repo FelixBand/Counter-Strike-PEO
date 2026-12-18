@@ -34,6 +34,8 @@ local BOTS_PER_TEAM = 3
 local PREFIX = 'CS3|'
 local COLOR_T, COLOR_CT = 'FFA640', '5AA9FF'
 local HUD_COLOR = 'FFA000'            -- the classic CS HUD orange
+local BUY = { x = 28, y = 150, w = 380, rowH = 26, rows = 11, on = 'FFB000', off = '7A7A7A' }   -- buy menu layout (one table: Lua caps locals)
+BUY.bgH = 42 + BUY.rows * BUY.rowH + 14
 -- pm_shared / server defaults
 local PHYS = { gravity = 800, jump = 268.33, friction = 4, stopSpeed = 75, accel = 5, airAccel = 10, airCap = 30,
     walkScale = 0.52, duckScale = 0.333 }
@@ -622,11 +624,11 @@ function giveKit(s)                              -- what you have at the start o
 end
 
 local BUY_TREE = {
-    { label = 'Pistols', items = { W_USP, W_GLOCK, W_DEAGLE } },
-    { label = 'Shotgun', items = { W_M3 } },
-    { label = 'Sub-machine gun', items = { W_MP5 } },
+    { label = 'Handguns', items = { W_USP, W_GLOCK, W_DEAGLE } },
+    { label = 'Shotguns', items = { W_M3 } },
+    { label = 'Sub-Machine Guns', items = { W_MP5 } },
     { label = 'Rifles', items = { W_AK, W_M4 } },
-    { label = 'Sniper rifle', items = { W_AWP } },
+    { label = 'Sniper Rifles', items = { W_AWP } },
     { label = 'Equipment', items = { 'kevlar', 'helmet', W_HE, W_FLASH, W_SMOKE } },
 }
 local EQUIP = { kevlar = { name = 'Kevlar Vest', price = 650 }, helmet = { name = 'Kevlar + Helmet', price = 1000 } }
@@ -712,12 +714,15 @@ function throwNade(kind, owner, team, x, y, z, vx, vy, vz)
         rest = false, bounced = 0, dead = false }
 end
 
-function nadeVelocity(yaw, pitch, ownerVx, ownerVy)       -- CBasePlayerWeapon throw: a bit upward, faster when looking up
-    local csPitch = -math.deg(pitch)
+-- CBaseCSGrenade::ThrowGrenade: the throw angle is tilted 10 degrees upward, the speed is (90 - angle) * 6 capped at 750, and the
+-- thrower's own velocity (jumping included) is added. Returns the velocity and the (tilted) throw direction.
+function nadeVelocity(yaw, pitch, ownerVx, ownerVy, ownerVz)
+    local csPitch = -math.deg(pitch)                       -- Source pitch: negative is up
     local ang = csPitch < 0 and (-10 + csPitch * (80 / 90)) or (-10 + csPitch * (100 / 90))
     local speed = max(0, min(750, (90 - ang) * 6))
     local p = math.rad(-ang)
-    return cos(yaw) * cos(p) * speed + ownerVx, sin(yaw) * cos(p) * speed + ownerVy, sin(p) * speed
+    local fx, fy, fz = cos(yaw) * cos(p), sin(yaw) * cos(p), sin(p)
+    return fx * speed + ownerVx, fy * speed + ownerVy, fz * speed + (ownerVz or 0), fx, fy, fz
 end
 
 function blindFrom(x, y, z, s, eyeZ)                     -- seconds a flash at (x, y, z) blinds soldier s
@@ -763,13 +768,16 @@ function explodeNade(n)
     end
 end
 
-function nadeStep(n, dt)
-    if n.dead then return end
-    n.fuse = n.fuse - dt
-    if n.fuse <= 0 then explodeNade(n) return end
-    if n.rest then return end
-    n.vz = n.vz - PHYS.gravity * dt
-    local nx, ny, nz = n.x + n.vx * dt, n.y + n.vy * dt, n.z + n.vz * dt
+-- CBaseCSGrenadeProjectile: MOVETYPE_FLYGRAVITY with gravity 0.4 (so 0.4 * sv_gravity), a 4x4x4 box, and ResolveFlyCollisionCustom:
+-- every impact reflects the velocity about the surface (backoff 2.0) and scales the WHOLE vector by the elasticity (0.45); a floor
+-- hit that leaves it slower than 30 u/s makes it rest.
+local NADE_GRAVITY, NADE_ELASTICITY, NADE_STOP = 0.4, 0.45, 30
+
+local function nadeMove(n, dt)
+    local g = NADE_GRAVITY * PHYS.gravity
+    local vz0 = n.vz
+    n.vz = n.vz - g * dt
+    local nx, ny, nz = n.x + n.vx * dt, n.y + n.vy * dt, n.z + (vz0 + n.vz) * 0.5 * dt      -- the average of the speeds over the tick
     local hit, hx, hy, hz, nxn, nyn, nzn = false, nx, ny, nz, 0, 0, 1
     if BSP then
         local t = BSP.trace(0, n.x, n.y, n.z, nx, ny, nz)
@@ -782,15 +790,30 @@ function nadeStep(n, dt)
         elseif nz < 0 then hit, hx, hy, hz = true, nx, ny, 0 end
     end
     if not hit then n.x, n.y, n.z = nx, ny, nz return end
-    n.x, n.y, n.z = hx + nxn * 0.5, hy + nyn * 0.5, hz + nzn * 0.5
+    n.x, n.y, n.z = hx + nxn * 2, hy + nyn * 2, hz + nzn * 2      -- half the 4 unit box off the surface
     local dot = n.vx * nxn + n.vy * nyn + n.vz * nzn
-    n.vx, n.vy, n.vz = n.vx - 1.45 * dot * nxn, n.vy - 1.45 * dot * nyn, n.vz - 1.45 * dot * nzn
-    if nzn > 0.7 then n.vx, n.vy = n.vx * 0.75, n.vy * 0.75 end
+    local vx, vy, vz = n.vx - 2 * dot * nxn, n.vy - 2 * dot * nyn, n.vz - 2 * dot * nzn
+    vx, vy, vz = vx * NADE_ELASTICITY, vy * NADE_ELASTICITY, vz * NADE_ELASTICITY
     n.bounced = n.bounced + 1
-    if sqrt(n.vx ^ 2 + n.vy ^ 2 + n.vz ^ 2) > 60 then
+    if sqrt(vx * vx + vy * vy + vz * vz) < NADE_STOP then
+        vx, vy, vz = 0, 0, 0
+        if nzn > 0.7 then n.rest = true end
+    elseif sqrt(n.vx ^ 2 + n.vy ^ 2 + n.vz ^ 2) > 60 then
         playAt('cstrike/weapons/he_bounce-1', n.x, n.y, 1200)
     end
-    if nzn > 0.7 and abs(n.vz) < 45 and sqrt(n.vx ^ 2 + n.vy ^ 2) < 40 then n.rest, n.vx, n.vy, n.vz = true, 0, 0, 0 end
+    n.vx, n.vy, n.vz = vx, vy, vz
+end
+
+function nadeStep(n, dt)
+    if n.dead then return end
+    n.fuse = n.fuse - dt
+    if n.fuse <= 0 then explodeNade(n) return end
+    if n.rest then return end
+    local steps = max(1, math.ceil(dt / (1 / 66)))           -- the server ticks at 66 Hz; small steps keep fast grenades from tunnelling
+    for _ = 1, steps do
+        nadeMove(n, dt / steps)
+        if n.rest or n.dead then break end
+    end
 end
 
 function updateNades(dt)
@@ -843,8 +866,16 @@ function spawnMyNade()                          -- the moment the grenade leaves
     local id = me.weapon
     local yaw = me.ang + math.rad(V.punchSide)
     local pitch = V.pitch
-    local vx, vy, vz = nadeVelocity(yaw, pitch, me.vx, me.vy)
-    local x, y, z = me.x + cos(yaw) * 14, me.y + sin(yaw) * 14, me.jumpZ + me.eye - 6
+    local vx, vy, vz, fx, fy, fz = nadeVelocity(yaw, pitch, me.vx, me.vy, me.jumpVZ)
+    local ex, ey, ez = me.x, me.y, me.jumpZ + me.eye                  -- from the eye, 16 units along the throw (stopping short of a wall)
+    local x, y, z = ex + fx * 16, ey + fy * 16, ez + fz * 16
+    if BSP then
+        local t = BSP.trace(0, ex, ey, ez, x, y, z)
+        if t.fraction < 1 then
+            local d = max(0, t.fraction * 16 - 2)
+            x, y, z = ex + fx * d, ey + fy * d, ez + fz * d
+        end
+    end
     throwNade(id, me.sid, me.team, x, y, z, vx, vy, vz)
     net(string.format('N|%d|%d|%d|%d|%d|%d|%d', id, floor(x), floor(y), floor(z), floor(vx), floor(vy), floor(vz)))
 end
@@ -2103,8 +2134,16 @@ function onCreatePost()
     mkText('csMoney', '', VIEW_W - 428, VIEW_H - 100, 400, 30, 'FFD060', 'right')
     mkRect('csWhite', 0, 0, VIEW_W, VIEW_H, 'FFFFFF', 0)
     setProperty('csWhite.visible', false)
-    mkRect('csBuyBG', 40, 150, 420, 330, '000000', 0.6)
-    mkText('csBuy', '', 56, 160, 400, 310, 'FFFFFF', 'left')
+    -- the buy menu, in the style of the CS 1.6 text menu: a translucent panel on the left, orange entries, grey when unaffordable
+    mkRect('csBuyBG', BUY.x, BUY.y, BUY.w, BUY.bgH, '000000', 0.55)
+    mkText('csBuyT', '', BUY.x + 14, BUY.y + 10, BUY.w - 28, 20, 'FFFFFF', 'left')
+    mkText('csBuyM', '', BUY.x + 14, BUY.y + 10, BUY.w - 28, 20, 'FFD060', 'right')
+    for i = 1, BUY.rows do
+        mkText('csBuyL' .. i, '', BUY.x + 14, BUY.y + 42 + (i - 1) * BUY.rowH, BUY.w - 120, 18, BUY.on, 'left')
+        mkText('csBuyP' .. i, '', BUY.x + BUY.w - 114, BUY.y + 42 + (i - 1) * BUY.rowH, 100, 18, BUY.on, 'right')
+    end
+    mkText('csBuyNote', '', 0, VIEW_H / 2 + 90, VIEW_W, 20, 'FF5A5A', 'center')
+    mkText('csBuyZone', '', 28, VIEW_H - 100, 300, 16, '40E040', 'left')
     setProperty('csBuyBG.visible', false)
     mkText('csTarget', '', 0, VIEW_H / 2 + 60, VIEW_W, 16, 'FFFFFF', 'center')
     mkText('csHint', 'WASD move  SPACE jump  CTRL crouch  SHIFT walk  B buy  R reload  E plant/defuse/use  1-4 or wheel: weapons  Q last  RMB scope/stab  Z scores  TAB chat',
@@ -2179,6 +2218,34 @@ function cycleWheel(dir)                        -- mouse wheel: through everythi
     deploy(list[((cur - 1 + dir) % #list) + 1])
 end
 
+-- the buy menu: n picks entry n of the open page (keys 1-9 and mouse clicks both end up here)
+local function buyPress(n)
+    if V.buy == 0 then
+        if BUY_TREE[n] then V.buy, V.buyMsg = n, '' end
+        return
+    end
+    local item = buyOptions(me, V.buy)[n]
+    if not item then return end
+    local ok, why = buyItem(me, item.id)
+    if ok then
+        V.buyMsg = 'Bought ' .. item.name
+        playCsSound('cstrike/weapons/clipin1')
+        if type(item.id) == 'number' and weapons[item.id].kind ~= 'nade' then deploy(item.id) end
+    else
+        V.buyMsg = why
+    end
+end
+
+-- which menu row (1-based) the mouse is over, or nil. Rows are laid out in the HUD pass below (BUY.rowH apart).
+local function buyRowAt()
+    local mx, my = getMouseX('other'), getMouseY('other')
+    if type(mx) ~= 'number' or type(my) ~= 'number' then return nil end
+    if mx < BUY.x or mx > BUY.x + BUY.w then return nil end
+    local row = floor((my - (BUY.y + 42)) / BUY.rowH) + 1
+    if row < 1 or row > BUY.rows then return nil end
+    return row
+end
+
 local function updateMe(dt, live, frozen)
     local lx, ly = 0, 0
     if V.lookOK and not CHEATS.typing and not CHEATS.freeMouse and type(_G.csLookX) == 'function' then
@@ -2194,31 +2261,45 @@ local function updateMe(dt, live, frozen)
     me.ang = ((me.ang + PI) % (2 * PI)) - PI
     V.pitch = max(-1.55, min(1.55, V.pitch - ly * sens))
 
-    -- buy menu (B): number keys belong to it while it is open
-    local canBuyNow = (game.phase == PH_FREEZE) or (game.phase == PH_LIVE and nowMs() < game.phaseMs + CFG.buyTime * 1000)
-    if tapped('B') then V.buy = (V.buy == nil and canBuyNow) and 0 or nil end
+    -- buy menu (B): number keys belong to it while it is open; the mouse pointer is handed back while it is
+    local menuWasOpen = V.buy ~= nil                         -- clicks that used the menu must not also shoot or scope
+    local wantFree = V.buy ~= nil
+    if wantFree ~= V.buyFree then
+        V.buyFree = wantFree
+        if wantFree then
+            runHaxeCode("game.variables.set('csFree', true); FlxG.mouse.visible = true;")
+        elseif not CHEATS.freeMouse then
+            runHaxeCode("game.variables.set('csFree', false); game.variables.remove('csLX'); game.variables.remove('csWait');")
+        end
+    end
+    local inTime = (game.phase == PH_FREEZE) or (game.phase == PH_LIVE and nowMs() < game.phaseMs + CFG.buyTime * 1000)
+    local inZone = me.alive and (not BSP or BSP.inBuyZone(me.x, me.y, me.jumpZ, me.team))
+    local canBuyNow = inTime and inZone
+    V.inBuyZone, V.canBuy = inZone, canBuyNow
+    if tapped('B') then
+        if V.buy ~= nil then V.buy = nil
+        elseif canBuyNow then V.buy, V.buyMsg = 0, ''
+        elseif me.alive then
+            V.buyNote = inTime and 'You are not in a buy zone.' or 'The buy time has expired.'
+            V.buyNoteUntil = clock + 2
+        end
+    end
     if V.buy ~= nil and not canBuyNow then V.buy = nil end
     if V.buy ~= nil then
         for n, key in ipairs({ 'ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE' }) do
-            if tapped(key) then
-                if V.buy == 0 then
-                    if BUY_TREE[n] then V.buy, V.buyMsg = n, '' end
-                else
-                    local item = buyOptions(me, V.buy)[n]
-                    if item then
-                        local ok, why = buyItem(me, item.id)
-                        if ok then
-                            V.buyMsg = 'Bought ' .. item.name
-                            playCsSound('cstrike/weapons/clipin1')
-                            if type(item.id) == 'number' and weapons[item.id].kind ~= 'nade' then deploy(item.id) end
-                        else
-                            V.buyMsg = why
-                        end
-                    end
-                end
+            if tapped(key) then buyPress(n) end
+        end
+        -- Esc leaves the menu; Backspace (or the right mouse button) goes up one page. (0 is FNF's mute key, so it is not used.)
+        if tapped('ESCAPE') then V.buy = nil
+        elseif tapped('BACKSPACE') or clicked('right') then V.buy = (V.buy ~= 0) and 0 or nil end
+        if V.buy ~= nil and clicked('left') then
+            local row = buyRowAt()
+            if row then
+                local count = (V.buy == 0) and #BUY_TREE or #buyOptions(me, V.buy)
+                if row <= count then buyPress(row)
+                elseif row == count + 2 then V.buy = (V.buy ~= 0) and 0 or nil end          -- the Back / Exit row
             end
         end
-        if tapped('ZERO') then V.buy = (V.buy ~= 0) and 0 or nil end
     else
         for i, key in ipairs({ 'ONE', 'TWO', 'THREE', 'FOUR' }) do
             if tapped(key) then cycleSlot(i) end
@@ -2230,7 +2311,7 @@ local function updateMe(dt, live, frozen)
     if tapped('R') then beginReload() end
 
     local w, a = weapons[me.weapon], ammo[me.weapon]
-    if w.scope and clicked('right') and not isReloading() and clock >= V.nextAttack - w.cycle + 0.3 then
+    if w.scope and not menuWasOpen and clicked('right') and not isReloading() and clock >= V.nextAttack - w.cycle + 0.3 then
         V.zoom = (V.zoom + 1) % 3
         V.resumeZoom = 0
         playCsSound('cstrike/weapons/zoom')
@@ -2298,8 +2379,8 @@ local function updateMe(dt, live, frozen)
     local click = clicked('left')
     local held = mouseHeld('left') or down('J')
     if w.kind == 'nade' then
-        if not planting and not defusing and V.buy == nil then nadeInput(click, held) end
-    elseif live and not planting and not defusing and V.buy == nil then
+        if not planting and not defusing and V.buy == nil and not menuWasOpen then nadeInput(click, held) end
+    elseif live and not planting and not defusing and V.buy == nil and not menuWasOpen then
         if w.kind == 'knife' then
             if click or held then meleeAttack(false) elseif clicked('right') then meleeAttack(true) end
         elseif click or (w.auto and held) then
@@ -2691,24 +2772,47 @@ local function updateHud(dt, t)
         setProperty('csWhite.visible', white > 0)
     end
     -- the buy menu
-    local menu = ''
-    if V.buy ~= nil then
-        local lines = { string.format('BUY    $%d', floor(me.money)), '' }
+    local open = V.buy ~= nil
+    if open then
+        local title, rows, money = 'Buy', {}, floor(me.money)
         if V.buy == 0 then
-            for i, page in ipairs(BUY_TREE) do lines[#lines + 1] = i .. '  ' .. page.label end
-            lines[#lines + 1] = '' lines[#lines + 1] = '0  Close'
+            for i, page in ipairs(BUY_TREE) do rows[#rows + 1] = { i .. '. ' .. page.label, '', true, true } end
+            rows[#rows + 1] = { '', '', true }
+            rows[#rows + 1] = { 'Exit  (Esc)', '', true, true }
         else
-            lines[1] = BUY_TREE[V.buy].label:upper() .. '    $' .. floor(me.money)
-            for i, o in ipairs(buyOptions(me, V.buy)) do
-                lines[#lines + 1] = string.format('%d  %-18s $%d%s', i, o.name, o.price, me.money < o.price and '   (not enough)' or '')
-            end
-            lines[#lines + 1] = '' lines[#lines + 1] = '0  Back'
-            if V.buyMsg and V.buyMsg ~= '' then lines[#lines + 1] = '' lines[#lines + 1] = V.buyMsg end
+            title = BUY_TREE[V.buy].label
+            for i, o in ipairs(buyOptions(me, V.buy)) do rows[#rows + 1] = { i .. '. ' .. o.name, '$' .. o.price, me.money >= o.price, true } end
+            rows[#rows + 1] = { '', '', true }
+            rows[#rows + 1] = { 'Back  (Backspace)', '', true, true }
+            if V.buyMsg and V.buyMsg ~= '' then rows[#rows + 1] = { '', '', true } rows[#rows + 1] = { V.buyMsg, '', true } end
         end
-        menu = table.concat(lines, '\n')
+        setText('csBuyT', title)
+        setText('csBuyM', '$' .. money)
+        local hover = buyRowAt()
+        for i = 1, BUY.rows do
+            local r = rows[i]
+            setText('csBuyL' .. i, r and r[1] or '')
+            setText('csBuyP' .. i, r and r[2] or '')
+            local color = (r and r[3]) and BUY.on or BUY.off
+            if r and r[3] and r[4] and hover == i then color = 'FFFFFF' end                     -- the entry under the pointer
+            if V['buyColor' .. i] ~= color then
+                V['buyColor' .. i] = color
+                setTextColor('csBuyL' .. i, color)
+                setTextColor('csBuyP' .. i, color)
+            end
+        end
+        -- the panel is as tall as the page needs; scale about the top edge
+        local want = 42 + #rows * BUY.rowH + 14
+        local k = want / BUY.bgH
+        setProperty('csBuyBG.scale.y', k)
+        setProperty('csBuyBG.y', BUY.y - BUY.bgH / 2 * (1 - k))
+    else
+        for _, tag in ipairs({ 'csBuyT', 'csBuyM' }) do setText(tag, '') end
+        for i = 1, BUY.rows do setText('csBuyL' .. i, '') setText('csBuyP' .. i, '') end
     end
-    setText('csBuy', menu)
-    setProperty('csBuyBG.visible', V.buy ~= nil)
+    setProperty('csBuyBG.visible', open)
+    setText('csBuyNote', (V.buyNote and clock < (V.buyNoteUntil or 0)) and V.buyNote or '')
+    setText('csBuyZone', (V.canBuy and me.alive) and 'BUY ZONE  (B)' or '')
 
     local prog, label = 0, ''
     if plantProg > 0 then prog, label = plantProg / PLANT_TIME, 'PLANTING THE BOMB  (stand still, hold E)' end
@@ -2755,6 +2859,11 @@ local function updateHud(dt, t)
     local fl = {}
     for _, f in ipairs(feed) do table.insert(fl, f.text) end
     setText('csFeed', table.concat(fl, '\n'))
+end
+
+-- Esc closes the buy menu instead of pausing the game
+function onPause()
+    if V.buy ~= nil then return FUNCTION_STOP end
 end
 
 function onUpdate(elapsed)

@@ -24842,3 +24842,4 @@
 3080 3296 0.0697816
 @mode
 hostage
+@buyzones

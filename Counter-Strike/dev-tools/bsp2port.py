@@ -293,6 +293,19 @@ def num(v):
     return f'{v:.6g}' if isinstance(v, float) else str(v)
 
 
+def buy_zone_rows(bsp, ox, oy):
+    """func_buyzone brushes as (team, x0, y0, z0, x1, y1, z1) in port space; team -1 both, 0 T, 1 CT."""
+    rows = []
+    for e in bsp.entities:
+        m = e.get('model', '')
+        if e.get('classname') != 'func_buyzone' or not m.startswith('*'):
+            continue
+        x0, y0, z0, x1, y1, z1 = bsp.models[int(m[1:])][:6]
+        team = {'1': 0, '2': 1}.get(e.get('team', '0').strip(), -1)
+        rows.append((team, round(x0 + ox, 2), round(oy - y1, 2), round(z0, 2), round(x1 + ox, 2), round(oy - y0, 2), round(z1, 2)))
+    return rows
+
+
 def write_world(bsp, areas, ox, oy, path, radar_scale):
     out = []
 
@@ -345,6 +358,7 @@ def write_world(bsp, areas, ox, oy, path, radar_scale):
             rescue.append((x + ox - 64, oy - y - 64, z - 40, x + ox + 64, oy - y + 64, z + 88))
     section('hostages', hostages)
     section('rescue', rescue)
+    section('buyzones', buy_zone_rows(bsp, ox, oy))
     vip = any(e.get('classname') == 'info_vip_start' for e in bsp.entities)
 
     # bomb sites: named A / B after the nav places inside them

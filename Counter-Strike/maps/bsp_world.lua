@@ -261,6 +261,23 @@ function W.spawn(team, i)
     return p[1], p[2], z, p[4]
 end
 
+-- buy zones: func_buyzone brushes (team -1 both, 0 T, 1 CT). A map without any gets one around each spawn, like the real game
+local buyZones = sec.buyzones or {}
+function W.inBuyZone(x, y, z, team)
+    for _, b in ipairs(buyZones) do
+        if (b[1] < 0 or b[1] == team) and x >= b[2] and x <= b[5] and y >= b[3] and y <= b[6] and z >= b[4] - 60 and z <= b[7] + 60 then
+            return true
+        end
+    end
+    if #buyZones == 0 then
+        for _, p in ipairs(spawns[team] or {}) do
+            local dx, dy = x - p[1], y - p[2]
+            if dx * dx + dy * dy < 360 * 360 and math.abs(z - p[3]) < 100 then return true end
+        end
+    end
+    return false
+end
+
 local sites = {}
 for _, r in ipairs(sec.sites) do sites[r[1]] = { r[2], r[3], r[4], r[5], r[6], r[7] } end
 

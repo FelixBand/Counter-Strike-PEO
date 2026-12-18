@@ -31269,3 +31269,4 @@
 2534 4948 0.0464834
 @mode
 hostage
+@buyzones
