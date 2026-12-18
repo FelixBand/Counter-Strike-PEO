@@ -10,17 +10,8 @@
  ],
  "songs": [
   [
-   "counter-strike",
-   "face",
-   [
-    255,
-    120,
-    40
-   ]
-  ],
-  [
    "de_dust2",
-   "face",
+   "cstrike-pixel",
    [
     200,
     170,
@@ -29,7 +20,7 @@
   ],
   [
    "de_dust",
-   "face",
+   "cstrike-pixel",
    [
     200,
     170,

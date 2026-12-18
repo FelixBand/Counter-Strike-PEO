@@ -1,6 +1,6 @@
 {
- "name": "Breachline 3D",
- "description": "Original first-person team shooter for Psych Online (GPU raycaster shader). Blue = BF side (Defenders), Orange = Opponent side (Raiders).",
+ "name": "Counter-Strike",
+ "description": "Genuinely a port of the original Counter-Strike to Psych Online.",
  "restart": false,
  "color": [
   255,
