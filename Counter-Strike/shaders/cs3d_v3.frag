@@ -191,7 +191,7 @@ void tracePlayer(vec4 a, vec4 b, vec4 c, vec3 ro, vec3 rd, inout float tBest, in
     vec3 h = ro + rd * t;
     float side = dot(h.xy - a.xy, vec2(n.y, -n.x)) * UNITS;
     float z = (h.z - a.w) * UNITS;
-    float scale = b.z >= DEATH_POSE ? DEATH_SCALE : 1.0;
+    float scale = (b.z >= DEATH_POSE && b.z < DEATH_POSE + 10.0) ? DEATH_SCALE : 1.0;
     if (abs(side) > 48.0 / scale || z < -6.0 || z > 112.0) return;
 
     vec2 px = vec2(CELL.x * 0.5 + side * PXU * scale, CELL.y - 4.0 * PXU - z * PXU * scale);

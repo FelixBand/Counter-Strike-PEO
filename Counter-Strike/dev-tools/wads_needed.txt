@@ -1,0 +1,7 @@
+de_prodigy: cstrike.wad, prodigy.wad
+de_torn: torntextures.wad
+
+WAD -> maps that use it
+cstrike.wad: de_prodigy
+prodigy.wad: de_prodigy
+torntextures.wad: de_torn

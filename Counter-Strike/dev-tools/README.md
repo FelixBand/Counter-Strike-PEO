@@ -32,3 +32,25 @@ PATH is needed for new sounds, read from `cstrike/sound/weapons/`. Existing
 ```powershell
 .\dev-tools\convert_goldsrc_audio.ps1 -SourceCstrikePath 'C:\Games\Counter-Strike\cstrike'
 ```
+
+## Converting maps
+
+    python dev-tools/bsp2port.py de_dust2.bsp --wad cs_dust.wad --wad halflife.wad [--nav de_dust2.nav]
+    python dev-tools/convert_all.py <folder with .bsp/.nav> <folder with .wad> [map names]
+
+`convert_all.py` converts every BSP below a folder with every WAD in another and writes `wads_needed.txt`. The game mode is read from
+the map's entities: bomb sites (de_), hostages + rescue zones (cs_), otherwise elimination (as_oilrig).
+
+## Weapons and players
+
+`bake_assets.py` rebakes view-model and player atlases (resumable: finished weapons are cached as `v_*.json`, `--force` redoes them).
+Weapon ids in `script.lua` follow the order of `WEAPONS` in that file. Third-person pose classes: 0 pistol, 1 rifle, 2 shotgun,
+3 sniper, 4 knife, 5 grenade; poses 52-61 are the two death animations, 62-65 the knife and grenade poses.
+
+## 3D player models (groundwork)
+
+    python dev-tools/bake_meshes.py
+
+Writes every pose the billboards use as a small indexed mesh (`models/players3d/*.txt`, one skin atlas per team). In game `/models 1`
+loads them: one shared Away3D geometry per pose, swapped on a soldier's two meshes (legs, body) when the pose changes. About 500
+triangles per pose, so ten players cost ~20 draw calls and no skinning. The loader is untested inside the real engine.

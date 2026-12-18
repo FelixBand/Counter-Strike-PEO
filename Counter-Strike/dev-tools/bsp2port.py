@@ -99,8 +99,19 @@ def load_textures(bsp, wads):
                 if name not in FALLBACK:
                     missing.append(name)
                 col = FALLBACK.get(name, (255, 236, 190) if 'lgt' in name or 'light' in name else (128, 116, 96))
-                rgba = np.zeros((h, w, 4), np.uint8)
-                rgba[:] = (*col, 255)
+                if name in FALLBACK or 'lgt' in name or 'light' in name:
+                    rgba = np.zeros((h, w, 4), np.uint8)
+                    rgba[:] = (*col, 255)
+                else:                                              # a tinted checker, so a missing WAD is obvious but playable
+                    hs = sum(ord(c) * (i + 3) for i, c in enumerate(name))
+                    base = np.array([(hs * 37) % 90 + 70, (hs * 17) % 90 + 70, (hs * 71) % 90 + 70])
+                    yy, xx = np.mgrid[0:h, 0:w]
+                    chk = (((yy // 16) + (xx // 16)) % 2)[..., None]
+                    rgba = np.zeros((h, w, 4), np.uint8)
+                    rgba[..., :3] = np.where(chk == 1, base * 0.8, base).astype(np.uint8)
+                    rgba[..., 3] = 255
+                if name[:1] == '{':                              # masked textures keep their cut-out as solid when missing
+                    rgba[..., 3] = 255
         textures.append((name, rgba))
     return textures, missing
 
@@ -155,7 +166,7 @@ def bake_face(bsp, face, density):
     col = (tex[v0, u0] * (1 - fu) * (1 - fv) + tex[v0, u1] * fu * (1 - fv) +
            tex[v1, u0] * (1 - fu) * fv + tex[v1, u1] * fu * fv)
     lw, lh = face.lsize
-    if face.lofs >= 0 and face.styles[0] != 255:
+    if face.lofs >= 0 and face.styles[0] != 255 and face.lofs + lw * lh * 3 <= len(bsp.light):   # some maps ship broken lightmaps: fullbright
         lm = bsp.light[face.lofs:face.lofs + lw * lh * 3].reshape(lh, lw, 3).astype(float)
         x = np.clip(s / 16 - face.lmin[0], 0, lw - 1)
         y = np.clip(t / 16 - face.lmin[1], 0, lh - 1)
@@ -299,7 +310,7 @@ def write_world(bsp, areas, ox, oy, path, radar_scale):
         x0, y0, z0, x1, y1, z1 = bsp.models[m][:6]
         return (x0 + ox, oy - y1, z0, x1 + ox, oy - y0, z1)
 
-    solid, sites = [(0, *bsp.models[0][9:13][:4], *box(0))], []
+    solid, sites, rescue = [(0, *bsp.models[0][9:13][:4], *box(0))], [], []
     for e in bsp.entities:
         m, cls = e.get('model', ''), e.get('classname', '')
         if not m.startswith('*'):
@@ -309,6 +320,8 @@ def write_world(bsp, areas, ox, oy, path, radar_scale):
             solid.append((i, *bsp.models[i][9:13], *box(i)))
         if cls == 'func_bomb_target':
             sites.append(box(i))
+        if cls == 'func_hostage_rescue':
+            rescue.append(box(i))
     section('models', [(h0, h1, h2, h3, *b) for _, h0, h1, h2, h3, *b in solid])
 
     spawns = []
@@ -319,6 +332,20 @@ def write_world(bsp, areas, ox, oy, path, radar_scale):
             yaw = float(e.get('angles', f"0 {e.get('angle', 0)} 0").split()[1])
             spawns.append((1 if cls == 'info_player_start' else 0, x + ox, oy - y, z - 36, -math.radians(yaw)))
     section('spawns', spawns)
+
+    hostages = []
+    for e in bsp.entities:
+        cls = e.get('classname')
+        if cls == 'hostage_entity':
+            x, y, z = map(float, e['origin'].split())
+            yaw = float(e.get('angles', f"0 {e.get('angle', 0)} 0").split()[1])
+            hostages.append((x + ox, oy - y, z - 36, -math.radians(yaw)))
+        elif cls == 'info_hostage_rescue':                           # point entity: a 128 unit box around it
+            x, y, z = map(float, e['origin'].split())
+            rescue.append((x + ox - 64, oy - y - 64, z - 40, x + ox + 64, oy - y + 64, z + 88))
+    section('hostages', hostages)
+    section('rescue', rescue)
+    vip = any(e.get('classname') == 'info_vip_start' for e in bsp.entities)
 
     # bomb sites: named A / B after the nav places inside them
     named = []
@@ -332,10 +359,24 @@ def write_world(bsp, areas, ox, oy, path, radar_scale):
                     letter = a['place'][-1]
                     break
         named.append((letter, b, cx, cy))
-    free = [c for c in 'AB' if c not in [n[0] for n in named]]
-    rows = []
+    # one box per letter: duplicates and extra boxes are merged into the nearest site (a map may have more than two target brushes)
+    rows = {}
+    pending = []
     for letter, b, cx, cy in named:
-        rows.append((letter or free.pop(0), b[0], b[1], b[2], b[3], b[4], b[5]))
+        if letter and letter not in rows:
+            rows[letter] = list(b)
+        else:
+            pending.append((b, cx, cy))
+    for b, cx, cy in pending:
+        free = [c for c in 'AB' if c not in rows]
+        if free:
+            rows[free[0]] = list(b)
+            continue
+        best = min(rows.values(), key=lambda r: ((r[0] + r[3]) / 2 - cx) ** 2 + ((r[1] + r[4]) / 2 - cy) ** 2)
+        for i in range(3):
+            best[i] = min(best[i], b[i])
+            best[i + 3] = max(best[i + 3], b[i + 3])
+    rows = [(k,) + tuple(v[:6]) for k, v in rows.items()]
     section('sites', sorted(rows))
 
     # nav areas: x0 y0 x1 y1 (port), heights at the corners (x0y0, x1y0, x0y1, x1y1), attributes, links
@@ -351,8 +392,11 @@ def write_world(bsp, areas, ox, oy, path, radar_scale):
     w = bsp.models[0][3] + ox
     h = oy - bsp.models[0][1]
     section('meta', [(float(w), float(h), radar_scale)])
+    mode = 'bomb' if sites else 'hostage' if (hostages or rescue) else 'vip' if vip else 'elim'
+    out.append('@mode')
+    out.append(mode)
     path.write_text('\n'.join(out) + '\n')
-    return rows
+    return rows, mode
 
 
 def draw_radar(areas, ox, oy, scale, size, path):
@@ -431,10 +475,16 @@ def main():
     print('collision, spawns, bomb sites, bot navigation')
     w, h = x1 + ox, oy - y0
     scale = 230 / max(w, h)
-    sites = write_world(bsp, areas, ox, oy, ROOT / 'maps' / name / 'world.txt', scale)
+    sites, mode = write_world(bsp, areas, ox, oy, ROOT / 'maps' / name / 'world.txt', scale)
     draw_radar(areas, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar.png')
     add_song(name)
-    print(f'done: song "{name}" added. Bomb sites: {", ".join(s[0] for s in sites) or "none"}; {len(areas)} nav areas.')
+    print(f'done: song "{name}" added. Mode: {mode}. Bomb sites: {", ".join(s[0] for s in sites) or "none"}; {len(areas)} nav areas.')
+    wads = re.search(r'"wad" "([^"]*)"', bsp.raw(0).decode('latin1'))
+    if wads and missing:
+        have = {Path(w).name.lower() for w in args.wad}
+        need = [re.split(r'[\\/]', w)[-1].lower() for w in wads.group(1).split(';') if w]
+        absent = [w for w in need if w and w not in have]
+        print('WADS_MISSING: ' + ','.join(absent))
     if missing:
         print('Textures not found (flat colour used): ' + ', '.join(sorted(missing)))
         print('Pass the WAD that has them with --wad (usually valve/halflife.wad).')

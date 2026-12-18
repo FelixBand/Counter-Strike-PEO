@@ -36,6 +36,17 @@ VIEW = {
     'm3':   [('idle','idle',0), ('shoot','shoot1',24), ('draw','draw',24), ('reloadStart','start_reload',24),
              ('reloadInsert','insert',24), ('reloadEnd','after_reload',22)],
     'awp':  [('idle','idle1',0), ('shoot','shoot1',24), ('reload','reload',20), ('draw','draw',24)],
+    'glock18': [('idle','idle1',0), ('shoot','shoot',30), ('shootlast','shoot_empty',24), ('reload','reload',22),
+                ('draw','draw',24)],
+    'deagle':  [('idle','idle1',0), ('shoot','shoot1',30), ('shootlast','shoot_empty',24), ('reload','reload',22),
+                ('draw','draw',24)],
+    'mp5':     [('idle','idle1',0), ('shoot','shoot1',30), ('reload','reload',22), ('draw','draw',24)],
+    'm4a1':    [('idle','idle',0), ('shoot','shoot1',24), ('reload','reload',22), ('draw','draw',24)],
+    'knife':   [('idle','idle',0), ('draw','draw',24), ('shoot','midslash1',24), ('shoot2','midslash2',24),
+                ('stab','stab',24)],
+    'hegrenade':    [('idle','idle',0), ('draw','deploy',24), ('pullpin','pullpin',24), ('throw','throw',24)],
+    'flashbang':    [('idle','idle',0), ('draw','deploy',24), ('pullpin','pullpin',24), ('throw','throw',24)],
+    'smokegrenade': [('idle','idle',0), ('draw','deploy',24), ('pullpin','pullpin',24), ('throw','throw',24)],
 }
 
 def view_project(p):
@@ -92,7 +103,14 @@ def write_atlas(name, frames):
 
 def bake_views():
     data, sounds = {}, set()
+    import json
     for name, clips in VIEW.items():
+        cache = OUT/'view'/f'v_{name}.json'            # a finished weapon is kept: delete its .json to bake it again
+        if cache.exists() and '--force' not in sys.argv:
+            data[name] = json.loads(cache.read_text())
+            for a in data[name]['clips'].values():
+                for e in a['events']: sounds.add(e[1])
+            print(f'  v_{name}: cached'); continue
         m = Mdl(MODELS/f'v_{name}.mdl')
         frames, info = [], {}
         for action, seqname, rate in clips:
@@ -107,13 +125,14 @@ def bake_views():
             first = len(frames)
             for k in range(count):
                 img, bones = render_view(m, seq, k*(seq['frames'] - 1)/max(count - 1, 1))
-                if k == 0 and action.startswith('shoot'):
+                if k == 0 and action.startswith('shoot') and m.attachments:
                     bone, org = m.attachments[0]
                     p = bones[bone][:, :3] @ org + bones[bone][:, 3]
                     muzzle = [int(round(v)) for v in view_project(p[None])[0]]
                 frames.append(Image.fromarray(img))
             info[action] = dict(first=first, count=count, dur=round(dur, 3), events=events, muzzle=muzzle)
         data[name] = dict(scale=write_atlas(name, frames), clips=info)
+        cache.write_text(json.dumps(data[name]))
     return data, sounds
 
 # ------------------------------------------------------------------ players
@@ -121,14 +140,16 @@ CELL_W, CELL_H, COLS, DIRS = 160, 128, 25, 12
 PX_PER_UNIT = CELL_W/96.0
 FLOOR_PAD = 4.0                  # units of the cell that lie below the floor
 DEATH_SCALE = 0.68               # bodies lie flat, so death cells cover a wider area (mirrored in the shader)
-WEAPONS = ['usp', 'ak47', 'm3', 'awp']
+WEAPONS = ['usp', 'ak47', 'm3', 'awp', 'glock18', 'deagle', 'mp5', 'm4a1', 'knife', 'hegrenade', 'flashbang', 'smokegrenade']
+TORSO_GUNS = ['usp', 'ak47', 'm3', 'awp']       # third-person weapon classes 0-3 (pistol, rifle, shotgun, sniper); 4 = knife, 5 = grenade
+DEATH_FRAMES = 5
 TEAMS = {
     'ct': dict(model='player', stand='idle1', crouch='crouch_idle', run='run', walk='walk', crouchrun='crouchrun',
-               jump='jump', deaths=['death1', 'head'], anim=['onehanded', 'ak47', 'shotgun', 'rifle'],
+               jump='jump', deaths=['death1', 'head'], anim=['onehanded', 'ak47', 'shotgun', 'rifle'], extra=['knife', 'grenade'],
                aim='ref_aim_{}', shoot='ref_shoot_{}', reload='ref_reload_{}',
                caim='crouch_aim_{}', cshoot='crouch_shoot_{}'),
     't':  dict(model='guerilla', stand='idle', crouch='crouch_idle', run='run2', walk='walk', crouchrun='crawl',
-               jump='jump', deaths=['die_simple', 'headshot'], anim=['onehanded', 'mp5', 'shotgun', 'sniper'],
+               jump='jump', deaths=['die_simple', 'headshot'], anim=['onehanded', 'mp5', 'shotgun', 'sniper'], extra=['crowbar', 'trip'],
                aim='ref_aim_{}', shoot='ref_shoot_{}', reload='reload_{}',
                caim='crouch_aim_{}', cshoot='crouch_shoot_{}'),
 }
@@ -194,7 +215,7 @@ def render_cells(meshes, origin_z, ss=2, zoom=1.0):
 def bake_team(key, cfg):
     m = Mdl(MODELS/f"{cfg['model']}.mdl")
     lower = leg_bones(m)
-    guns = [Mdl(MODELS/f'p_{w}.mdl') for w in WEAPONS]
+    guns = [Mdl(MODELS/f'p_{w}.mdl') for w in TORSO_GUNS + ['knife', 'hegrenade']]
     pelvis = next(i for i, b in enumerate(m.bones) if b[0] == 'Bip01 Pelvis')
 
     def bones_for(seqname, frame):
@@ -246,9 +267,14 @@ def bake_team(key, cfg):
             cells += torso(seqname, f*(m.seq(seqname)['frames'] - 1), w, crouch_ref, 18)
     for seqname in cfg['deaths']:
         seq = m.seq(seqname)
-        for k in range(7):
-            bones = bones_for(seqname, k*(seq['frames'] - 1)/6)
+        for k in range(DEATH_FRAMES):
+            bones = bones_for(seqname, k*(seq['frames'] - 1)/(DEATH_FRAMES - 1))
             cells += render_cells([player_triangles(m, bones, lower, None)], 36, zoom=DEATH_SCALE)
+
+    for w, anim in enumerate(cfg['extra']):                 # knife and grenade, standing only: aim, then slash / throw
+        for kind, f in (('ref_aim_{}', 0), ('ref_shoot_{}', 0.35)):
+            seqname = kind.format(anim)
+            cells += torso(seqname, f*(m.seq(seqname)['frames'] - 1), 4 + w, stand_ref, 36)
 
     rows = math.ceil(len(cells)/COLS)
     sheet = Image.new('RGBA', (ATLAS, ATLAS))
@@ -270,7 +296,13 @@ def bake_muzzle():
     rgb = np.stack([np.full_like(r, 255), 150 + 105*np.clip(core + flame*0.8, 0, 1), 40 + 190*core], -1)
     Image.fromarray(np.dstack([rgb, alpha*255]).astype(np.uint8)).save(OUT/'fx/muzzle.png')
 
-EXTRA_SOUNDS = ['usp_unsil-1', 'zoom', 'dryfire_pistol', 'dryfire_rifle', 'headshot2', 'c4_beep1', 'c4_plant',
+EXTRA_SOUNDS = ['glock18-1', 'deagle-1', 'mp5-1', 'm4a1-1', 'knife_slash1', 'knife_slash2', 'knife_stab', 'knife_hit1',
+                'knife_hit2', 'knife_hit3', 'knife_hit4', 'knife_hitwall1', 'knife_deploy1', 'hegrenade-1', 'hegrenade-2',
+                'flashbang-1', 'flashbang-2', 'sg_explode', 'pinpull', 'he_bounce-1', 'grenade_hit1', 'grenade_hit2', 'grenade_hit3',
+                'ric_metal-1', 'ric_metal-2', 'ric_conc-1', 'ric_conc-2', 'mp5_clipin', 'mp5_clipout', 'mp5_slideback',
+                'm4a1_clipin', 'm4a1_clipout', 'm4a1_boltpull', 'm4a1_deploy', 'glock18-2', 'deagle-2', 'mp5-2',
+                'clipin1', 'clipout1', 'slideback1', 'sliderelease1', 'de_clipin', 'de_clipout',
+                'usp_unsil-1', 'zoom', 'dryfire_pistol', 'dryfire_rifle', 'headshot2', 'c4_beep1', 'c4_plant',
                 'c4_disarm', 'c4_disarmed', 'c4_explode1']
 
 def convert_sounds(names):

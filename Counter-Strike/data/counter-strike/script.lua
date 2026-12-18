@@ -6,11 +6,9 @@
 -- Units: 1 tile = 40 px = 40 GoldSrc units, so speeds, ranges and heights below are the real CS numbers.
 --
 -- Networking (no server code): every player simulates their own character and broadcasts through the built-in "charPlay"
--- message (relayed to everyone WITH the sender's id; swallowed with Function_Stop). Messages (prefix CS3|):
+-- message (relayed to everyone WITH the sender's id; swallowed with Function_Stop). Messages (prefix CS2|):
 --   S|x|y|yaw|hp|alive|weapon|team|kills|deaths|jumpZ|duck|reloading   own state, 15x/s
 --   F|weapon|x|y|yaw|songMs|seed|pitch|spread|eyeZ                     a shot (everybody traces the same hitscan)
---   B|stopped|id,team,x,y,yaw,hp,alive,weapon,kills,deaths,jumpZ,duck,armor;...   host bot snapshot
---   Q|botSid|team|weapon|x|y|yaw|seed|pitch|spread|eyeZ               host bot shot
 --   K|killerSid|weapon|headshot                                        "I died" (the victim decides about hits)
 --   P|x|y|songMs   bomb planted          D|   bomb defused
 --   G|phase|round|phaseMs|scoreT|scoreCT|winner|reason|planted|plantMs|bx|by|defused   round state from the "authority"
@@ -21,18 +19,18 @@ local TS = 40
 local VIEW_W, VIEW_H = 1280, 720
 local SHIP_R = 16                     -- half width of the CS player hull
 local MAX_HP = 100
-local FREEZE_MS, ROUND_MS, OVER_MS = 5000, 105000, 4500
+-- match rules. 0 = no limit: the "song" is only a place to run the script in, so a match goes on until a limit is hit or everyone
+-- leaves. The host can change them with /mp_maxrounds /mp_winlimit /mp_timelimit /mp_roundtime /mp_freezetime /mp_startmoney.
+local CFG = { freeze = 5, round = 105, maxRounds = 0, winLimit = 0, timeLimit = 0, startMoney = 800, buyTime = 20 }
+local OVER_MS = 4500
+MAX_MONEY = 16000
 local BOMB_MS = 35000
 local PLANT_TIME, DEFUSE_TIME = 3.0, 5.0
 local SITE_RADIUS = 130
-local WIN_ROUNDS = 6
-local MATCH_END_MS = 232000
 local VIEW_RANGE = 1000
 local SEND_DT = 1 / 15
 local MAX_TRACERS = 60
 local BOTS_PER_TEAM = 3
-local MAX_BOTS = 16
-local BOT_SYNC_DT = 0.15
 local PREFIX = 'CS3|'
 local COLOR_T, COLOR_CT = 'FFA640', '5AA9FF'
 local HUD_COLOR = 'FFA000'            -- the classic CS HUD orange
@@ -44,25 +42,68 @@ local EYE_STAND, EYE_DUCK = 53, 30
 local ZONES_STAND = { { 50, 63, 6, 4.0, 'head' }, { 36, 50, 12, 1.0, 'chest' }, { 27, 36, 11, 1.25, 'stomach' }, { 0, 27, 10, 0.75, 'legs' } }
 local ZONES_DUCK = { { 36, 49, 6, 4.0, 'head' }, { 25, 36, 12, 1.0, 'chest' }, { 19, 25, 12, 1.25, 'stomach' }, { 0, 19, 12, 0.75, 'legs' } }
 
--- numbers from the CS 1.6 game code (cs16-client / ReGameDLL)
+-- numbers from the CS 1.6 game code (cs16-client / ReGameDLL). Weapon ids are fixed: they are sent over the network and index the
+-- view model data below.  slot: 1 primary, 2 pistol, 3 knife, 4 grenades.  cls: third-person pose class (0 pistol, 1 rifle,
+-- 2 shotgun, 3 sniper, 4 knife, 5 grenade).  sp: how the spread is worked out ('pistol' 'rifle' 'shotgun' 'sniper' 'none').
+W_USP, W_AK, W_M3, W_AWP, W_GLOCK, W_DEAGLE, W_MP5, W_M4, W_KNIFE, W_HE, W_FLASH, W_SMOKE, W_STAB = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
 local weapons = {
     { name = 'USP', key = 'usp', sound = 'cstrike/weapons/usp_unsil-1', cycle = 0.15, damage = 34, rangeMod = 0.79, range = 4096,
       speed = 250, armorMod = 1.0, deploy = 0.75, reload = 2.7, auto = false, mag = 12, reserve = 100, pellets = 1,
-      accuracy = 0.92, cross = { 8, 3 }, flash = 130 },
+      accuracy = 0.92, cross = { 8, 3 }, flash = 130, slot = 2, cls = 0, price = 500, team = 1, sp = 'pistol', kick = 2, dry = 'dryfire_pistol' },
     { name = 'AK-47', key = 'ak47', sound = 'cstrike/weapons/ak47-1', cycle = 0.0955, damage = 36, rangeMod = 0.98, range = 8192,
       speed = 221, armorMod = 1.55, deploy = 0.75, reload = 2.45, auto = true, mag = 30, reserve = 90, pellets = 1,
-      accuracy = 0.2, cross = { 4, 4 }, flash = 210 },
+      accuracy = 0.2, cross = { 4, 4 }, flash = 210, slot = 1, cls = 1, price = 2500, team = 0, sp = 'rifle',
+      rf = { 0.04, 0.4, 0.04, 0.07, 0, 0.0275 }, acc = { 3, 200, 0.35, 1.25 },
+      kicks = { move = { 1.5, 0.45, 0.225, 0.05, 6.5, 2.5, 7 }, air = { 2.0, 1.0, 0.5, 0.35, 9.0, 6.0, 5 },
+                duck = { 0.9, 0.35, 0.15, 0.025, 5.5, 1.5, 9 }, stand = { 1.0, 0.375, 0.175, 0.0375, 5.75, 1.75, 8 } }, dry = 'dryfire_rifle' },
     { name = 'M3', key = 'm3', sound = 'cstrike/weapons/m3-1', cycle = 0.875, damage = 20, rangeMod = 1.0, range = 3000,
       speed = 230, armorMod = 1.0, deploy = 0.75, reload = 0.55, auto = true, mag = 8, reserve = 32, pellets = 9,
-      accuracy = 0, cross = { 8, 6 }, flash = 240 },
+      accuracy = 0, cross = { 8, 6 }, flash = 240, slot = 1, cls = 2, price = 1700, sp = 'shotgun', shells = true, dry = 'dryfire_rifle' },
     { name = 'AWP', key = 'awp', sound = 'cstrike/weapons/awp1', cycle = 1.45, damage = 115, rangeMod = 0.99, range = 8192,
       speed = 210, armorMod = 1.95, deploy = 1.45, reload = 2.5, auto = false, mag = 10, reserve = 30, pellets = 1,
-      accuracy = 0, cross = { 8, 3 }, flash = 220 },
+      accuracy = 0, cross = { 8, 3 }, flash = 220, slot = 1, cls = 3, price = 4750, sp = 'sniper', scope = true, dry = 'dryfire_rifle' },
+    { name = 'Glock 18', key = 'glock18', sound = 'cstrike/weapons/glock18-1', cycle = 0.2, damage = 25, rangeMod = 0.75, range = 4096,
+      speed = 250, armorMod = 0.75, deploy = 0.75, reload = 2.2, auto = false, mag = 20, reserve = 120, pellets = 1,
+      accuracy = 0.9, cross = { 8, 3 }, flash = 120, slot = 2, cls = 0, price = 400, team = 0, sp = 'pistol', kick = 2, dry = 'dryfire_pistol',
+      pf = { 1.0, 0.165, 0.095, 0.1 } },
+    { name = 'Desert Eagle', key = 'deagle', sound = 'cstrike/weapons/deagle-1', cycle = 0.225, damage = 54, rangeMod = 0.81, range = 4096,
+      speed = 245, armorMod = 1.5, deploy = 0.75, reload = 2.2, auto = false, mag = 7, reserve = 35, pellets = 1,
+      accuracy = 0.9, cross = { 8, 3 }, flash = 150, slot = 2, cls = 0, price = 650, sp = 'pistol', kick = 4, dry = 'dryfire_pistol',
+      pf = { 1.5, 0.25, 0.115, 0.13 } },
+    { name = 'MP5', key = 'mp5', sound = 'cstrike/weapons/mp5-1', cycle = 0.075, damage = 26, rangeMod = 0.84, range = 4096,
+      speed = 250, armorMod = 0.63, deploy = 0.75, reload = 2.63, auto = true, mag = 30, reserve = 120, pellets = 1,
+      accuracy = 0.45, cross = { 4, 4 }, flash = 150, slot = 1, cls = 1, price = 1500, sp = 'rifle',
+      rf = { 0, 0.2, 0, 0.07, 0, 0.02 }, acc = { 2, 220.1, 0.45, 0.75 },
+      kicks = { move = { 0.9, 0.3, 0.2, 0.04, 4.0, 2.0, 7 }, air = { 1.4, 0.7, 0.3, 0.2, 6.0, 4.0, 5 },
+                duck = { 0.6, 0.2, 0.12, 0.02, 3.5, 1.2, 9 }, stand = { 0.9, 0.475, 0.35, 0.0425, 5.0, 3.0, 6 } }, dry = 'dryfire_rifle' },
+    { name = 'M4A1', key = 'm4a1', sound = 'cstrike/weapons/m4a1-1', cycle = 0.09, damage = 33, rangeMod = 0.97, range = 8192,
+      speed = 230, armorMod = 1.4, deploy = 0.75, reload = 3.05, auto = true, mag = 30, reserve = 90, pellets = 1,
+      accuracy = 0.2, cross = { 4, 4 }, flash = 120, slot = 1, cls = 1, price = 3100, team = 1, sp = 'rifle',
+      rf = { 0.035, 0.4, 0.035, 0.07, 0, 0.02 }, acc = { 3, 220, 0.3, 1.0 },
+      kicks = { move = { 1.0, 0.45, 0.28, 0.045, 5.5, 3.5, 7 }, air = { 1.2, 0.5, 0.23, 0.15, 6.5, 5.5, 6 },
+                duck = { 0.6, 0.3, 0.13, 0.02, 4.5, 1.5, 9 }, stand = { 0.8, 0.4, 0.15, 0.0375, 5.0, 2.0, 8 } }, dry = 'dryfire_rifle' },
+    { name = 'Knife', key = 'knife', sound = 'cstrike/weapons/knife_slash1', cycle = 0.42, damage = 15, rangeMod = 1.0, range = 48,
+      speed = 250, armorMod = 1.7, deploy = 0.75, reload = 0, auto = true, mag = 1, reserve = 0, pellets = 1,
+      accuracy = 0, cross = { 0, 0 }, flash = 0, slot = 3, cls = 4, price = 0, sp = 'none', kind = 'knife', fat = 8 },
+    { name = 'HE Grenade', key = 'hegrenade', cycle = 0.5, speed = 250, deploy = 0.8, reload = 0, auto = false, mag = 1, reserve = 0,
+      pellets = 0, accuracy = 0, cross = { 0, 0 }, flash = 0, slot = 4, cls = 5, price = 300, sp = 'none', kind = 'nade', max = 1, damage = 0,
+      range = 0, rangeMod = 1, armorMod = 1 },
+    { name = 'Flashbang', key = 'flashbang', cycle = 0.5, speed = 250, deploy = 0.8, reload = 0, auto = false, mag = 1, reserve = 0,
+      pellets = 0, accuracy = 0, cross = { 0, 0 }, flash = 0, slot = 4, cls = 5, price = 200, sp = 'none', kind = 'nade', max = 2, damage = 0,
+      range = 0, rangeMod = 1, armorMod = 1 },
+    { name = 'Smoke Grenade', key = 'smokegrenade', cycle = 0.5, speed = 250, deploy = 0.8, reload = 0, auto = false, mag = 1, reserve = 0,
+      pellets = 0, accuracy = 0, cross = { 0, 0 }, flash = 0, slot = 4, cls = 5, price = 300, sp = 'none', kind = 'nade', max = 1, damage = 0,
+      range = 0, rangeMod = 1, armorMod = 1 },
+    -- not in any slot: the knife's right click stab, so every client can replay it as a hit
+    { name = 'Knife', key = 'knife', sound = 'cstrike/weapons/knife_stab', cycle = 1.1, damage = 65, rangeMod = 1.0, range = 32,
+      speed = 250, armorMod = 1.7, deploy = 0.75, reload = 0, auto = false, mag = 1, reserve = 0, pellets = 1,
+      accuracy = 0, cross = { 0, 0 }, flash = 0, slot = 0, cls = 4, price = 0, sp = 'none', kind = 'knife', fat = 8, hidden = true },
 }
+NUM_VIEW = 12                                     -- weapons that have a first-person model (the stab reuses the knife's)
 local ZOOM = { [0] = 1.0, [1] = 0.36397, [2] = 0.08749 }      -- tan(fov / 2) for fov 90 / 40 / 10
 
 -- BEGIN GENERATED (dev-tools/bake_assets.py)
-local VIEW_DATA = { { scale = 0.9, clips = { idle = { first = 0, count = 1, dur = 1.875, events = {  }, muzzle = nil }, shoot = { first = 1, count = 31, dur = 1.0, events = {  }, muzzle = { 782, 471 } }, shootlast = { first = 32, count = 23, dur = 0.938, events = {  }, muzzle = { 782, 471 } }, reload = { first = 55, count = 60, dur = 2.703, events = { { 0.459, 'usp_clipout' }, { 1.081, 'usp_clipin' }, { 2.216, 'usp_sliderelease' } }, muzzle = nil }, draw = { first = 115, count = 25, dur = 1.0, events = { { 0.021, 'de_deploy' }, { 0.542, 'usp_slideback' } }, muzzle = nil } } }, { scale = 1.0, clips = { idle = { first = 0, count = 1, dur = 0.533, events = {  }, muzzle = nil }, shoot = { first = 1, count = 25, dur = 0.8, events = {  }, muzzle = { 801, 477 } }, reload = { first = 26, count = 55, dur = 2.432, events = { { 0.351, 'ak47_clipout' }, { 1.541, 'ak47_clipin' } }, muzzle = nil }, draw = { first = 81, count = 25, dur = 1.0, events = { { 0.367, 'ak47_boltpull' } }, muzzle = nil } } }, { scale = 0.72, clips = { idle = { first = 0, count = 1, dur = 0.833, events = {  }, muzzle = nil }, shoot = { first = 1, count = 29, dur = 1.156, events = {  }, muzzle = { 796, 476 } }, draw = { first = 30, count = 25, dur = 1.0, events = { { 0.367, 'm3_pump' } }, muzzle = nil }, reloadStart = { first = 55, count = 13, dur = 0.5, events = {  }, muzzle = nil }, reloadInsert = { first = 68, count = 11, dur = 0.415, events = { { 0.0, 'm3_insertshell' } }, muzzle = nil }, reloadEnd = { first = 79, count = 20, dur = 0.868, events = { { 0.0, 'm3_pump' } }, muzzle = nil } } }, { scale = 0.8, clips = { idle = { first = 0, count = 1, dur = 0.5, events = {  }, muzzle = nil }, shoot = { first = 1, count = 29, dur = 1.171, events = { { 0.429, 'boltup' }, { 0.543, 'boltpull1' }, { 0.914, 'boltdown' } }, muzzle = { 778, 441 } }, reload = { first = 30, count = 59, dur = 2.9, events = { { 0.867, 'awp_clipout' }, { 1.767, 'awp_clipin' } }, muzzle = nil }, draw = { first = 89, count = 25, dur = 1.0, events = {  }, muzzle = nil } } } }
+local VIEW_DATA = { { scale = 0.9, clips = { idle = { first = 0, count = 1, dur = 1.875, events = {  }, muzzle = nil }, shoot = { first = 1, count = 31, dur = 1.0, events = {  }, muzzle = { 782, 471 } }, shootlast = { first = 32, count = 23, dur = 0.938, events = {  }, muzzle = { 782, 471 } }, reload = { first = 55, count = 60, dur = 2.703, events = { { 0.459, 'usp_clipout' }, { 1.081, 'usp_clipin' }, { 2.216, 'usp_sliderelease' } }, muzzle = nil }, draw = { first = 115, count = 25, dur = 1.0, events = { { 0.021, 'de_deploy' }, { 0.542, 'usp_slideback' } }, muzzle = nil } } }, { scale = 1.0, clips = { idle = { first = 0, count = 1, dur = 0.533, events = {  }, muzzle = nil }, shoot = { first = 1, count = 25, dur = 0.8, events = {  }, muzzle = { 801, 477 } }, reload = { first = 26, count = 55, dur = 2.432, events = { { 0.351, 'ak47_clipout' }, { 1.541, 'ak47_clipin' } }, muzzle = nil }, draw = { first = 81, count = 25, dur = 1.0, events = { { 0.367, 'ak47_boltpull' } }, muzzle = nil } } }, { scale = 0.72, clips = { idle = { first = 0, count = 1, dur = 0.833, events = {  }, muzzle = nil }, shoot = { first = 1, count = 29, dur = 1.156, events = {  }, muzzle = { 796, 476 } }, draw = { first = 30, count = 25, dur = 1.0, events = { { 0.367, 'm3_pump' } }, muzzle = nil }, reloadStart = { first = 55, count = 13, dur = 0.5, events = {  }, muzzle = nil }, reloadInsert = { first = 68, count = 11, dur = 0.415, events = { { 0.0, 'm3_insertshell' } }, muzzle = nil }, reloadEnd = { first = 79, count = 20, dur = 0.868, events = { { 0.0, 'm3_pump' } }, muzzle = nil } } }, { scale = 0.8, clips = { idle = { first = 0, count = 1, dur = 0.5, events = {  }, muzzle = nil }, shoot = { first = 1, count = 29, dur = 1.171, events = { { 0.429, 'boltup' }, { 0.543, 'boltpull1' }, { 0.914, 'boltdown' } }, muzzle = { 778, 441 } }, reload = { first = 30, count = 59, dur = 2.9, events = { { 0.867, 'awp_clipout' }, { 1.767, 'awp_clipin' } }, muzzle = nil }, draw = { first = 89, count = 25, dur = 1.0, events = {  }, muzzle = nil } } }, { scale = 1.0, clips = { idle = { first = 0, count = 1, dur = 0.625, events = {  }, muzzle = nil }, shoot = { first = 1, count = 23, dur = 0.75, events = {  }, muzzle = { 809, 501 } }, shootlast = { first = 24, count = 15, dur = 0.571, events = {  }, muzzle = { 807, 502 } }, reload = { first = 39, count = 48, dur = 2.143, events = { { 0.457, 'clipout1' }, { 1.371, 'clipin1' }, { 1.771, 'sliderelease1' } }, muzzle = nil }, draw = { first = 87, count = 27, dur = 1.089, events = { { 0.378, 'slideback1' } }, muzzle = nil } } }, { scale = 1.0, clips = { idle = { first = 0, count = 1, dur = 0.062, events = {  }, muzzle = nil }, shoot = { first = 1, count = 18, dur = 0.575, events = {  }, muzzle = { 843, 495 } }, shootlast = { first = 19, count = 15, dur = 0.575, events = {  }, muzzle = { 843, 495 } }, reload = { first = 34, count = 49, dur = 2.167, events = { { 0.467, 'de_clipout' }, { 1.133, 'de_clipin' } }, muzzle = nil }, draw = { first = 83, count = 25, dur = 1.0, events = { { 0.033, 'de_deploy' } }, muzzle = nil } } }, { scale = 1.0, clips = { idle = { first = 0, count = 1, dur = 0.667, events = {  }, muzzle = nil }, shoot = { first = 1, count = 21, dur = 0.667, events = {  }, muzzle = { 814, 504 } }, reload = { first = 22, count = 59, dur = 2.632, events = { { 0.395, 'mp5_clipout' }, { 1.211, 'mp5_clipin' }, { 2.026, 'mp5_slideback' } }, muzzle = nil }, draw = { first = 81, count = 22, dur = 0.857, events = { { 0.371, 'mp5_slideback' } }, muzzle = nil } } }, { scale = 0.56, clips = { idle = { first = 0, count = 1, dur = 0.5, events = {  }, muzzle = nil }, shoot = { first = 1, count = 37, dur = 1.5, events = {  }, muzzle = { 776, 464 } }, reload = { first = 38, count = 68, dur = 3.054, events = { { 0.676, 'm4a1_clipout' }, { 1.432, 'm4a1_clipin' }, { 2.378, 'm4a1_boltpull' } }, muzzle = nil }, draw = { first = 106, count = 25, dur = 1.0, events = { { 0.025, 'm4a1_deploy' }, { 0.425, 'm4a1_boltpull' } }, muzzle = nil } } }, { scale = 0.64, clips = { idle = { first = 0, count = 1, dur = 12.5, events = {  }, muzzle = nil }, draw = { first = 1, count = 25, dur = 1.0, events = {  }, muzzle = nil }, shoot = { first = 26, count = 29, dur = 1.182, events = {  }, muzzle = nil }, shoot2 = { first = 55, count = 29, dur = 1.182, events = {  }, muzzle = nil }, stab = { first = 84, count = 33, dur = 1.314, events = {  }, muzzle = nil } } }, { scale = 1.0, clips = { idle = { first = 0, count = 1, dur = 0.333, events = {  }, muzzle = nil }, draw = { first = 1, count = 17, dur = 0.667, events = {  }, muzzle = nil }, pullpin = { first = 18, count = 24, dur = 0.976, events = { { 0.659, 'pinpull' } }, muzzle = nil }, throw = { first = 42, count = 19, dur = 0.767, events = {  }, muzzle = nil } } }, { scale = 1.0, clips = { idle = { first = 0, count = 1, dur = 0.333, events = {  }, muzzle = nil }, draw = { first = 1, count = 17, dur = 0.667, events = {  }, muzzle = nil }, pullpin = { first = 18, count = 24, dur = 0.976, events = { { 0.659, 'pinpull' } }, muzzle = nil }, throw = { first = 42, count = 19, dur = 0.767, events = {  }, muzzle = nil } } }, { scale = 1.0, clips = { idle = { first = 0, count = 1, dur = 0.333, events = {  }, muzzle = nil }, draw = { first = 1, count = 17, dur = 0.667, events = {  }, muzzle = nil }, pullpin = { first = 18, count = 24, dur = 0.976, events = { { 0.659, 'pinpull' } }, muzzle = nil }, throw = { first = 42, count = 19, dur = 0.767, events = {  }, muzzle = nil } } } }
 local LEG_DZ = { [0] = { 0.0, 0.0, 31.2, -0.6, 3.4, 11.3, 14.0, 11.9, 3.6, 11.3, 14.5, 12.5, 4.8, 9.2, 9.9, 5.5, 7.3, 9.0, -3.6, 2.5, 1.8, -3.4, 2.0, 2.6 }, [1] = { 0.0, 0.0, -4.5, -3.0, -2.3, -0.9, -0.4, -1.4, -2.3, -0.6, -0.6, -1.6, 3.9, 5.3, 4.9, 4.3, 4.8, 4.5, -2.2, -0.9, -1.4, -1.5, -0.9, -1.4 } }
 -- END GENERATED
 
@@ -163,16 +204,17 @@ end
 local PH_WAIT, PH_FREEZE, PH_LIVE, PH_OVER, PH_MATCH = 0, 1, 2, 3, 4
 
 -- ===== state ================================================================================================================
-local online = false
+local online, botsOn = false, false
 local BSP = nil                              -- set when the song is a converted map (maps/<song>/), see maps/bsp_world.lua
-local CHEATS = { on = false, typing = false, chatReady = false, botStop = false }
+local CHEATS = { on = false, typing = false, chatReady = false }
 local meSid = 'me'
 local me = nil
 local ships, order = {}, {}
-local botSequence = 0
 local tracers = {}
+local nades, smokes = {}, {}
+local hurt, die, markDead                -- defined further down; grenades need them
 local clock = 0
-local timers = { send = 0, hb = 0, seen = 0, spot = 0, hud = 0, bots = 0 }
+local timers = { send = 0, hb = 0, seen = 0, spot = 0, hud = 0 }
 local shipCount = 0
 local feed = {}
 local endedSong = false
@@ -186,7 +228,7 @@ local ammo = {}
 local NPL, NBUL = 12, 20
 local distCache = {}
 
-local game = { phase = PH_WAIT, round = 0, phaseMs = 0, scoreT = 0, scoreCT = 0, winner = -1, reason = '' }
+local game = { phase = PH_WAIT, round = 0, phaseMs = 0, scoreT = 0, scoreCT = 0, winner = -1, reason = '', t0 = 0, mode = 'bomb' }
 local bomb = { planted = false, defused = false, x = 0, y = 0, z = 0, plantMs = 0, nextBeep = 0, exploded = false, blasted = false }
 local plantProg, defuseProg = 0, 0
 local matchOverClock = 0
@@ -200,16 +242,32 @@ local function net(payload)
     if online and type(_G.sendArena) == 'function' then sendArena(PREFIX .. payload) end
 end
 
-local function nowMs() return getSongPosition() end
+-- The shared clock. It does not come from the music: the music is only 4 minutes long and loops/ends, which used to end the match.
+-- Every client counts real time and the authority's heartbeat (G, "sentAt") tells everybody else how far off they are.
+local CLK = { ms = nil, skew = 0 }
+local function nowMs() return floor((CLK.ms or 0) + CLK.skew) end
 
 local function playCsSound(path, volume)
     if type(_G.playSound) == 'function' then playSound(path, volume or 1) end
 end
 
-local function playAt(path, x, y, maxDist)             -- quieter with distance, silent past maxDist
+-- Directional audio: the sound is panned left/right by where it is relative to where we look, quieter with distance and a bit duller
+-- behind us. The CS sounds are mono, which is what lets the engine pan them. csSound is set up in onCreate (falls back to playSound).
+local function playAt(path, x, y, maxDist)
     if not me then return end
-    local d = sqrt((me.x - x) ^ 2 + (me.y - y) ^ 2)
-    if d < maxDist then playCsSound(path, max(0.08, 1 - d / maxDist)) end
+    local lx, ly = me.x, me.y
+    local d = sqrt((lx - x) ^ 2 + (ly - y) ^ 2)
+    if d >= maxDist then return end
+    local volume = max(0.08, 1 - d / maxDist)
+    local pan = 0
+    if d > 24 then
+        local ux, uy = (x - lx) / d, (y - ly) / d
+        local a = (camTargetAng and camTargetAng() or me.ang)
+        pan = max(-1, min(1, (-sin(a) * ux + cos(a) * uy) * 0.95))       -- "right" of the view direction, y points down
+        local ahead = cos(a) * ux + sin(a) * uy
+        if ahead < 0 then volume = volume * (1 + ahead * 0.28) end
+    end
+    if type(_G.csSound) == 'function' then csSound(path, volume, pan) else playCsSound(path, volume) end
 end
 
 local function setText(tag, text)                      -- text rendering is costly: only touch it when it changes
@@ -313,7 +371,22 @@ local function hasLOS(x1, y1, x2, y2)
 end
 
 -- can soldier a see soldier b?
+function smokeBlocks(x1, y1, x2, y2)             -- a smoke cloud (radius ~120) on the line between the two
+    for _, sm in ipairs(smokes) do
+        if clock < sm.untilT then
+            local dx, dy = x2 - x1, y2 - y1
+            local l2 = dx * dx + dy * dy
+            local t = l2 > 0 and max(0, min(1, ((sm.x - x1) * dx + (sm.y - y1) * dy) / l2)) or 0
+            local px, py = x1 + dx * t, y1 + dy * t
+            if (sm.x - px) ^ 2 + (sm.y - py) ^ 2 < 115 * 115 then return true end
+        end
+    end
+    return false
+end
+
 local function sees(a, b)
+    if a.blind and a.blind > clock then return false end
+    if #smokes > 0 and smokeBlocks(a.x, a.y, b.x, b.y) then return false end
     if BSP then
         return BSP.los(a.x, a.y, a.jumpZ + (a.duck and 30 or 53), b.x, b.y, b.jumpZ + (b.duck and 24 or 45))
     end
@@ -410,7 +483,7 @@ end
 
 -- ===== soldiers ==============================================================================================================
 local function resetBody(s)
-    s.hp, s.armor, s.alive = MAX_HP, 100, true           -- no buy menu yet: everyone spawns with kevlar + helmet
+    s.hp, s.alive = MAX_HP, true
     s.vx, s.vy, s.jumpZ, s.jumpVZ, s.onGround, s.duck, s.eye = 0, 0, 0, 0, true, false, EYE_STAND
     s.cycle, s.stepDistance, s.speed, s.moveYaw = 0, 0, 0, s.ang
     s.shotAt, s.reloadUntil, s.deadAt, s.headshot, s.walking = -10, 0, 0, false, false
@@ -424,12 +497,13 @@ local function createShip(sid, name, isLocal, isBot, team)
     local s = {
         sid = sid, name = name, n = n, team = team, isLocal = isLocal, isBot = isBot,
         x = -500, y = -500, tx = -500, ty = -500, ang = 0, tAng = 0, kills = 0, deaths = 0, targetZ = 0,
-        weapon = isBot and (getRandomInt(1, 100) < 55 and 2 or getRandomInt(1, 4)) or 2,
+        weapon = team == 1 and W_USP or W_GLOCK, armor = 0, helmet = false, money = CFG.startMoney, inv = {}, blind = 0,
         lastSeen = clock, strafe = 1, aimErr = 0, goalSite = 'A', px = -500, py = -500, gotAng = false,
         dot = 'blD' .. n,
     }
     resetBody(s)
     s.alive = false
+    s.inv = { [W_KNIFE] = true, [s.weapon] = true }
     s.clip = weapons[s.weapon].mag
     mkCircle(s.dot, 3)
     tint(s.dot, teamColor(team))
@@ -453,6 +527,11 @@ end
 local function ensureRemote(sid, team)
     local s = ships[sid]
     if s then return s end
+    if botsOn then                          -- a real player showed up: the bots leave
+        botsOn = false
+        for i = #order, 1, -1 do if order[i].isBot then removeShip(order[i]) end end
+        game.phase, game.round = PH_WAIT, 0
+    end
     return createShip(sid, shipName(sid), false, false, team or sideTeam(sid))
 end
 
@@ -470,10 +549,257 @@ local function pushFeed(text)
     while #feed > 5 do table.remove(feed, 1) end
 end
 
-local function resetLocalAmmo()
+local function resetLocalAmmo(keepOwned)              -- keepOwned: a surviving player keeps the weapons and tops up the ammo
     for i, w in ipairs(weapons) do
-        ammo[i] = { clip = w.mag, reserve = w.reserve, accuracy = w.accuracy, shots = 0, lastFire = 0, decayAt = 0 }
+        local a = ammo[i]
+        if keepOwned and a and w.kind ~= 'nade' then
+            a.clip, a.reserve = w.mag, w.reserve
+            a.accuracy, a.shots, a.lastFire, a.decayAt = w.accuracy, 0, 0, 0
+        elseif not (keepOwned and a) then
+            ammo[i] = { clip = (w.kind == 'nade') and 0 or w.mag, reserve = w.reserve, accuracy = w.accuracy, shots = 0, lastFire = 0, decayAt = 0 }
+        end
     end
+end
+
+-- ===== inventory, money and the buy menu =====================================================================================
+function bestWeapon(s)                           -- primary, then pistol, then knife
+    for _, slot in ipairs({ 1, 2, 3 }) do
+        local pick
+        for id, w in ipairs(weapons) do if s.inv[id] and w.slot == slot and not pick then pick = id end end
+        if pick then return pick end
+    end
+    return W_KNIFE
+end
+
+local function ownsWeapon(s, id)
+    local w = weapons[id]
+    if not (s.inv[id] and w) then return false end
+    if w.kind == 'nade' then return s == me and ammo[id] and ammo[id].clip > 0 or s ~= me end
+    return true
+end
+
+function ownedList(s)                            -- in slot order, for the mouse wheel and the number keys
+    local list = {}
+    for slot = 1, 4 do
+        for id, w in ipairs(weapons) do
+            if w.slot == slot and ownsWeapon(s, id) then list[#list + 1] = id end
+        end
+    end
+    return list
+end
+
+function giveWeapon(s, id)                       -- returns false when it does not fit
+    local w = weapons[id]
+    if w.kind == 'nade' then
+        if s == me then
+            local a = ammo[id]
+            if a.clip >= (w.max or 1) then return false end
+            a.clip = a.clip + 1
+        end
+        s.inv[id] = true
+        return true
+    end
+    if w.slot == 1 or w.slot == 2 then                 -- a new primary / pistol replaces the old one
+        for oid, ow in ipairs(weapons) do if ow.slot == w.slot then s.inv[oid] = nil end end
+    end
+    s.inv[id] = true
+    if s == me then
+        local a = ammo[id]
+        a.clip, a.reserve, a.accuracy, a.shots = w.mag, w.reserve, w.accuracy, 0
+    end
+    return true
+end
+
+function giveKit(s)                              -- what you have at the start of a match or after dying
+    s.inv = { [W_KNIFE] = true }
+    s.inv[s.team == 1 and W_USP or W_GLOCK] = true
+    s.armor, s.helmet = 0, false
+    if s == me then
+        for id, w in ipairs(weapons) do if w.kind == 'nade' then ammo[id].clip = 0 end end
+        resetLocalAmmo(true)
+    end
+    s.weapon = bestWeapon(s)
+end
+
+local BUY_TREE = {
+    { label = 'Pistols', items = { W_USP, W_GLOCK, W_DEAGLE } },
+    { label = 'Shotgun', items = { W_M3 } },
+    { label = 'Sub-machine gun', items = { W_MP5 } },
+    { label = 'Rifles', items = { W_AK, W_M4 } },
+    { label = 'Sniper rifle', items = { W_AWP } },
+    { label = 'Equipment', items = { 'kevlar', 'helmet', W_HE, W_FLASH, W_SMOKE } },
+}
+local EQUIP = { kevlar = { name = 'Kevlar Vest', price = 650 }, helmet = { name = 'Kevlar + Helmet', price = 1000 } }
+
+function buyOptions(s, page)                    -- the entries shown for a menu page, for this player's team
+    local out = {}
+    for _, it in ipairs(BUY_TREE[page].items) do
+        local w, e = weapons[it], EQUIP[it]
+        if e then out[#out + 1] = { id = it, name = e.name, price = e.price }
+        elseif w and (w.team == nil or w.team == s.team) then out[#out + 1] = { id = it, name = w.name, price = w.price } end
+    end
+    return out
+end
+
+-- returns true on success, or false and the reason
+function buyItem(s, id)
+    local price
+    if EQUIP[id] then price = EQUIP[id].price else price = weapons[id].price end
+    if s.money < price then return false, 'Not enough money' end
+    if EQUIP[id] then
+        local wantHelmet = id == 'helmet'
+        if s.armor >= 100 and (s.helmet or not wantHelmet) then return false, 'You already have that' end
+        if s.armor >= 100 and wantHelmet then price = 350 end                 -- the helmet alone
+        if s.money < price then return false, 'Not enough money' end
+        s.armor, s.helmet = 100, s.helmet or wantHelmet
+    else
+        local w = weapons[id]
+        if w.team ~= nil and w.team ~= s.team then return false, 'Not for your team' end
+        if s.inv[id] and w.kind ~= 'nade' then return false, 'You already have that' end
+        if not giveWeapon(s, id) then return false, 'You cannot carry more' end
+    end
+    s.money = s.money - price
+    return true
+end
+
+function botBuy(b)                               -- simple economy: save when poor, rifle + armor when rich
+    local money = b.money
+    local function try(id) if buyItem(b, id) then return true end end
+    if money >= 3700 or (money >= 2700 and getRandomInt(1, 3) > 1) then
+        try(b.team == 1 and W_M4 or W_AK)
+        try('helmet')
+        if getRandomInt(1, 3) == 1 then try(W_HE) end
+        if getRandomInt(1, 4) == 1 then try(W_FLASH) end
+    elseif money >= 1500 and getRandomInt(1, 4) > 1 then
+        try(getRandomInt(1, 3) == 1 and W_M3 or W_MP5)
+        try('kevlar')
+    elseif money >= 650 and getRandomInt(1, 3) == 1 then
+        try(W_DEAGLE)
+    end
+    b.weapon = bestWeapon(b)
+    b.clip = weapons[b.weapon].mag
+end
+
+-- round results, applied to everybody on every client (each client only trusts its own money)
+function awardRound(winner, reason)
+    game.streak = game.streak or { [0] = 0, [1] = 0 }
+    for team = 0, 1 do
+        if team == winner then
+            game.streak[team] = 0
+        else
+            game.streak[team] = min(4, game.streak[team] + 1)
+        end
+    end
+    for _, s in ipairs(order) do
+        local gain
+        if s.team == winner then
+            gain = (winner == 0 and reason == 'The bomb detonated') and 3500 or 3250
+            if game.mode == 'hostage' and winner == 1 then gain = 3600 end
+        else
+            gain = 1400 + 500 * (game.streak[s.team] - 1)
+            if s.team == 0 and bomb.planted then gain = gain + 800 end
+        end
+        s.money = min(MAX_MONEY, s.money + gain)
+    end
+end
+
+-- ===== grenades ==============================================================================================================
+-- Every client simulates every thrown grenade (same physics, same BSP) and applies the effects to the players it is responsible
+-- for: itself and, offline, the bots. A throw is one N message.
+
+function throwNade(kind, owner, team, x, y, z, vx, vy, vz)
+    nades[#nades + 1] = { kind = kind, owner = owner, team = team, x = x, y = y, z = z, vx = vx, vy = vy, vz = vz, fuse = 1.5,
+        rest = false, bounced = 0, dead = false }
+end
+
+function nadeVelocity(yaw, pitch, ownerVx, ownerVy)       -- CBasePlayerWeapon throw: a bit upward, faster when looking up
+    local csPitch = -math.deg(pitch)
+    local ang = csPitch < 0 and (-10 + csPitch * (80 / 90)) or (-10 + csPitch * (100 / 90))
+    local speed = max(0, min(750, (90 - ang) * 6))
+    local p = math.rad(-ang)
+    return cos(yaw) * cos(p) * speed + ownerVx, sin(yaw) * cos(p) * speed + ownerVy, sin(p) * speed
+end
+
+function blindFrom(x, y, z, s, eyeZ)                     -- seconds a flash at (x, y, z) blinds soldier s
+    local d = sqrt((s.x - x) ^ 2 + (s.y - y) ^ 2 + (s.jumpZ + eyeZ - z) ^ 2)
+    if d > 1800 then return 0 end
+    if BSP and not BSP.los(x, y, z, s.x, s.y, s.jumpZ + eyeZ) then return 0 end
+    local facing = 0.5
+    if d > 1 then facing = ((cos(s.ang) * (x - s.x) + sin(s.ang) * (y - s.y)) / max(d, 1) + 1) / 2 end
+    return 5.5 * (1 - d / 1800) * (0.3 + 0.7 * facing)
+end
+
+function explodeNade(n)
+    n.dead = true
+    local x, y, z = n.x, n.y, n.z
+    if n.kind == W_HE then
+        playAt('cstrike/weapons/hegrenade-1', x, y, 6000)
+        n.boomUntil = clock + 0.35
+        for _, t in ipairs(order) do
+            if t.alive and t.team ~= n.team and (t.isLocal or t.isBot) and t.x > -400 then
+                local d = sqrt((t.x - x) ^ 2 + (t.y - y) ^ 2 + (t.jumpZ + 30 - z) ^ 2)
+                if d < 350 and (not BSP or BSP.los(x, y, z + 6, t.x, t.y, t.jumpZ + 36)) then
+                    hurt(t, max(1, 110 * (1 - d / 350)), 1.0, 'chest', n.owner, W_HE)
+                end
+            end
+        end
+        if me and me.alive and sqrt((me.x - x) ^ 2 + (me.y - y) ^ 2) < 500 then V.punchUp = V.punchUp + 4 V.dmg = max(V.dmg, 0.3) end
+    elseif n.kind == W_FLASH then
+        playAt('cstrike/weapons/flashbang-1', x, y, 4000)
+        n.boomUntil = clock + 0.2
+        for _, t in ipairs(order) do
+            if t.alive and (t.isLocal or t.isBot) and t.x > -400 then
+                local secs = blindFrom(x, y, z, t, t.isLocal and t.eye or 53)
+                if secs > 0.2 then
+                    if t.isLocal then V.blindUntil, V.blindTotal = max(V.blindUntil or 0, clock + secs), secs
+                    else t.blind = clock + secs end
+                end
+            end
+        end
+    else
+        playAt('cstrike/weapons/sg_explode', x, y, 3500)
+        smokes[#smokes + 1] = { x = x, y = y, z = z, untilT = clock + 18, born = clock }
+        while #smokes > 4 do table.remove(smokes, 1) end
+    end
+end
+
+function nadeStep(n, dt)
+    if n.dead then return end
+    n.fuse = n.fuse - dt
+    if n.fuse <= 0 then explodeNade(n) return end
+    if n.rest then return end
+    n.vz = n.vz - PHYS.gravity * dt
+    local nx, ny, nz = n.x + n.vx * dt, n.y + n.vy * dt, n.z + n.vz * dt
+    local hit, hx, hy, hz, nxn, nyn, nzn = false, nx, ny, nz, 0, 0, 1
+    if BSP then
+        local t = BSP.trace(0, n.x, n.y, n.z, nx, ny, nz)
+        if t.fraction < 1 or t.startsolid then
+            hit, hx, hy, hz, nxn, nyn, nzn = true, t.x, t.y, t.z, t.nx, t.ny, t.nz
+            if t.startsolid then hx, hy, hz, nxn, nyn, nzn = n.x, n.y, n.z, 0, 0, 1 end
+        end
+    else                                                       -- the old tile map: walls from the tile grid, floor at 0
+        if blocked(nx, ny, 3) then hit, hx, hy, hz, nxn, nyn, nzn = true, n.x, n.y, nz, (n.vx > 0 and -1 or 1), 0, 0
+        elseif nz < 0 then hit, hx, hy, hz = true, nx, ny, 0 end
+    end
+    if not hit then n.x, n.y, n.z = nx, ny, nz return end
+    n.x, n.y, n.z = hx + nxn * 0.5, hy + nyn * 0.5, hz + nzn * 0.5
+    local dot = n.vx * nxn + n.vy * nyn + n.vz * nzn
+    n.vx, n.vy, n.vz = n.vx - 1.45 * dot * nxn, n.vy - 1.45 * dot * nyn, n.vz - 1.45 * dot * nzn
+    if nzn > 0.7 then n.vx, n.vy = n.vx * 0.75, n.vy * 0.75 end
+    n.bounced = n.bounced + 1
+    if sqrt(n.vx ^ 2 + n.vy ^ 2 + n.vz ^ 2) > 60 then
+        playAt('cstrike/weapons/he_bounce-1', n.x, n.y, 1200)
+    end
+    if nzn > 0.7 and abs(n.vz) < 45 and sqrt(n.vx ^ 2 + n.vy ^ 2) < 40 then n.rest, n.vx, n.vy, n.vz = true, 0, 0, 0 end
+end
+
+function updateNades(dt)
+    for i = #nades, 1, -1 do
+        local n = nades[i]
+        nadeStep(n, dt)
+        if n.dead and (not n.boomUntil or clock > n.boomUntil) then table.remove(nades, i) end
+    end
+    for i = #smokes, 1, -1 do if clock > smokes[i].untilT then table.remove(smokes, i) end end
 end
 
 -- ===== first-person view model ===============================================================================================
@@ -484,6 +810,7 @@ end
 local function deploy(slot)
     if slot ~= me.weapon then V.lastWeapon = me.weapon end
     me.weapon = slot
+    V.nade, V.nadeSpawned = nil, false
     V.zoom, V.resumeZoom = 0, 0
     V.nextAttack = clock + weapons[slot].deploy
     ammo[slot].shots = 0
@@ -499,16 +826,41 @@ end
 
 local function beginReload()
     local w, a = weapons[me.weapon], ammo[me.weapon]
-    if a.clip >= w.mag or a.reserve <= 0 or isReloading() or clock < V.nextAttack then return end
+    if w.kind or a.clip >= w.mag or a.reserve <= 0 or isReloading() or clock < V.nextAttack then return end
     V.zoom, V.resumeZoom = 0, 0
     a.accuracy, a.shots = w.accuracy, 0
-    setAnimation(me.weapon == 3 and 'reloadStart' or 'reload')
+    setAnimation(w.shells and 'reloadStart' or 'reload')
 end
 
 local function transferAmmo(amount)
     local w, a = weapons[me.weapon], ammo[me.weapon]
     local loaded = min(w.mag - a.clip, a.reserve, amount or w.mag)
     a.clip, a.reserve = a.clip + loaded, a.reserve - loaded
+end
+
+function spawnMyNade()                          -- the moment the grenade leaves the hand
+    V.nadeSpawned = true
+    local id = me.weapon
+    local yaw = me.ang + math.rad(V.punchSide)
+    local pitch = V.pitch
+    local vx, vy, vz = nadeVelocity(yaw, pitch, me.vx, me.vy)
+    local x, y, z = me.x + cos(yaw) * 14, me.y + sin(yaw) * 14, me.jumpZ + me.eye - 6
+    throwNade(id, me.sid, me.team, x, y, z, vx, vy, vz)
+    net(string.format('N|%d|%d|%d|%d|%d|%d|%d', id, floor(x), floor(y), floor(z), floor(vx), floor(vy), floor(vz)))
+end
+
+function finishThrow()
+    local id = me.weapon
+    local a = ammo[id]
+    a.clip = a.clip - 1
+    V.nade, V.nadeSpawned = nil, false
+    if a.clip <= 0 then
+        me.inv[id] = nil
+        deploy(bestWeapon(me))
+    else
+        V.nextAttack = clock + 0.5
+        setAnimation('draw')
+    end
 end
 
 local function updateWeaponAnimation(dt)
@@ -523,7 +875,15 @@ local function updateWeaponAnimation(dt)
     end
     me.reloadUntil = isReloading() and clock + 0.1 or 0
     if anim.action == 'idle' then return end
-    if anim.action == 'reload' then
+    if anim.action == 'pullpin' then
+        if anim.elapsed >= clip.dur then anim.elapsed = clip.dur V.nade = V.nade == 'pin' and 'ready' or V.nade end
+    elseif anim.action == 'throw' then
+        if V.nade == 'throwing' and not V.nadeSpawned and anim.elapsed >= 0.28 then spawnMyNade() end
+        if anim.elapsed >= clip.dur then
+            if V.nade == 'throwing' and not V.nadeSpawned then spawnMyNade() end
+            finishThrow()
+        end
+    elseif anim.action == 'reload' then
         if anim.elapsed >= w.reload then transferAmmo(); setAnimation('idle') end
     elseif anim.action == 'reloadStart' then
         if anim.elapsed >= 0.55 then setAnimation('reloadInsert') end
@@ -539,7 +899,8 @@ local function updateWeaponAnimation(dt)
 end
 
 local function createViewSprites()
-    for i, w in ipairs(weapons) do
+    for i = 1, NUM_VIEW do
+        local w = weapons[i]
         local tag = 'csVM' .. i
         makeAnimatedLuaSprite(tag, 'cstrike/generated/view/v_' .. w.key, 0, 0)
         setObjectCamera(tag, 'other')
@@ -558,9 +919,9 @@ end
 
 local function updateViewSprites(dt)
     local slot = me.weapon
-    local show = me.alive and V.zoom == 0 and V.shader
+    local show = me.alive and V.zoom == 0 and V.shader and not V.buyOpenHide
     if V.shownWeapon ~= (show and slot or 0) then
-        for i = 1, #weapons do setProperty('csVM' .. i .. '.visible', show and i == slot) end
+        for i = 1, NUM_VIEW do setProperty('csVM' .. i .. '.visible', show and i == slot) end
         V.shownWeapon, V.shownFrame = show and slot or 0, -1
     end
     if not show then
@@ -589,7 +950,7 @@ local function updateViewSprites(dt)
     setProperty(tag .. '.scale.x', s / data.scale)
     setProperty(tag .. '.scale.y', s / data.scale)
 
-    local flash = clock < V.flashUntil
+    local flash = clock < V.flashUntil and weapons[slot].flash > 0
     setProperty('csFlash.visible', flash)
     local shoot = data.clips.shoot
     if flash and shoot.muzzle then
@@ -610,21 +971,6 @@ local function teamMembers(team)
     return list
 end
 
-local function spawnShip(s, index)
-    resetBody(s)
-    if BSP then
-        s.x, s.y, s.jumpZ, s.ang = BSP.spawn(s.team, index)
-    else
-        local spawns = s.team == 1 and SPAWN_CT or SPAWN_T
-        local p = spawns[((index - 1) % #spawns) + 1]
-        s.x, s.y = p[1] * TS + TS / 2, p[2] * TS + TS / 2
-        s.ang = s.team == 1 and PI / 2 or -PI / 2
-    end
-    s.tx, s.ty, s.px, s.py, s.tAng, s.targetZ = s.x, s.y, s.x, s.y, s.ang, s.jumpZ
-    s.clip = weapons[s.weapon].mag
-    s.goalSite = getRandomInt(0, 1) == 0 and 'A' or 'B'
-end
-
 local function sendState()
     if not (online and me) then return end
     net(string.format('S|%d|%d|%.2f|%d|%d|%d|%d|%d|%d|%d|%d|%d', floor(me.x), floor(me.y), me.ang, floor(max(0, me.hp)),
@@ -634,8 +980,23 @@ end
 
 local function startRound()               -- everyone back to their spawn, full health
     for _, b in ipairs(tracers) do b.active = false end
-    resetLocalAmmo()
+    nades, smokes = {}, {}
+    resetHostages()
+    V.blindUntil, V.nade, V.nadeSpawned, V.buy = 0, nil, false, nil
+    -- weapons: everybody starts a match with a pistol and the starting money; the dead lose their gear, survivors keep it
+    for _, s in ipairs(order) do
+        if game.round <= 1 or game.scoreT + game.scoreCT == 0 then
+            s.money = CFG.startMoney
+            giveKit(s)
+        elseif not s.alive then
+            giveKit(s)
+        end
+        s.blind = 0
+    end
+    if game.round <= 1 or game.scoreT + game.scoreCT == 0 then game.streak = { [0] = 0, [1] = 0 } end
+    if me.alive then resetLocalAmmo(true) end
     V.pitch, V.punchUp, V.punchSide, V.zoom, V.resumeZoom = 0, 0, 0, 0, 0
+    me.weapon = ownsWeapon(me, me.weapon) and me.weapon or bestWeapon(me)
     V.nextAttack = clock + weapons[me.weapon].deploy
     setAnimation('draw')
     CHEATS.noclip = false
@@ -643,53 +1004,26 @@ local function startRound()               -- everyone back to their spawn, full 
     plantProg, defuseProg = 0, 0
     distCache = {}
     for team = 0, 1 do
+        local spawns = team == 1 and SPAWN_CT or SPAWN_T
         for i, s in ipairs(teamMembers(team)) do
-            spawnShip(s, i)
+            resetBody(s)
+            if BSP then
+                s.x, s.y, s.jumpZ, s.ang = BSP.spawn(team, i)
+            else
+                local p = spawns[((i - 1) % #spawns) + 1]
+                s.x, s.y = p[1] * TS + TS / 2, p[2] * TS + TS / 2
+                s.ang = team == 1 and PI / 2 or -PI / 2      -- CTs face down the map, Ts face up
+            end
+            s.tx, s.ty, s.px, s.py, s.tAng, s.targetZ = s.x, s.y, s.x, s.y, s.ang, s.jumpZ
+            if s.isBot then botBuy(s) end
+            s.clip = weapons[s.weapon].mag
+            s.goalSite = (getRandomInt(0, 1) == 0) and 'A' or 'B'
         end
     end
     -- all Terrorist bots go to the same site so they actually do something together
     local pick = (getRandomInt(0, 1) == 0) and 'A' or 'B'
     for _, s in ipairs(teamMembers(0)) do if s.isBot then s.goalSite = pick end end
     sendState()
-end
-
-local function botName(sid, team)
-    return (team == 1 and 'CT BOT ' or 'T BOT ') .. (sid:match('(%d+)$') or sid)
-end
-
-local function createBot(team)
-    repeat botSequence = botSequence + 1 until not ships['csbot' .. botSequence]
-    local sid = 'csbot' .. botSequence
-    local bot = createShip(sid, botName(sid, team), false, true, team)
-    for i, member in ipairs(teamMembers(team)) do
-        if member == bot then spawnShip(bot, i) break end
-    end
-    return bot
-end
-
-local function botCount()
-    local count = 0
-    for _, s in ipairs(order) do if s.isBot then count = count + 1 end end
-    return count
-end
-
-local function autoBotTeam()
-    local t, ct = #teamMembers(0), #teamMembers(1)
-    if t < ct then return 0 end
-    if ct < t then return 1 end
-    return getRandomInt(0, 1)
-end
-
-local function kickBots(team)
-    local removed = 0
-    for i = #order, 1, -1 do
-        local s = order[i]
-        if s.isBot and (team == nil or s.team == team) then
-            removeShip(s)
-            removed = removed + 1
-        end
-    end
-    return removed
 end
 
 local function explodeBomb()
@@ -707,8 +1041,10 @@ local function applyG(phase, round, phaseMs, scoreT, scoreCT, winner, reason, pl
     if defused then bomb.defused = true end
     if phase ~= game.phase or newRound then
         game.phase, game.round, game.phaseMs = phase, round, phaseMs
+        if phase == PH_FREEZE and round == 1 then game.t0 = phaseMs end
         if phase == PH_FREEZE and newRound then startRound() end
         if phase == PH_OVER then
+            awardRound(winner, reason)
             setText('csBanner', (winner == 1 and 'COUNTER-TERRORISTS WIN' or 'TERRORISTS WIN') .. '\n' .. reason)
             setTextColor('csBanner', teamColor(winner))
             if reason == 'The bomb detonated' then explodeBomb() end
@@ -731,31 +1067,15 @@ local function authoritySid()
     return l[1] or meSid
 end
 
-local function isBotAuthority()
-    return not online or authoritySid() == meSid
-end
-
-local function broadcastBots()
-    if not online or not isBotAuthority() then return end
-    local records = {}
-    for _, s in ipairs(order) do
-        if s.isBot then
-            records[#records + 1] = string.format('%s,%d,%d,%d,%.3f,%d,%d,%d,%d,%d,%d,%d,%d',
-                s.sid, s.team, floor(s.x), floor(s.y), s.ang, floor(max(0, s.hp)), s.alive and 1 or 0, s.weapon,
-                s.kills, s.deaths, floor(s.jumpZ), s.duck and 1 or 0, floor(max(0, s.armor)))
-        end
-    end
-    net('B|' .. (CHEATS.botStop and '1' or '0') .. '|' .. table.concat(records, ';'))
-end
-
 local function broadcastG()
     local g = game
     local reason = (g.reason or ''):gsub('|', '/')
     if reason == '' then reason = '-' end                 -- empty fields would shift the others when splitting
     local msg = string.format('%d|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%d|%d', g.phase, g.round, floor(g.phaseMs), g.scoreT, g.scoreCT, g.winner,
         reason, bomb.planted and 1 or 0, floor(bomb.plantMs), floor(bomb.x), floor(bomb.y), bomb.defused and 1 or 0,
-        floor(bomb.z or 0))
+        floor(bomb.z or 0)) .. '|' .. nowMs() .. '|' .. game.t0
     net('G|' .. msg)
+    net(string.format('M|%d|%d|%d|%d|%d|%d', CFG.freeze, CFG.round, CFG.maxRounds, CFG.winLimit, CFG.timeLimit, CFG.startMoney))
 end
 
 local function setPhase(phase, round, winner, reason)    -- authority only
@@ -775,13 +1095,23 @@ local function authorityTick()
     if g.phase == PH_WAIT then
         if nT > 0 and nCT > 0 then setPhase(PH_FREEZE, 1) end
     elseif g.phase == PH_FREEZE then
-        if t >= g.phaseMs + FREEZE_MS then setPhase(PH_LIVE, g.round) end
+        if t >= g.phaseMs + (CFG.freeze * 1000) then setPhase(PH_LIVE, g.round) end
     elseif g.phase == PH_LIVE then
         local aliveT, aliveCT = 0, 0
         for _, s in ipairs(order) do
             if s.alive then if s.team == 0 then aliveT = aliveT + 1 else aliveCT = aliveCT + 1 end end
         end
-        if bomb.defused then
+        local mode = g.mode
+        if mode == 'hostage' and #hosts > 0 and rescuedCount() == #hosts then
+            setPhase(PH_OVER, g.round, 1, 'All hostages have been rescued')
+        elseif mode ~= 'bomb' and aliveT == 0 then
+            setPhase(PH_OVER, g.round, 1, 'All Terrorists eliminated')
+        elseif mode ~= 'bomb' and aliveCT == 0 then
+            setPhase(PH_OVER, g.round, 0, 'All Counter-Terrorists eliminated')
+        elseif mode ~= 'bomb' and t >= g.phaseMs + (CFG.round * 1000) then
+            setPhase(PH_OVER, g.round, (mode == 'hostage' or mode == 'vip') and 0 or 1,
+                mode == 'hostage' and 'The hostages were not rescued' or 'Time ran out')
+        elseif bomb.defused then
             setPhase(PH_OVER, g.round, 1, 'Bomb has been defused')
         elseif bomb.planted and t >= bomb.plantMs + BOMB_MS then
             setPhase(PH_OVER, g.round, 0, 'The bomb detonated')
@@ -789,14 +1119,16 @@ local function authorityTick()
             setPhase(PH_OVER, g.round, 0, 'All Counter-Terrorists eliminated')
         elseif aliveT == 0 and not bomb.planted then
             setPhase(PH_OVER, g.round, 1, 'All Terrorists eliminated')
-        elseif not bomb.planted and t >= g.phaseMs + ROUND_MS then
+        elseif not bomb.planted and t >= g.phaseMs + (CFG.round * 1000) then
             setPhase(PH_OVER, g.round, 1, 'Time ran out')
         end
     elseif g.phase == PH_OVER then
         if t >= g.phaseMs + OVER_MS then
-            if g.scoreT >= WIN_ROUNDS or g.scoreCT >= WIN_ROUNDS then
-                setPhase(PH_MATCH, g.round, g.scoreT > g.scoreCT and 0 or 1, '')
-            elseif t >= MATCH_END_MS then
+            local played = g.scoreT + g.scoreCT
+            local over = (CFG.winLimit > 0 and (g.scoreT >= CFG.winLimit or g.scoreCT >= CFG.winLimit))
+                or (CFG.maxRounds > 0 and played >= CFG.maxRounds)
+                or (CFG.timeLimit > 0 and t >= game.t0 + CFG.timeLimit * 60000)
+            if over then
                 setPhase(PH_MATCH, g.round, g.scoreT > g.scoreCT and 0 or 1, '')
             else
                 setPhase(PH_FREEZE, g.round + 1)
@@ -811,20 +1143,21 @@ local function feedLine(killer, victim, wIdx, headshot)
         (headshot and ' HS' or '') .. ']  ' .. victim.name)
 end
 
-local function markDead(s, headshot)
+function markDead(s, headshot)
     s.alive, s.hp = false, 0
     s.deadAt, s.headshot = clock, headshot
     s.jumpZ = BSP and BSP.floorUnder(s.x, s.y, s.jumpZ + 4) or 0
     s.jumpVZ, s.onGround, s.vx, s.vy = 0, true, 0, 0
 end
 
-local function die(victim, killerSid, wIdx, headshot)
+function die(victim, killerSid, wIdx, headshot)
     markDead(victim, headshot)
     victim.deaths = victim.deaths + 1
     local killer = ships[killerSid]
     feedLine(killer, victim, wIdx, headshot)
-    if killer and killer ~= victim and (killer.isLocal or killer.isBot or not online) then
+    if killer and killer ~= victim and (killer.isLocal or not online) then
         killer.kills = killer.kills + 1
+        killer.money = min(MAX_MONEY, killer.money + ((weapons[wIdx] and weapons[wIdx].kind == 'knife') and 1500 or 300))
     end
     if victim == me then
         V.zoom = 0
@@ -836,7 +1169,7 @@ local function die(victim, killerSid, wIdx, headshot)
     end
 end
 
-local function hurt(s, amount, armorMod, zone, killerSid, wIdx)
+function hurt(s, amount, armorMod, zone, killerSid, wIdx)
     if s == me and CHEATS.god then return end
     local headshot = zone == 'head'
     if s.armor > 0 and zone ~= 'legs' then              -- CBasePlayer::TakeDamage with kevlar + helmet
@@ -877,7 +1210,8 @@ local function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage)
             if along > 0 and along < hitDistance then
                 local z = eyeZ + along * slope - target.jumpZ
                 for _, zone in ipairs(target.duck and ZONES_DUCK or ZONES_STAND) do
-                    if z >= zone[1] and z < zone[2] and lateral2 < zone[3] * zone[3] then
+                    local reach = zone[3] + (w.fat or 0)
+                    if z >= zone[1] - (w.fat or 0) and z < zone[2] + (w.fat or 0) and lateral2 < reach * reach then
                         hit, hitDistance, hitZone = target, along, zone
                         break
                     end
@@ -886,11 +1220,21 @@ local function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage)
         end
     end
 
-    spawnTracer(x + dx * 24, y + dy * 24, eyeZ + 24 * slope - 5, x + dx * hitDistance, y + dy * hitDistance, eyeZ + hitDistance * slope)
+    if w.kind == 'knife' then
+        if hit then playAt('cstrike/weapons/knife_hit' .. getRandomInt(1, 4), x, y, 1500)
+        elseif wallDistance < w.range then playAt('cstrike/weapons/knife_hitwall1', x, y, 1500) end
+    else
+        spawnTracer(x + dx * 24, y + dy * 24, eyeZ + 24 * slope - 5, x + dx * hitDistance, y + dy * hitDistance, eyeZ + hitDistance * slope)
+    end
     if hit and canDamage and (hit.isLocal or hit.isBot) then
         local amount
-        if wIdx == 3 then amount = w.damage * max(0, 1 - hitDistance / w.range)
+        if w.sp == 'shotgun' then amount = w.damage * max(0, 1 - hitDistance / w.range)
         else amount = w.damage * w.rangeMod ^ (hitDistance / 500) end
+        if w.kind == 'knife' then
+            amount = w.damage                                           -- no falloff
+            if abs(angDiff(ang, hit.ang)) < 1.1 then amount = amount * 3 end   -- from behind
+            hitZone = { 0, 0, 0, 1.0, 'chest' }
+        end
         hurt(hit, amount * hitZone[4], w.armorMod, hitZone[5], owner, wIdx)
     end
 end
@@ -914,17 +1258,21 @@ local function kickBack(a, upBase, latBase, upMod, latMod, upMax, latMax, change
 end
 
 local function currentSpread()
-    local a, air = ammo[me.weapon], not me.onGround
+    local w, a, air = weapons[me.weapon], ammo[me.weapon], not me.onGround
     local speed = sqrt(me.vx * me.vx + me.vy * me.vy)
-    if me.weapon == 1 then
-        local base = air and 1.2 or speed > 5 and 0.225 or me.duck and 0.08 or 0.1
+    if w.sp == 'pistol' then
+        local f = w.pf or { 1.2, 0.225, 0.08, 0.1 }
+        local base = air and f[1] or speed > 5 and f[2] or me.duck and f[3] or f[4]
         return base * (1 - a.accuracy)
-    elseif me.weapon == 2 then
-        if air then return 0.04 + 0.4 * a.accuracy end
-        if speed > 140 then return 0.04 + 0.07 * a.accuracy end
-        return 0.0275 * a.accuracy
-    elseif me.weapon == 3 then
+    elseif w.sp == 'rifle' then
+        local r = w.rf
+        if air then return r[1] + r[2] * a.accuracy end
+        if speed > 140 then return r[3] + r[4] * a.accuracy end
+        return r[5] + r[6] * a.accuracy
+    elseif w.sp == 'shotgun' then
         return 0.0675
+    elseif w.sp == 'none' then
+        return 0
     end
     local spread = air and 0.85 or speed > 140 and 0.25 or speed > 10 and 0.1 or me.duck and 0 or 0.001
     if V.zoom == 0 then spread = spread + 0.08 end       -- no-scope penalty
@@ -933,12 +1281,13 @@ end
 
 local function primaryAttack()
     local w, a = weapons[me.weapon], ammo[me.weapon]
+    if w.kind then return end
     if clock < V.nextAttack then return end
     if isReloading() then
-        if me.weapon == 3 and a.clip > 0 then setAnimation('idle') else return end
+        if w.shells and a.clip > 0 then setAnimation('idle') else return end
     end
     if a.clip <= 0 then
-        playCsSound('cstrike/weapons/' .. (me.weapon == 1 and 'dryfire_pistol' or 'dryfire_rifle'))
+        playCsSound('cstrike/weapons/' .. (w.dry or 'dryfire_rifle'))
         V.nextAttack = clock + 0.2
         beginReload()
         return
@@ -952,16 +1301,16 @@ local function primaryAttack()
 
     a.clip = a.clip - 1
     a.shots = a.shots + 1
-    if me.weapon == 1 then
-        if a.lastFire > 0 then a.accuracy = max(0.6, min(0.92, a.accuracy - (0.3 - (clock - a.lastFire)) * 0.275)) end
-    elseif me.weapon == 2 then
-        a.accuracy = min(1.25, a.shots ^ 3 / 200 + 0.35)
+    if w.sp == 'pistol' then
+        if a.lastFire > 0 then a.accuracy = max(0.6, min(w.accuracy, a.accuracy - (0.3 - (clock - a.lastFire)) * 0.275)) end
+    elseif w.sp == 'rifle' then
+        a.accuracy = min(w.acc[4], a.shots ^ w.acc[1] / w.acc[2] + w.acc[3])
     end
     a.lastFire = clock
     V.nextAttack = clock + w.cycle
     V.flashUntil = clock + 0.05
     me.shotAt = clock
-    setAnimation((me.weapon == 1 and a.clip == 0) and 'shootlast' or 'shoot')
+    setAnimation((a.clip == 0 and VIEW_DATA[me.weapon].clips.shootlast) and 'shootlast' or 'shoot')
 
     fireShot(me.sid, me.team, me.weapon, me.x, me.y, eyeZ, yaw, pitch, spread, seed)
     playCsSound(w.sound)
@@ -969,18 +1318,54 @@ local function primaryAttack()
         pitch, spread, floor(eyeZ)))
 
     local speed = sqrt(me.vx * me.vx + me.vy * me.vy)
-    if me.weapon == 2 then
-        if speed > 5 then kickBack(a, 1.5, 0.45, 0.225, 0.05, 6.5, 2.5, 7)
-        elseif not me.onGround then kickBack(a, 2.0, 1.0, 0.5, 0.35, 9.0, 6.0, 5)
-        elseif me.duck then kickBack(a, 0.9, 0.35, 0.15, 0.025, 5.5, 1.5, 9)
-        else kickBack(a, 1.0, 0.375, 0.175, 0.0375, 5.75, 1.75, 8) end
-    elseif me.weapon == 3 then
+    if w.sp == 'rifle' then
+        local k = w.kicks[speed > 5 and 'move' or not me.onGround and 'air' or me.duck and 'duck' or 'stand']
+        if not me.onGround then k = w.kicks.air elseif speed > 5 then k = w.kicks.move end
+        kickBack(a, k[1], k[2], k[3], k[4], k[5], k[6], k[7])
+    elseif w.sp == 'shotgun' then
         V.punchUp = V.punchUp + (me.onGround and getRandomInt(4, 6) or getRandomInt(8, 11))
     else
-        V.punchUp = V.punchUp + 2
+        V.punchUp = V.punchUp + (w.kick or 2)
     end
-    if me.weapon == 4 and V.zoom > 0 then                  -- AWP drops out of the scope to work the bolt
+    if w.scope and V.zoom > 0 then                          -- AWP drops out of the scope to work the bolt
         V.resumeZoom, V.zoom = V.zoom, 0
+    end
+end
+
+-- knife: left click slashes, right click stabs
+function meleeAttack(stab)
+    if clock < V.nextAttack then return end
+    local id = stab and W_STAB or W_KNIFE
+    local w = weapons[id]
+    V.shotCount = V.shotCount + 1
+    local yaw = me.ang
+    local pitch = V.pitch
+    local eyeZ = me.jumpZ + me.eye
+    V.nextAttack = clock + w.cycle
+    me.shotAt = clock
+    V.slashAlt = not V.slashAlt
+    setAnimation(stab and 'stab' or (V.slashAlt and 'shoot2' or 'shoot'))
+    local seed = (floor(clock * 1000) + V.shotCount * 37) % 100000
+    fireShot(me.sid, me.team, id, me.x, me.y, eyeZ, yaw, pitch, 0, seed)
+    playCsSound(w.sound)
+    net(string.format('F|%d|%d|%d|%.4f|%d|%d|%.4f|%.4f|%d', id, floor(me.x), floor(me.y), yaw, floor(nowMs()), seed, pitch, 0, floor(eyeZ)))
+end
+
+-- grenade: press = pull the pin, release = throw
+function nadeInput(click, held)
+    local id = me.weapon
+    local a = ammo[id]
+    if V.nade == nil then
+        if click and a.clip > 0 and clock >= V.nextAttack and V.anim.action ~= 'throw' then
+            V.nade, V.nadeSpawned = 'pin', false
+            setAnimation('pullpin')
+            playCsSound('cstrike/weapons/pinpull')
+        end
+    elseif (V.nade == 'ready' or V.nade == 'pin') and not held then
+        if V.nade == 'ready' then
+            V.nade = 'throwing'
+            setAnimation('throw')
+        end
     end
 end
 
@@ -1011,11 +1396,129 @@ local function enemyInSight(b, range)
     return target, best
 end
 
+-- ===== hostages (cs_ maps) ====================================================================================================
+-- The authority simulates the hostages and broadcasts them (H); a Counter-Terrorist presses E next to one to make it follow (U).
+hosts = {}
+function resetHostages()
+    hosts = {}
+    if game.mode ~= 'hostage' or not BSP then return end
+    for i, r in ipairs(BSP.hostageSpawns) do
+        if i > 4 then break end
+        local z = BSP.floorAt(r[1], r[2], r[3] + 40)
+        hosts[i] = { id = i, x = r[1], y = r[2], jumpZ = z, sx = r[1], sy = r[2], sz = z, ang = r[4] or 0, tx = r[1], ty = r[2], tz = z,
+            vx = 0, vy = 0, jumpVZ = 0, onGround = true, state = 0, leader = '', team = 1, alive = true, weapon = W_KNIFE, speed = 0,
+            cycle = 0, moveYaw = 0, shotAt = -9, reloadUntil = 0, duck = false, sid = 'h' .. i, kills = 0, deaths = 0 }
+    end
+end
+
+function useHostage(h, sid)                              -- authority: toggle following
+    if h.state == 2 then return end
+    if h.state == 0 then h.state, h.leader = 1, sid
+    elseif h.leader == sid then h.state, h.leader = 0, '' end
+end
+
+local function sendHostages()
+    for _, h in ipairs(hosts) do
+        net(string.format('H|%d|%d|%d|%d|%.3f|%d|%s', h.id, floor(h.x), floor(h.y), floor(h.jumpZ), h.ang, h.state, h.leader ~= '' and h.leader or '-'))
+    end
+end
+
+function rescuedCount()
+    local n = 0
+    for _, h in ipairs(hosts) do if h.state == 2 then n = n + 1 end end
+    return n
+end
+
+local function updateHostages(dt)
+    if #hosts == 0 then return end
+    local authority = (not online) or authoritySid() == meSid
+    local k = min(1, dt * 10)
+    for _, h in ipairs(hosts) do
+        if authority then
+            if h.state == 1 and game.phase == PH_LIVE then
+                local l = ships[h.leader]
+                if not (l and l.alive) then h.state, h.leader = 0, ''
+                else
+                    local d = sqrt((l.x - h.x) ^ 2 + (l.y - h.y) ^ 2)
+                    local wx, wy, speed = 0, 0, 0
+                    if d > 100 then
+                        local dx, dy = BSP.steer(h, l.x, l.y, l.jumpZ, clock)
+                        wx, wy, speed = dx, dy, 190
+                        if dx ~= 0 or dy ~= 0 then
+                            h.moveYaw = atan2(dy, dx)
+                            h.ang = h.ang + max(-6 * dt, min(6 * dt, angDiff(h.ang, h.moveYaw)))
+                        end
+                    end
+                    BSP.move(h, dt, wx, wy, speed, false, false)
+                    h.speed = sqrt(h.vx * h.vx + h.vy * h.vy)
+                    h.cycle = h.cycle + h.speed * dt
+                    if BSP.inRescue(h.x, h.y, h.jumpZ, 110) then h.state, h.leader = 2, '' sendHostages() end
+                end
+            else
+                h.vx, h.vy, h.speed = 0, 0, 0
+                if game.phase == PH_LIVE then BSP.move(h, dt, 0, 0, 0, false, false) end
+            end
+        else
+            h.x, h.y, h.jumpZ = h.x + (h.tx - h.x) * k, h.y + (h.ty - h.y) * k, h.jumpZ + (h.tz - h.jumpZ) * k
+            local moved = sqrt((h.tx - h.x) ^ 2 + (h.ty - h.y) ^ 2)
+            h.speed = moved > 6 and 180 or 0
+            h.cycle = h.cycle + h.speed * dt
+            h.onGround = true
+        end
+    end
+    if authority then
+        timers.host = (timers.host or 0) + dt
+        if timers.host > 0.12 then timers.host = 0 sendHostages() end
+    end
+end
+
+function nearestHostage(x, y, z, maxD)
+    local best, bd = nil, maxD or 100
+    for _, h in ipairs(hosts) do
+        local d = sqrt((h.x - x) ^ 2 + (h.y - y) ^ 2)
+        if h.state ~= 2 and d < bd and abs(h.jumpZ - z) < 70 then best, bd = h, d end
+    end
+    return best
+end
+
+local function botObjective(b, dt, speed)                  -- modes without a bomb: hostages, or just go find the enemy
+    local gx, gy, gz, stand
+    if game.mode == 'hostage' and #hosts > 0 then
+        local h = hosts[((b.n or 1) % #hosts) + 1]
+        if b.team == 1 then
+            if h.state == 0 then
+                gx, gy, gz = h.x, h.y, h.jumpZ
+                if sqrt((h.x - b.x) ^ 2 + (h.y - b.y) ^ 2) < 75 then useHostage(h, b.sid) end
+            elseif h.state == 1 and h.leader == b.sid then
+                gx, gy, gz = BSP.rescueGoal()
+            end
+        else
+            gx, gy, gz, stand = h.sx, h.sy, h.sz, 170
+        end
+    else
+        b.roamT = (b.roamT or 0) - dt
+        if b.roamT <= 0 or not b.roam then
+            b.roamT = getRandomFloat(14, 28)
+            local x, y, z = BSP.spawn(1 - b.team, getRandomInt(1, 12))
+            b.roam = { x, y, z }
+        end
+        gx, gy, gz = b.roam[1], b.roam[2], b.roam[3]
+    end
+    if not gx then return end
+    local d = sqrt((gx - b.x) ^ 2 + (gy - b.y) ^ 2)
+    if d < (stand or 90) and abs(b.jumpZ - gz) < 64 then return end
+    local dx, dy, jump, duck = BSP.steer(b, gx, gy, gz, clock)
+    if dx ~= 0 or dy ~= 0 then
+        b.wx, b.wy, b.wspeed, b.wjump, b.wduck = dx, dy, speed, jump, duck
+        b.ang = b.ang + max(-5 * dt, min(5 * dt, angDiff(b.ang, atan2(dy, dx))))
+    end
+end
+
 local function botFire(b, target, dist)
     local w = weapons[b.weapon]
     if b.reloadUntil > clock then return end
     if b.clip <= 0 then
-        b.reloadUntil, b.clip = clock + (b.weapon == 3 and 3 or w.reload), w.mag
+        b.reloadUntil, b.clip = clock + (w.shells and 3 or w.reload), w.mag
         return
     end
     b.clip = b.clip - 1
@@ -1024,16 +1527,12 @@ local function botFire(b, target, dist)
     local aimZ = target.jumpZ + (target.duck and 30 or 42) + getRandomFloat(-8, 12)
     local pitch = atan((aimZ - eyeZ) / max(dist, 1))
     local seed = getRandomInt(1, 99999)
-    local spread = ({ 0.035, 0.06, 0.0675, 0.02 })[b.weapon]
+    local spread = ({ pistol = 0.035, rifle = 0.06, shotgun = 0.0675, sniper = 0.02 })[w.sp] or 0.04
     fireShot(b.sid, b.team, b.weapon, b.x, b.y, eyeZ, b.ang, pitch, spread, seed)
-    if online then
-        net(string.format('Q|%s|%d|%d|%d|%d|%.4f|%d|%.4f|%.4f|%d',
-            b.sid, b.team, b.weapon, floor(b.x), floor(b.y), b.ang, seed, pitch, spread, floor(eyeZ)))
-    end
     playAt(w.sound, b.x, b.y, 2400)
     -- short bursts, then a pause to settle
     b.burst = b.burst - 1
-    if b.burst > 0 and w.auto and b.weapon == 2 then b.fireT = w.cycle
+    if b.burst > 0 and w.auto and w.sp == 'rifle' then b.fireT = w.cycle
     else
         b.burst = getRandomInt(2, 4)
         b.fireT = w.cycle + getRandomFloat(0.25, 0.55)
@@ -1070,6 +1569,7 @@ local function updateBot(b, dt)
     b.seenFor = 0
 
     -- no enemy in sight: walk to the objective
+    if BSP and game.mode ~= 'bomb' then botObjective(b, dt, speed) return end
     local gx, gy, gz, m
     if b.team == 1 and bomb.planted and not bomb.defused then
         gx, gy, gz = bomb.x, bomb.y, bomb.z
@@ -1083,18 +1583,12 @@ local function updateBot(b, dt)
 
     if b.team == 0 and not bomb.planted and onSite then
         b.botPlant = b.botPlant + dt
-        if b.botPlant >= PLANT_TIME then
-            plantBomb(b.x, b.y, b.jumpZ)
-            if online then net(string.format('P|%d|%d|%d|%d', floor(bomb.x), floor(bomb.y), floor(bomb.plantMs), floor(bomb.z))) end
-        end
+        if b.botPlant >= PLANT_TIME then plantBomb(b.x, b.y, b.jumpZ) end
         return
     end
     if b.team == 1 and bomb.planted and not bomb.defused and dGoal < 45 and atHeight then
         b.botDefuse = b.botDefuse + dt
-        if b.botDefuse >= DEFUSE_TIME then
-            defuseBomb()
-            if online then net('D|1') end
-        end
+        if b.botDefuse >= DEFUSE_TIME then defuseBomb() end
         return
     end
     b.botPlant, b.botDefuse = 0, 0
@@ -1119,69 +1613,12 @@ local function updateBot(b, dt)
 end
 
 -- ===== networking ===========================================================================================================
-local function applyBotSnapshot(sid, rest)
-    if sid ~= authoritySid() then return end
-    local stopped, records = rest:match('^(%d)|(.*)$')
-    if not stopped then return end
-    CHEATS.botStop = stopped == '1'
-    local present = {}
-    for record in string.gmatch(records, '[^;]+') do
-        local f = {}
-        for value in string.gmatch(record, '[^,]+') do f[#f + 1] = value end
-        if #f == 13 and f[1]:match('^csbot%d+$') then
-            local team, x, y, ang, hp, alive, weapon, kills, deaths, z, duck, armor =
-                tonumber(f[2]), tonumber(f[3]), tonumber(f[4]), tonumber(f[5]), tonumber(f[6]), tonumber(f[7]),
-                tonumber(f[8]), tonumber(f[9]), tonumber(f[10]), tonumber(f[11]), tonumber(f[12]), tonumber(f[13])
-            if (team == 0 or team == 1) and x and y and ang and hp and (alive == 0 or alive == 1) and weapons[weapon]
-                and kills and deaths and z and (duck == 0 or duck == 1) and armor then
-                local bot = ships[f[1]]
-                if bot and not bot.isBot then
-                    bot = nil
-                elseif not bot then
-                    bot = createShip(f[1], botName(f[1], team), false, true, team)
-                end
-                if bot then
-                    present[f[1]] = true
-                    local isAlive = alive == 1
-                    if bot.x < -400 or (isAlive and not bot.alive) then
-                        bot.x, bot.y, bot.px, bot.py, bot.jumpZ = x, y, x, y, z
-                    end
-                    if bot.alive and not isAlive then markDead(bot, false)
-                    elseif isAlive and not bot.alive then bot.deadAt = 0 end
-                    bot.team, bot.tx, bot.ty, bot.tAng, bot.targetZ = team, x, y, ang, z
-                    if not bot.gotAng then bot.ang, bot.gotAng = ang, true end
-                    bot.hp, bot.alive, bot.weapon = hp, isAlive, weapon
-                    bot.kills, bot.deaths, bot.duck, bot.armor = kills, deaths, duck == 1, armor
-                    bot.lastSeen = clock
-                end
-            end
-        end
-    end
-    for i = #order, 1, -1 do
-        local bot = order[i]
-        if bot.isBot and not present[bot.sid] then removeShip(bot) end
-    end
-end
-
 local function handleNet(sid, body)
     local kind = string.sub(body, 1, 1)
     local rest = string.sub(body, 3)
-    if kind == 'B' then
-        applyBotSnapshot(sid, rest)
-        return
-    end
     local v = {}
     for part in string.gmatch(rest, '[^|]+') do table.insert(v, part) end
-    if kind == 'Q' then
-        local team, wIdx, x, y, ang, seed, pitch, spread, eyeZ = tonumber(v[2]), tonumber(v[3]), tonumber(v[4]),
-            tonumber(v[5]), tonumber(v[6]), tonumber(v[7]), tonumber(v[8]), tonumber(v[9]), tonumber(v[10])
-        local bot = ships[v[1]]
-        if sid == authoritySid() and bot and bot.isBot and team == bot.team and weapons[wIdx]
-            and x and y and ang and seed and pitch and spread and eyeZ then
-            playAt(weapons[wIdx].sound, x, y, 2400)
-            fireShot(bot.sid, team, wIdx, x, y, eyeZ, ang, pitch, spread, seed)
-        end
-    elseif kind == 'S' then
+    if kind == 'S' then
         local team = tonumber(v[7])
         local s = ensureRemote(sid, team)
         s.lastSeen = clock
@@ -1212,17 +1649,36 @@ local function handleNet(sid, body)
         s.shotAt = clock
         playAt(weapons[wIdx].sound, x, y, 2400)
         fireShot(sid, s.team, wIdx, x, y, eyeZ, ang, pitch, spread, seed)
+    elseif kind == 'H' then
+        local h = hosts[tonumber(v[1]) or 0]
+        if h and not ((not online) or authoritySid() == meSid) then
+            h.tx, h.ty, h.tz, h.ang, h.state = tonumber(v[2]) or h.x, tonumber(v[3]) or h.y, tonumber(v[4]) or h.jumpZ,
+                tonumber(v[5]) or h.ang, tonumber(v[6]) or h.state
+            h.leader = (v[7] ~= '-' and v[7]) or ''
+        end
+    elseif kind == 'U' then
+        if (not online) or authoritySid() == meSid then
+            local h = hosts[tonumber(v[1]) or 0]
+            if h and ships[sid] and ships[sid].alive and ships[sid].team == 1 then useHostage(h, sid) end
+        end
+    elseif kind == 'N' then
+        local s = ensureRemote(sid)
+        local id, x, y, z, vx, vy, vz = tonumber(v[1]), tonumber(v[2]), tonumber(v[3]), tonumber(v[4]), tonumber(v[5]),
+            tonumber(v[6]), tonumber(v[7])
+        if id and weapons[id] and weapons[id].kind == 'nade' and vz then
+            s.shotAt = clock
+            throwNade(id, sid, s.team, x, y, z, vx, vy, vz)
+        end
     elseif kind == 'K' then
         local victim = ships[sid]
         local killerSid, wIdx, headshot = v[1], tonumber(v[2]) or 1, v[3] == '1'
         if victim then
             if victim.alive then markDead(victim, headshot) else victim.headshot = headshot end
             feedLine(ships[killerSid], victim, wIdx, headshot)
-            local killer = ships[killerSid]
-            if killer and killer.isBot and killer ~= victim then killer.kills = killer.kills + 1 end
         end
         if killerSid == meSid and me then
             me.kills = me.kills + 1
+            me.money = min(MAX_MONEY, me.money + ((weapons[wIdx] and weapons[wIdx].kind == 'knife') and 1500 or 300))
             if headshot then playCsSound('cstrike/weapons/headshot2') end
             sendState()
         end
@@ -1243,6 +1699,18 @@ local function handleNet(sid, body)
             applyG(tonumber(v[1]) or 0, tonumber(v[2]) or 0, tonumber(v[3]) or 0, tonumber(v[4]) or 0, tonumber(v[5]) or 0,
                 tonumber(v[6]) or -1, (v[7] ~= '-' and v[7]) or '', v[8] == '1', tonumber(v[9]) or 0, tonumber(v[10]) or 0, tonumber(v[11]) or 0, v[12] == '1',
                 tonumber(v[13]) or 0)
+            local sentAt = tonumber(v[14])
+            if sentAt then                                      -- our clock follows the authority's; the fastest message is the most exact
+                local skew = sentAt - CLK.ms
+                if not CLK.synced or skew > CLK.skew or skew < CLK.skew - 2000 then CLK.skew, CLK.synced = skew, true end
+            end
+            game.t0 = tonumber(v[15]) or game.t0
+        end
+    elseif kind == 'M' then
+        if sid == authoritySid() then
+            CFG.freeze, CFG.round, CFG.maxRounds, CFG.winLimit, CFG.timeLimit, CFG.startMoney =
+                tonumber(v[1]) or CFG.freeze, tonumber(v[2]) or CFG.round, tonumber(v[3]) or 0, tonumber(v[4]) or 0,
+                tonumber(v[5]) or 0, tonumber(v[6]) or CFG.startMoney
         end
     end
 end
@@ -1263,10 +1731,11 @@ local function loadMap()
     local chunk, err = loadstring(getTextFromFile('maps/bsp_world.lua'), 'bsp_world')
     if not chunk then debugPrint(tostring(err)) return end
     BSP = chunk({ PHYS = PHYS, map = name })
+    game.mode = BSP and BSP.mode or 'bomb'
 end
 
 -- The in-game chat: make it exist (also offline), keep it above the game view, and catch our own /commands.
-local COMMANDS = 'help noclip god pos kill restart bot_add bot_kick bot_stop bot_status sv_cheats sky mouse glfix cull alpha'
+local COMMANDS = 'help noclip god pos kill restart bot_stop sv_cheats sky mouse glfix cull alpha mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney money give models endmatch'
 local function setupChat()
     addHaxeLibrary('ChatBox', 'online.objects')
     addHaxeLibrary('SideUI', 'online.gui.sidebar')
@@ -1324,19 +1793,15 @@ local function runCommand(text)
         if not allowed then say('Cheats are off. The host can type /sv_cheats 1') end
         return not allowed
     end
-    local function needBotAuthority()
-        if online and authoritySid() ~= meSid then say('Only the host can manage bots') return false end
-        return true
-    end
     if cmd == 'help' then
-        say('/bot_add [count] [ct|t]  /bot_kick [ct|t|all]  /bot_stop [0|1]  /bot_status')
-        say('/noclip  /god  /kill  /pos  /restart  /sv_cheats 0|1')
+        say('/noclip  /god  /kill  /pos  /restart  /bot_stop  /sv_cheats 0|1  /money N  /give <weapon>')
+        say('match (host): /mp_maxrounds N  /mp_winlimit N  /mp_timelimit MIN  /mp_roundtime SEC  /mp_freezetime SEC  /mp_startmoney N  /endmatch  (0 = no limit)')
     elseif cmd == 'sky' then
         if BSP then BSP.sky(arg == '1') say('sky polygons ' .. (arg == '1' and 'ON' or 'OFF')) end
     elseif cmd == 'mouse' then                              -- debugging: give the pointer back (arrow keys still turn)
         CHEATS.freeMouse = arg ~= '0' and not CHEATS.freeMouse
         if arg == '1' then CHEATS.freeMouse = true end
-        runHaxeCode('FlxG.mouse.visible = ' .. (CHEATS.freeMouse and 'true' or 'false') .. ';')
+        runHaxeCode("game.variables.set('csFree', " .. (CHEATS.freeMouse and 'true' or 'false') .. "); FlxG.mouse.visible = " .. (CHEATS.freeMouse and 'true' or 'false') .. ";")
         say('mouse capture ' .. (CHEATS.freeMouse and 'OFF (pointer free)' or 'ON'))
     elseif cmd == 'cull' then                               -- debugging: frustum culling of the map (off by default)
         if BSP then BSP.cull(arg == '1') say('frustum culling ' .. (arg == '1' and 'ON' or 'OFF')) end
@@ -1367,58 +1832,46 @@ local function runCommand(text)
         if online and authoritySid() ~= meSid then say('Only the host can restart') return end
         game.scoreT, game.scoreCT = 0, 0
         setPhase(PH_FREEZE, game.round + 1)
-    elseif cmd == 'bot_add' then
-        if not needBotAuthority() then return end
-        local count, teamArg = 1, words[2]
-        local requested = tonumber(words[2])
-        if requested then count, teamArg = requested, words[3] end
-        if count < 1 or count > MAX_BOTS or count % 1 ~= 0 then
-            say('Usage: /bot_add [count] [ct|t] (max ' .. MAX_BOTS .. ' bots)')
-            return
-        end
-        local team
-        if teamArg == 'ct' or teamArg == '1' then team = 1
-        elseif teamArg == 't' or teamArg == '0' then team = 0
-        elseif teamArg ~= nil and teamArg ~= 'auto' then
-            say('Usage: /bot_add [count] [ct|t]')
-            return
-        end
-        local added = min(count, MAX_BOTS - botCount())
-        if added < 1 then say('Bot limit reached (' .. MAX_BOTS .. ')') return end
-        for _ = 1, added do createBot(team or autoBotTeam()) end
-        broadcastBots()
-        say('Added ' .. added .. (added == 1 and ' bot' or ' bots'))
-    elseif cmd == 'bot_kick' then
-        if not needBotAuthority() then return end
-        local teamArg = words[2]
-        local team
-        if teamArg == 'ct' or teamArg == '1' then team = 1
-        elseif teamArg == 't' or teamArg == '0' then team = 0
-        elseif teamArg ~= nil and teamArg ~= 'all' then
-            say('Usage: /bot_kick [ct|t|all]')
-            return
-        end
-        local removed = kickBots(team)
-        broadcastBots()
-        say('Removed ' .. removed .. (removed == 1 and ' bot' or ' bots'))
+    elseif cmd == 'mp_maxrounds' or cmd == 'mp_winlimit' or cmd == 'mp_timelimit' or cmd == 'mp_roundtime' or cmd == 'mp_freezetime'
+        or cmd == 'mp_startmoney' then
+        if online and authoritySid() ~= meSid then say('Only the host can change match rules') return end
+        local v = tonumber(arg)
+        local key = ({ mp_maxrounds = 'maxRounds', mp_winlimit = 'winLimit', mp_timelimit = 'timeLimit', mp_roundtime = 'round',
+            mp_freezetime = 'freeze', mp_startmoney = 'startMoney' })[cmd]
+        if not v then say(cmd .. ' = ' .. CFG[key]) return end
+        CFG[key] = max(0, floor(v))
+        if CFG.round < 10 then CFG.round = 10 end
+        say(cmd .. ' set to ' .. CFG[key])
+        net(string.format('M|%d|%d|%d|%d|%d|%d', CFG.freeze, CFG.round, CFG.maxRounds, CFG.winLimit, CFG.timeLimit, CFG.startMoney))
+    elseif cmd == 'endmatch' then
+        if online and authoritySid() ~= meSid then say('Only the host can end the match') return end
+        setPhase(PH_MATCH, game.round, game.scoreT > game.scoreCT and 0 or 1, '')
+    elseif cmd == 'money' then
+        if needCheats() then return end
+        me.money = min(MAX_MONEY, tonumber(arg) or MAX_MONEY)
+        say('money $' .. floor(me.money))
+    elseif cmd == 'give' then
+        if needCheats() then return end
+        local want
+        for id, w in ipairs(weapons) do if not w.hidden and (w.key == arg or string.lower(w.name) == arg) then want = id end end
+        if not want then say('weapons: usp glock18 deagle ak47 m4a1 mp5 m3 awp knife hegrenade flashbang smokegrenade') return end
+        if giveWeapon(me, want) then deploy(want) say('gave ' .. weapons[want].name) else say('cannot carry more') end
+    elseif cmd == 'models' then
+        if BSP and BSP.models3d then say(BSP.models3d(arg)) else say('3D player models are not available on this map') end
     elseif cmd == 'bot_stop' then
-        if not needBotAuthority() then return end
-        if arg == nil then CHEATS.botStop = not CHEATS.botStop
-        elseif arg == '0' then CHEATS.botStop = false
-        elseif arg == '1' then CHEATS.botStop = true
-        else say('Usage: /bot_stop [0|1]') return end
-        broadcastBots()
-        say('bots ' .. (CHEATS.botStop and 'stopped' or 'moving'))
-    elseif cmd == 'bot_status' then
-        local ct, t = 0, 0
-        for _, s in ipairs(order) do
-            if s.isBot then
-                if s.team == 1 then ct = ct + 1 else t = t + 1 end
-            end
-        end
-        say(string.format('Bots: CT %d, T %d (total %d/%d, %s)', ct, t, ct + t, MAX_BOTS,
-            CHEATS.botStop and 'stopped' or 'moving'))
+        if needCheats() then return end
+        CHEATS.botStop = not CHEATS.botStop
+        say('bots ' .. (CHEATS.botStop and 'frozen' or 'moving'))
     end
+end
+
+local ENDING = false
+function keepMusicGoing(dt)
+    timers.music = (timers.music or 0) + dt
+    if timers.music < 1 then return end
+    timers.music = 0
+    if ENDING then return end
+    runHaxeCode("if (FlxG.sound.music != null) { FlxG.sound.music.looped = true; FlxG.sound.music.onComplete = null; }")
 end
 
 local function updateChat()
@@ -1468,6 +1921,7 @@ function onCreate()
         });
         // mouse look: the pointer is pulled back to the window center whenever it strays; we report the movement since last frame
         createCallback('csLookX', function() {
+            if (game.variables.get('csFree') == true) { FlxG.mouse.visible = true; return 0.0; }
             FlxG.mouse.visible = false;
             var dx:Float = 0;
             var dy:Float = 0;
@@ -1511,6 +1965,15 @@ function onCreate()
             return v == null ? 0 : v;
         });
         createCallback('csMouseBack', function() { FlxG.mouse.visible = true; });
+        // mouse wheel ticks since the last frame (up is positive)
+        createCallback('csWheel', function() { return FlxG.mouse.wheel; });
+        // positional sound: pan is -1 (left) .. 1 (right). The CS sounds are mono, so the engine can pan them.
+        createCallback('csSound', function(path:String, vol:Float, pan:Float) {
+            try {
+                var snd = FlxG.sound.play(Paths.sound(path), vol);
+                if (snd != null) snd.pan = pan;
+            } catch (e:Dynamic) {}
+        });
     ]])
     setProperty('skipCountdown', true)
 end
@@ -1575,7 +2038,7 @@ function onCreatePost()
         makeLuaSprite('csRadar', BSP.radarImage, MM_X, MM_Y)
         setObjectCamera('csRadar', 'other')
         addLuaSprite('csRadar', true)
-        for _, name in ipairs({ 'A', 'B' }) do
+        for _, name in ipairs(BSP.mode == 'bomb' and { 'A', 'B' } or {}) do
             local sx, sy = BSP.siteGoal(name)
             mkText('csMMT' .. name, name, MM_X + sx * MMS - 10, MM_Y + sy * MMS - 8, 20, 14, 'FFD060', 'center')
         end
@@ -1596,7 +2059,7 @@ function onCreatePost()
     -- players
     local humans = online and sortedSids() or {}
     local others = online and (#humans - 1) or 0
-    local spawnDefaultBots = not online or (others == 0 and isBotAuthority())
+    botsOn = (not online) or others <= 0
     local myTeam = 1
     if online then
         myTeam = sideTeam(meSid)
@@ -1605,8 +2068,8 @@ function onCreatePost()
         if getVar('csBF') == false then myTeam = 0 end
     end
     me = createShip(meSid, online and shipName(meSid) or 'YOU', true, false, myTeam)
-    me.weapon = 2
     resetLocalAmmo()
+    giveKit(me)
     if BSP then                                             -- look around the map while waiting for the round
         me.x, me.y, me.jumpZ, me.ang = BSP.spawn(myTeam, 1)
     else
@@ -1617,10 +2080,15 @@ function onCreatePost()
     me.alive = true
     V.nextAttack = weapons[me.weapon].deploy
     V.anim = { action = 'draw', elapsed = 0, weapon = me.weapon, sound = 1 }
-    if spawnDefaultBots then
+    V.blindUntil, V.blindTotal = 0, 1
+    if botsOn then
+        local n = 0
         for team = 0, 1 do
             local have = (team == myTeam) and 1 or 0
-            for _ = 1, BOTS_PER_TEAM - have do createBot(team) end
+            for i = 1, BOTS_PER_TEAM - have do
+                n = n + 1
+                createShip('bot' .. n, (team == 1 and 'CT ' or 'T ') .. 'BOT ' .. i, false, true, team)
+            end
         end
     end
 
@@ -1632,8 +2100,14 @@ function onCreatePost()
     mkText('csFeed', '', VIEW_W - 520, 16, 500, 17, 'FFFFFF', 'right')
     mkText('csMy', '', 28, VIEW_H - 62, 520, 34, HUD_COLOR, 'left')
     mkText('csAmmo', '', VIEW_W - 428, VIEW_H - 62, 400, 34, HUD_COLOR, 'right')
+    mkText('csMoney', '', VIEW_W - 428, VIEW_H - 100, 400, 30, 'FFD060', 'right')
+    mkRect('csWhite', 0, 0, VIEW_W, VIEW_H, 'FFFFFF', 0)
+    setProperty('csWhite.visible', false)
+    mkRect('csBuyBG', 40, 150, 420, 330, '000000', 0.6)
+    mkText('csBuy', '', 56, 160, 400, 310, 'FFFFFF', 'left')
+    setProperty('csBuyBG.visible', false)
     mkText('csTarget', '', 0, VIEW_H / 2 + 60, VIEW_W, 16, 'FFFFFF', 'center')
-    mkText('csHint', 'WASD move  SPACE jump  CTRL crouch  SHIFT walk  R reload  E plant/defuse  1-4 weapons  Q last  RMB scope  Z scores  TAB chat',
+    mkText('csHint', 'WASD move  SPACE jump  CTRL crouch  SHIFT walk  B buy  R reload  E plant/defuse/use  1-4 or wheel: weapons  Q last  RMB scope/stab  Z scores  TAB chat',
         0, VIEW_H - 20, VIEW_W, 13, 'DDDDDD', 'center')
     mkRect('csBarBG', VIEW_W / 2 - 150, 520, 300, 14, '000000', 0.6)
     mkRect('csBar', VIEW_W / 2 - 150, 520, 1, 14, 'FFA000', 1)
@@ -1645,11 +2119,10 @@ function onCreatePost()
         setText('csBanner', '3D VIEW FAILED TO START - please send this message:\n' .. tostring(V.viewError))
     elseif not V.shader then
         setText('csBanner', 'SHADERS ARE OFF - turn on "Shaders" in the options (the 3D view is a shader)')
-    elseif online and others > 0 then
+    elseif not botsOn then
         setText('csBanner', 'WAITING FOR PLAYERS ON BOTH SIDES\n(BF side = Counter-Terrorists, Opponent side = Terrorists)')
     end
     sendState()
-    broadcastBots()
 end
 
 -- ===== frame ================================================================================================================
@@ -1658,6 +2131,8 @@ local function camTarget()
     for _, s in ipairs(order) do if s.alive and s.team == me.team then return s end end
     return me
 end
+
+function camTargetAng() return camTarget().ang end
 
 -- PM_Friction + PM_Accelerate / PM_AirAccelerate
 local function walk(s, dt, wishX, wishY, wishSpeed)
@@ -1686,6 +2161,24 @@ local function tapped(key) return not CHEATS.typing and keyboardJustPressed(key)
 local function clicked(button) return not CHEATS.typing and mouseClicked(button) and true or false end
 local function mouseHeld(button) return not CHEATS.typing and mousePressed(button) and true or false end
 
+function cycleSlot(slot)                       -- keys 1-4: the next weapon in that slot
+    local list = {}
+    for id, w in ipairs(weapons) do if w.slot == slot and ownsWeapon(me, id) then list[#list + 1] = id end end
+    if #list == 0 then return end
+    local cur
+    for i, id in ipairs(list) do if id == me.weapon then cur = i end end
+    local pick = list[cur and (cur % #list + 1) or 1]
+    if pick ~= me.weapon then deploy(pick) end
+end
+
+function cycleWheel(dir)                        -- mouse wheel: through everything you carry, in slot order
+    local list = ownedList(me)
+    if #list < 2 then return end
+    local cur = 1
+    for i, id in ipairs(list) do if id == me.weapon then cur = i end end
+    deploy(list[((cur - 1 + dir) % #list) + 1])
+end
+
 local function updateMe(dt, live, frozen)
     local lx, ly = 0, 0
     if V.lookOK and not CHEATS.typing and not CHEATS.freeMouse and type(_G.csLookX) == 'function' then
@@ -1701,14 +2194,43 @@ local function updateMe(dt, live, frozen)
     me.ang = ((me.ang + PI) % (2 * PI)) - PI
     V.pitch = max(-1.55, min(1.55, V.pitch - ly * sens))
 
-    for i, key in ipairs({ 'ONE', 'TWO', 'THREE', 'FOUR' }) do
-        if tapped(key) and me.weapon ~= i then deploy(i) end
+    -- buy menu (B): number keys belong to it while it is open
+    local canBuyNow = (game.phase == PH_FREEZE) or (game.phase == PH_LIVE and nowMs() < game.phaseMs + CFG.buyTime * 1000)
+    if tapped('B') then V.buy = (V.buy == nil and canBuyNow) and 0 or nil end
+    if V.buy ~= nil and not canBuyNow then V.buy = nil end
+    if V.buy ~= nil then
+        for n, key in ipairs({ 'ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE' }) do
+            if tapped(key) then
+                if V.buy == 0 then
+                    if BUY_TREE[n] then V.buy, V.buyMsg = n, '' end
+                else
+                    local item = buyOptions(me, V.buy)[n]
+                    if item then
+                        local ok, why = buyItem(me, item.id)
+                        if ok then
+                            V.buyMsg = 'Bought ' .. item.name
+                            playCsSound('cstrike/weapons/clipin1')
+                            if type(item.id) == 'number' and weapons[item.id].kind ~= 'nade' then deploy(item.id) end
+                        else
+                            V.buyMsg = why
+                        end
+                    end
+                end
+            end
+        end
+        if tapped('ZERO') then V.buy = (V.buy ~= 0) and 0 or nil end
+    else
+        for i, key in ipairs({ 'ONE', 'TWO', 'THREE', 'FOUR' }) do
+            if tapped(key) then cycleSlot(i) end
+        end
+        local wheel = (type(_G.csWheel) == 'function' and not CHEATS.typing) and (csWheel() or 0) or 0
+        if wheel ~= 0 then cycleWheel(wheel > 0 and -1 or 1) end
     end
-    if tapped('Q') and V.lastWeapon ~= me.weapon then deploy(V.lastWeapon) end
+    if tapped('Q') and V.lastWeapon ~= me.weapon and ownsWeapon(me, V.lastWeapon) then deploy(V.lastWeapon) end
     if tapped('R') then beginReload() end
 
     local w, a = weapons[me.weapon], ammo[me.weapon]
-    if me.weapon == 4 and clicked('right') and not isReloading() and clock >= V.nextAttack - w.cycle + 0.3 then
+    if w.scope and clicked('right') and not isReloading() and clock >= V.nextAttack - w.cycle + 0.3 then
         V.zoom = (V.zoom + 1) % 3
         V.resumeZoom = 0
         playCsSound('cstrike/weapons/zoom')
@@ -1722,6 +2244,13 @@ local function updateMe(dt, live, frozen)
     me.eye = me.eye + max(-140 * dt, min(140 * dt, wantEye - me.eye))
 
     local site = siteAt(me)
+    if game.mode == 'hostage' and me.team == 1 and me.alive and game.phase == PH_LIVE and tapped('E') then
+        local h = nearestHostage(me.x, me.y, me.jumpZ, 110)
+        if h then
+            if (not online) or authoritySid() == meSid then useHostage(h, me.sid) else net('U|' .. h.id) end
+            playCsSound('cstrike/weapons/clipin1')
+        end
+    end
     local holding = down('E')
     local planting = live and me.onGround and me.team == 0 and not bomb.planted and site ~= nil and holding
     local defusing = live and me.onGround and me.team == 1 and bomb.planted and not bomb.defused and holding and
@@ -1736,7 +2265,7 @@ local function updateMe(dt, live, frozen)
     local fw = (down('W') and 1 or 0) - (down('S') and 1 or 0)
     local st = (down('D') and 1 or 0) - (down('A') and 1 or 0)
     local len = sqrt(fw * fw + st * st)
-    local maxSpeed = (me.weapon == 4 and V.zoom > 0) and 150 or w.speed
+    local maxSpeed = (w.scope and V.zoom > 0) and 150 or w.speed
     if me.duck then maxSpeed = maxSpeed * PHYS.duckScale elseif me.walking then maxSpeed = maxSpeed * PHYS.walkScale end
     local wx, wy = 0, 0
     if len > 0 then
@@ -1768,10 +2297,18 @@ local function updateMe(dt, live, frozen)
     -- trigger
     local click = clicked('left')
     local held = mouseHeld('left') or down('J')
-    if live and not planting and not defusing and (click or (w.auto and held)) then primaryAttack() end
+    if w.kind == 'nade' then
+        if not planting and not defusing and V.buy == nil then nadeInput(click, held) end
+    elseif live and not planting and not defusing and V.buy == nil then
+        if w.kind == 'knife' then
+            if click or held then meleeAttack(false) elseif clicked('right') then meleeAttack(true) end
+        elseif click or (w.auto and held) then
+            primaryAttack()
+        end
+    end
     if not held and not click then                          -- releasing the trigger lets the recoil pattern reset
         if V.trigger then a.decayAt = clock + 0.4 end
-        if me.weapon ~= 2 then a.shots = 0
+        if w.sp ~= 'rifle' then a.shots = 0
         elseif a.shots > 0 and clock > a.decayAt then a.shots, a.decayAt = a.shots - 1, clock + 0.0225 end
     end
     V.trigger = held
@@ -1801,23 +2338,16 @@ local function updateMe(dt, live, frozen)
 end
 
 local function updateWorld(dt)
-    local botHost = isBotAuthority()
-    local k = min(1, dt * 14)
-    for _, s in ipairs(order) do
-        if s.isBot then
-            if botHost and not CHEATS.botStop then
+    if botsOn then
+        for _, s in ipairs(order) do
+            if s.isBot and not CHEATS.botStop then
                 s.wx, s.wy, s.wspeed, s.wjump, s.wduck = 0, 0, 0, false, false
                 updateBot(s, dt)
                 if BSP and s.alive then BSP.move(s, dt, s.wx, s.wy, s.wspeed, s.wduck, s.wjump) end
-            elseif not botHost then
-                s.x, s.y = s.x + (s.tx - s.x) * k, s.y + (s.ty - s.y) * k
-                s.ang = s.ang + angDiff(s.ang, s.tAng) * k
-                s.jumpZ = s.jumpZ + (s.targetZ - s.jumpZ) * k
-                s.onGround = s.jumpZ < 2
-                if BSP then s.onGround = s.alive and s.jumpZ - BSP.floorUnder(s.x, s.y, s.jumpZ) < 4 end
             end
         end
     end
+    local k = min(1, dt * 14)
     for _, s in ipairs(order) do
         if not s.isLocal and not s.isBot then              -- remote players glide to the last position we heard of
             s.x, s.y = s.x + (s.tx - s.x) * k, s.y + (s.ty - s.y) * k
@@ -1877,8 +2407,8 @@ local function setU(name, a, b, c, d) setShaderFloatArray('csView', name, { a, b
 -- pose numbers, in the order dev-tools/bake_assets.py lays out the player atlas
 local function posesFor(s)
     if not s.alive then
-        local frame = min(6, floor((clock - s.deadAt) * 9))
-        return -1, 52 + (s.headshot and 7 or 0) + frame, s.ang, 0
+        local frame = min(4, floor((clock - s.deadAt) * 7))
+        return -1, 52 + (s.headshot and 5 or 0) + frame, s.ang, 0
     end
     local legs, legYaw = 0, s.ang
     if not s.onGround then
@@ -1898,9 +2428,11 @@ local function posesFor(s)
         legs = 1
     end
     local torso
-    local w = s.weapon - 1
+    local w = (weapons[s.weapon] or weapons[1]).cls
     local since = clock - s.shotAt
-    if s.duck then
+    if w >= 4 then                                          -- knife and grenades: one aim pose and one "swing / throw" pose
+        torso = 62 + (w - 4) * 2 + (since < 0.35 and 1 or 0)
+    elseif s.duck then
         torso = 44 + w * 2 + (since < 0.15 and 1 or 0)
     else
         torso = 24 + w * 5
@@ -1982,6 +2514,15 @@ function V.drawMap()
     end
     for i = slots, V.lastSlots - 1 do BSP.hideSoldier(i) end
     V.lastSlots = slots
+    for i = 1, 4 do                                         -- hostages use slots 20-23
+        local h = hosts[i]
+        if h and h.state ~= 2 then
+            local legs, torso, legYaw, dz = posesFor(h)
+            BSP.soldier(19 + i, 1, legs, torso, h.ang, legYaw, dz, h.x, h.y, h.jumpZ, ct.x, ct.y)
+        else
+            BSP.hideSoldier(19 + i)
+        end
+    end
 
     local nb = 0
     for _, b in ipairs(tracers) do
@@ -1992,6 +2533,24 @@ function V.drawMap()
     end
     for i = nb, 7 do BSP.hide('B' .. i) end
     BSP.bomb(bomb.planted and not bomb.defused and not bomb.exploded, bomb.x, bomb.y, bomb.z, clock < V.beepUntil)
+    local ni, bi = 0, 0
+    for _, n in ipairs(nades) do
+        if not n.dead and ni < 8 then BSP.nade(ni, n.kind, n.x, n.y, n.z, ct.x, ct.y) ni = ni + 1
+        elseif n.dead and n.boomUntil and n.kind ~= W_SMOKE and bi < 4 then
+            BSP.blast(bi, n.kind, n.x, n.y, n.z, n.kind == W_HE and 70 or 40, ct.x, ct.y) bi = bi + 1
+        end
+    end
+    for i = ni, 7 do BSP.hideNade(i) end
+    for i = bi, 3 do BSP.hideBlast(i) end
+    for i = 1, 4 do
+        local sm = smokes[i]
+        if sm and clock < sm.untilT then
+            local grow = min(1, (clock - sm.born) / 1.2)
+            BSP.smoke(i, sm.x, sm.y, sm.z, 135 * grow, ct.x, ct.y)
+        else
+            BSP.hideSmoke(i)
+        end
+    end
 
     setProperty('csScope.visible', zoom > 0)
     local shade = ct.alive and (mine and V.dmg * 0.45 or 0) or 0.45
@@ -2003,13 +2562,6 @@ local function updateNetwork(dt)
     if not online then return end
     timers.send = timers.send + dt
     if timers.send >= SEND_DT then timers.send = 0 sendState() end
-    if isBotAuthority() then
-        timers.bots = timers.bots + dt
-        if timers.bots >= BOT_SYNC_DT then
-            timers.bots = 0
-            broadcastBots()
-        end
-    end
     timers.seen = timers.seen + dt
     if timers.seen >= 1 then
         timers.seen = 0
@@ -2061,13 +2613,13 @@ end
 
 -- CHudAmmo::DrawCrosshair: the gap grows when moving, jumping and firing, and shrinks when crouched
 local function updateCrosshair(dt)
-    local show = me.alive and me.weapon ~= 4
     local w = weapons[me.weapon]
+    local show = me.alive and not w.scope and w.kind == nil
     local gap = w.cross[1]
     local speed = sqrt(me.vx * me.vx + me.vy * me.vy)
     if not me.onGround then gap = gap * 2
     elseif me.duck then gap = gap * 0.5
-    elseif speed >= (me.weapon == 2 and 140 or 5) then gap = gap * 1.5 end
+    elseif speed >= (w.sp == 'rifle' and 140 or 5) then gap = gap * 1.5 end
     if clock - me.shotAt < 0.05 then V.crossDist = min(15, V.crossDist + w.cross[2]) end
     V.crossDist = max(gap, V.crossDist - (V.crossDist * 0.8 + 6) * dt)
     local g, len = floor(V.crossDist * 1.5), floor(((V.crossDist - gap) * 0.5 + 5) * 1.5)
@@ -2114,19 +2666,49 @@ end
 local function updateHud(dt, t)
     local timerText = ''
     if game.phase == PH_FREEZE then
-        timerText = string.format('0:%02d', ceil(max(0, (game.phaseMs + FREEZE_MS - t) / 1000)))
+        timerText = string.format('0:%02d', ceil(max(0, (game.phaseMs + (CFG.freeze * 1000) - t) / 1000)))
     elseif game.phase == PH_LIVE then
         if bomb.planted and not bomb.defused then
             timerText = 'BOMB PLANTED'
         else
-            local left = max(0, (game.phaseMs + ROUND_MS - t) / 1000)
+            local left = max(0, (game.phaseMs + (CFG.round * 1000) - t) / 1000)
             timerText = string.format('%d:%02d', floor(left / 60), floor(left % 60))
         end
     end
     setText('csTimer', timerText)
     setText('csMy', me.alive and string.format('+ %d    AP %d', floor(max(0, me.hp)), floor(me.armor)) or '')
-    local a = ammo[me.weapon]
-    setText('csAmmo', me.alive and string.format('%s   %d | %d', weapons[me.weapon].name, a.clip, a.reserve) or '')
+    local a, cw = ammo[me.weapon], weapons[me.weapon]
+    local ammoText = string.format('%s   %d | %d', cw.name, a.clip, a.reserve)
+    if cw.kind == 'knife' then ammoText = cw.name elseif cw.kind == 'nade' then ammoText = cw.name .. '   x' .. a.clip end
+    setText('csAmmo', me.alive and ammoText or '')
+    setText('csMoney', string.format('$ %d', floor(me.money)))
+    -- flashbang: a white screen that fades out
+    local blind = (V.blindUntil or 0) - clock
+    local white = blind > 0 and min(1, blind / max(0.5, (V.blindTotal or 1) * 0.55)) or 0
+    if white ~= V.whiteShown then
+        V.whiteShown = white
+        setProperty('csWhite.alpha', white)
+        setProperty('csWhite.visible', white > 0)
+    end
+    -- the buy menu
+    local menu = ''
+    if V.buy ~= nil then
+        local lines = { string.format('BUY    $%d', floor(me.money)), '' }
+        if V.buy == 0 then
+            for i, page in ipairs(BUY_TREE) do lines[#lines + 1] = i .. '  ' .. page.label end
+            lines[#lines + 1] = '' lines[#lines + 1] = '0  Close'
+        else
+            lines[1] = BUY_TREE[V.buy].label:upper() .. '    $' .. floor(me.money)
+            for i, o in ipairs(buyOptions(me, V.buy)) do
+                lines[#lines + 1] = string.format('%d  %-18s $%d%s', i, o.name, o.price, me.money < o.price and '   (not enough)' or '')
+            end
+            lines[#lines + 1] = '' lines[#lines + 1] = '0  Back'
+            if V.buyMsg and V.buyMsg ~= '' then lines[#lines + 1] = '' lines[#lines + 1] = V.buyMsg end
+        end
+        menu = table.concat(lines, '\n')
+    end
+    setText('csBuy', menu)
+    setProperty('csBuyBG.visible', V.buy ~= nil)
 
     local prog, label = 0, ''
     if plantProg > 0 then prog, label = plantProg / PLANT_TIME, 'PLANTING THE BOMB  (stand still, hold E)' end
@@ -2136,6 +2718,9 @@ local function updateHud(dt, t)
     if prog > 0 then setGraphicSize('csBar', max(1, floor(300 * prog)), 14) updateHitbox('csBar') end
     if me.alive and game.phase == PH_LIVE and me.team == 0 and not bomb.planted and plantProg == 0 and siteAt(me) then
         label = 'HOLD E TO PLANT THE BOMB'
+    end
+    if game.mode == 'hostage' and me.alive and me.team == 1 and game.phase == PH_LIVE and nearestHostage(me.x, me.y, me.jumpZ, 110) then
+        label = 'PRESS E TO USE THE HOSTAGE'
     end
     setText('csBarT', label)
     if V.hintUntil and clock > V.hintUntil then
@@ -2176,6 +2761,8 @@ function onUpdate(elapsed)
     if not me then return end
     local dt = min(elapsed, 0.05)
     clock = clock + dt
+    CLK.ms = (CLK.ms or getSongPosition()) + elapsed * 1000
+    keepMusicGoing(dt)
     local t = nowMs()
     setProperty('camZooming', false)
 
@@ -2184,6 +2771,8 @@ function onUpdate(elapsed)
     local frozen = game.phase == PH_FREEZE or game.phase == PH_WAIT
 
     updateMe(dt, live, frozen)
+    updateNades(dt)
+    updateHostages(dt)
     updateWeaponAnimation(dt)
     updateWorld(dt)
     updateSpotting(dt)
@@ -2204,12 +2793,16 @@ function onUpdate(elapsed)
     updateHud(dt, t)
 
     if game.phase == PH_MATCH and not endedSong and clock - matchOverClock > 8 then
-        endedSong = true
+        endedSong, ENDING = true, true
         endSong()
     end
 end
 
 function onGameOver() return FUNCTION_STOP end
+
+-- the song never decides when the match ends: only the rules above do (or the host leaving)
+function onEndSong() if not ENDING then return FUNCTION_STOP end end
+function onMessageEndSong() if not ENDING then return FUNCTION_STOP end end
 
 function onDestroy()
     if type(_G.csMouseBack) == 'function' then pcall(csMouseBack) end

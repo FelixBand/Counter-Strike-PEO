@@ -317,6 +317,7 @@ local siteGoal = {}
 function W.siteGoal(letter)                                 -- a spot bots can stand on inside the site
     if siteGoal[letter] then return unpack(siteGoal[letter]) end
     local b = sites[letter]
+    if not b then return 0, 0, 0 end                         -- maps without bomb sites
     local cx, cy = (b[1] + b[4]) / 2, (b[2] + b[5]) / 2
     local best, bd = nil, huge
     for _, a in ipairs(areas) do
@@ -326,6 +327,30 @@ function W.siteGoal(letter)                                 -- a spot bots can s
     siteGoal[letter] = { best.cx, best.cy, best.cz }
     return best.cx, best.cy, best.cz
 end
+
+-- ===== game mode, hostages, rescue zones ======================================================================================
+W.mode = (sec.mode and sec.mode[1] and sec.mode[1][1]) or 'bomb'
+W.hostageSpawns = sec.hostages or {}
+local rescue = sec.rescue or {}
+function W.inRescue(x, y, z, m)
+    m = m or 0
+    for _, b in ipairs(rescue) do
+        if x >= b[1] - m and x <= b[4] + m and y >= b[2] - m and y <= b[5] + m and z >= b[3] - 60 and z <= b[6] + 60 then return true end
+    end
+    return false
+end
+function W.rescueGoal()                                    -- a nav area in the (first) rescue zone, for bots
+    local b = rescue[1]
+    if not b then return nil end
+    local cx, cy, cz = (b[1] + b[4]) / 2, (b[2] + b[5]) / 2, (b[3] + b[6]) / 2
+    local best, bd = nil, huge
+    for _, a in ipairs(areas) do
+        local d = (a.cx - cx) ^ 2 + (a.cy - cy) ^ 2 + ((a.cz - cz) * 2) ^ 2
+        if d < bd then best, bd = a, d end
+    end
+    return best.cx, best.cy, best.cz
+end
+function W.floorAt(x, y, z) return W.floorUnder(x, y, z + 40) end
 
 local paths = {}
 local function findPath(from, to)                           -- A*
@@ -544,9 +569,14 @@ function W.createView()
                     textured('cstrike/generated/players/ct', true),
                     new ColorMaterial(0xFFD27A),
                     new ColorMaterial(0x3D4433),
-                    new ColorMaterial(0xFF2010)
+                    new ColorMaterial(0xFF2010),
+                    new ColorMaterial(0xB4B8B8, 0.9),
+                    new ColorMaterial(0x4A5A3A),
+                    new ColorMaterial(0xFFA030, 0.7),
+                    new ColorMaterial(0xFFFFFF, 0.8)
                 ];
                 for (m in W3.mats) m.bothSides = true;
+                for (i in 5...9) { var cm:ColorMaterial = cast W3.mats[i]; cm.alphaBlending = (i != 6); }
                 log += 'built; stage ' + FlxG.stage.stageWidth + 'x' + FlxG.stage.stageHeight;
                 return 'ok: ' + log;
             } catch (e:Dynamic) {
@@ -643,7 +673,6 @@ function W.createView()
                 }
             } catch (e:Dynamic) {}
         });
-
         createCallback('w3Cull', function(on:Bool) {
             for (m in W3.world) {
                 if (on) { m.bounds = new BoundingSphere(); m.bounds.fromGeometry(m.geometry); }
@@ -652,6 +681,64 @@ function W.createView()
         });
         createCallback('w3Alpha', function(on:Bool) {
             for (p in W3.pages) p.alphaThreshold = on ? 0.5 : 0;
+        });
+        // ---- real 3D players (dev-tools/bake_meshes.py): one shared geometry per pose, swapped on the soldier's two meshes
+        createCallback('w3ModelsLoad', function(team:Int, text:String, img:String) {
+            try {
+                var lines = text.split('\n');
+                var n = Std.parseInt(lines[0].split(' ')[0]);
+                var geos = [];
+                for (i in 0...n) {
+                    var f = lines[2 + i * 3].split(' ');
+                    var nv = Std.int(f.length / 5);
+                    var v = [];
+                    for (k in 0...nv) {
+                        v.push(Std.parseFloat(f[k * 5])); v.push(Std.parseFloat(f[k * 5 + 1])); v.push(Std.parseFloat(f[k * 5 + 2]));
+                        v.push(0); v.push(1); v.push(0); v.push(1); v.push(0); v.push(0);
+                        v.push(Std.parseFloat(f[k * 5 + 3])); v.push(Std.parseFloat(f[k * 5 + 4])); v.push(0); v.push(0);
+                    }
+                    var ii = [];
+                    for (s in lines[3 + i * 3].split(' ')) if (s != '') ii.push(Std.parseInt(s));
+                    var g = new Geometry();
+                    g.addSubGeometry(subGeometry(v, ii));
+                    geos.push(g);
+                }
+                if (W3.modelGeo == null) { W3.modelGeo = [null, null]; W3.modelMat = [null, null]; W3.bodies = new haxe.ds.StringMap(); }
+                W3.modelGeo[team] = geos;
+                W3.modelMat[team] = textured(img, true);
+                return 'ok ' + n;
+            } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
+        });
+        createCallback('w3Body', function(id:String, team:Int, legs:Int, torso:Int, x:Float, y:Float, z:Float, dz:Float, yawLeg:Float, yawTorso:Float) {
+            var geos = W3.modelGeo[team];
+            if (geos == null) return;
+            var b = W3.bodies.get(id);
+            if (b == null || b.team != team) {
+                if (b != null) { W3.view.scene.removeChild(b.parts[0].m); W3.view.scene.removeChild(b.parts[1].m); }
+                b = { team: team, parts: [] };
+                for (k in 0...2) {
+                    var m = new Mesh(geos[0], W3.modelMat[team]);
+                    m.bounds = new NullBounds(true);
+                    W3.view.scene.addChild(m);
+                    b.parts.push({ m: m, pose: 0 });
+                }
+                W3.bodies.set(id, b);
+            }
+            var poses = [legs, torso];
+            var yaws = [yawLeg, yawTorso];
+            for (k in 0...2) {
+                var part = b.parts[k];
+                if (poses[k] < 0) { part.m.visible = false; continue; }
+                part.m.visible = true;
+                if (part.pose != poses[k]) { part.m.geometry = geos[poses[k]]; part.pose = poses[k]; }
+                part.m.x = x; part.m.y = z + (k == 1 ? dz : 0); part.m.z = -y;
+                part.m.rotationY = yaws[k] * 57.29578;
+            }
+        });
+        createCallback('w3BodyHide', function(id:String) {
+            if (W3.bodies == null) return;
+            var b = W3.bodies.get(id);
+            if (b != null) { b.parts[0].m.visible = false; b.parts[1].m.visible = false; }
         });
         createCallback('w3Sky', function(on:Bool) {
             for (m in W3.skyMeshes) m.visible = on;
@@ -706,7 +793,7 @@ end
 
 -- one layer of a soldier. dz lifts the layer (torso follows the pelvis), forward pulls it toward the camera
 local function layer(id, team, pose, dir, x, y, z, nx, ny, dz, forward)
-    local scale = pose >= DEATH_POSE and DEATH_SCALE or 1
+    local scale = (pose >= DEATH_POSE and pose < DEATH_POSE + 10) and DEATH_SCALE or 1
     local index = pose * 12 + dir
     local cx, cy = (index % ACOLS) * ACW, floor(index / ACOLS) * ACH
     local half = (ACW / 2 - 1) / (PXU * scale)
@@ -720,7 +807,30 @@ local function layer(id, team, pose, dir, x, y, z, nx, ny, dz, forward)
         (cx + 1) / ATLAS, (cy + 1) / ATLAS, (cx + ACW - 1) / ATLAS, (cy + ACH - 1) / ATLAS })
 end
 
+local MODELS3D, modelsLoaded = false, false
+function W.models3d(arg)                                    -- /models 1 : real 3D players instead of billboards
+    if arg == '0' then MODELS3D = false return 'billboard players' end
+    if not (checkFileExists('models/players3d/t.txt') and checkFileExists('models/players3d/ct.txt')) then
+        return 'no 3D models: run  python dev-tools/bake_meshes.py  first'
+    end
+    if not modelsLoaded then
+        for team, key in pairs({ [0] = 't', [1] = 'ct' }) do
+            local r = w3ModelsLoad(team, getTextFromFile('models/players3d/' .. key .. '.txt'), 'cstrike/generated/models/' .. key)
+            debugPrint('3D models ' .. key .. ': ' .. tostring(r))
+            if type(r) ~= 'string' or string.sub(r, 1, 2) ~= 'ok' then return 'could not load 3D models: ' .. tostring(r) end
+        end
+        modelsLoaded = true
+    end
+    MODELS3D = true
+    return '3D player models ON (experimental)'
+end
+
 function W.soldier(slot, team, legs, torso, aimYaw, legYaw, dz, x, y, z, camX, camY)
+    if MODELS3D then
+        hide('L' .. slot) hide('T' .. slot)
+        w3Body('P' .. slot, team, legs, torso, x, y, z, dz, legYaw, aimYaw)
+        return
+    end
     local nx, ny = camX - x, camY - y
     local d = sqrt(nx * nx + ny * ny)
     if d < 1 then W.hideSoldier(slot) return end
@@ -734,7 +844,8 @@ function W.soldier(slot, team, legs, torso, aimYaw, legYaw, dz, x, y, z, camX, c
     end
 end
 
-function W.hideSoldier(slot) hide('L' .. slot) hide('T' .. slot) end
+function W.hideSoldier(slot) hide('L' .. slot) hide('T' .. slot) if MODELS3D then w3BodyHide('P' .. slot) end end
+function W.hideSlots(a, b) for i = a, b do W.hideSoldier(i) end end
 
 function W.tracer(slot, x1, y1, z1, x2, y2, z2, camX, camY, camZ)
     local dx, dy, dz = x2 - x1, y2 - y1, z2 - z1
@@ -757,5 +868,31 @@ function W.bomb(show, x, y, z, blink)
     face('c2', 3, -7, 5, 6, 7, 5, 6, -7, 5, 0, 7, 5, 0)
     if blink then face('c3', 4, -2, -2, 6.2, 2, -2, 6.2, -2, 2, 6.2, 2, 2, 6.2) else hide('c3') end
 end
+
+-- a camera facing square (grenades, smoke, explosions)
+local function puff(id, mat, x, y, z, half, camX, camY, up)
+    local nx, ny = camX - x, camY - y
+    local d = sqrt(nx * nx + ny * ny)
+    if d < 1 then hide(id) return end
+    nx, ny = nx / d, ny / d
+    local rx, ry = ny * half, -nx * half
+    local top, bottom = z + half * (up or 1), z - half * (up or 1)
+    quad(id, mat, { x - rx, top, -(y - ry), x + rx, top, -(y + ry), x - rx, bottom, -(y - ry), x + rx, bottom, -(y + ry), 0, 0, 1, 1 })
+end
+
+function W.nade(slot, kind, x, y, z, camX, camY)          -- kind: 10 HE, 11 flash, 12 smoke
+    puff('N' .. slot, 6, x, y, z + 2, 2.6, camX, camY)
+end
+function W.hideNade(slot) hide('N' .. slot) end
+function W.blast(slot, kind, x, y, z, r, camX, camY)
+    puff('E' .. slot, kind == 10 and 7 or 8, x, y, z + r * 0.4, r, camX, camY)
+end
+function W.hideBlast(slot) hide('E' .. slot) end
+function W.smoke(slot, x, y, z, r, camX, camY)             -- a cloud is a few overlapping puffs
+    local o = r * 0.55
+    local spots = { { 0, 0, r * 0.7 }, { o, 0, r * 0.45 }, { -o, 0, r * 0.45 }, { 0, o, r * 0.45 }, { 0, -o, r * 0.45 } }
+    for i, p in ipairs(spots) do puff('S' .. slot .. '_' .. i, 5, x + p[1], y + p[2], z + p[3], r * 0.62, camX, camY) end
+end
+function W.hideSmoke(slot) for i = 1, 5 do hide('S' .. slot .. '_' .. i) end end
 
 return W
