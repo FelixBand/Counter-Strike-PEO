@@ -11,11 +11,20 @@
  "songs": [
   [
    "counter-strike",
-   "cstrike-pixel",
+   "face",
    [
     255,
     120,
     40
+   ]
+  ],
+  [
+   "de_dust2",
+   "face",
+   [
+    200,
+    170,
+    110
    ]
   ]
  ],

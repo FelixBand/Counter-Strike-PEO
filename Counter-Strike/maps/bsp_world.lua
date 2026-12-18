@@ -1,0 +1,694 @@
+-- Everything that is specific to converted BSP maps: GoldSrc hull collision and player movement, bot navigation on the
+-- .nav mesh, and the 3D view (Away3D, the engine behind Psych Online's 3D stages). Loaded by data/counter-strike/script.lua.
+-- Coordinates are port coordinates (see dev-tools/bsp2port.py): x right, y "down" on the radar, z up. One unit = 1 GoldSrc unit.
+local ctx = ...
+local PHYS = ctx.PHYS
+local sqrt, cos, sin, tan, floor, max, min, abs, huge = math.sqrt, math.cos, math.sin, math.tan, math.floor, math.max,
+    math.min, math.abs, math.huge
+
+local W = {}
+local name = ctx.map
+
+-- ===== map data ==============================================================================================================
+local text = getTextFromFile('maps/' .. name .. '/world.txt')
+if type(text) ~= 'string' then return nil end
+local sec = {}
+do
+    local cur
+    for line in string.gmatch(text, '[^\n]+') do
+        if string.sub(line, 1, 1) == '@' then
+            cur = {}
+            sec[string.sub(line, 2)] = cur
+        else
+            local row = {}
+            for word in string.gmatch(line, '%S+') do row[#row + 1] = tonumber(word) or word end
+            cur[#cur + 1] = row
+        end
+    end
+end
+
+-- planes / nodes use the file's 0-based numbering
+local pnx, pny, pnz, pd = {}, {}, {}, {}
+for i, r in ipairs(sec.planes) do pnx[i - 1], pny[i - 1], pnz[i - 1], pd[i - 1] = r[1], r[2], r[3], r[4] end
+local function tree(rows)
+    local t = { p = {}, a = {}, b = {} }
+    for i, r in ipairs(rows) do t.p[i - 1], t.a[i - 1], t.b[i - 1] = r[1], r[2], r[3] end
+    return t
+end
+local clipTree, drawTree = tree(sec.clip), tree(sec.nodes)
+
+local EMPTY, SOLID, SKY = -1, -2, -6
+local function solidContents(c) return c == SOLID or c == SKY end
+
+local function contentsAt(T, num, x, y, z)
+    while num >= 0 do
+        local p = T.p[num]
+        if pnx[p] * x + pny[p] * y + pnz[p] * z - pd[p] < 0 then num = T.b[num] else num = T.a[num] end
+    end
+    return num
+end
+
+-- ===== SV_RecursiveHullCheck =================================================================================================
+local DIST_EPSILON = 0.03125
+local T, head, tr                                          -- the hull being traced and its result
+
+local function check(num, f1, f2, x1, y1, z1, x2, y2, z2)
+    if num < 0 then
+        if solidContents(num) then tr.startsolid = true else tr.allsolid = false end
+        return true
+    end
+    local p = T.p[num]
+    local nx, ny, nz, d = pnx[p], pny[p], pnz[p], pd[p]
+    local t1 = nx * x1 + ny * y1 + nz * z1 - d
+    local t2 = nx * x2 + ny * y2 + nz * z2 - d
+    if t1 >= 0 and t2 >= 0 then return check(T.a[num], f1, f2, x1, y1, z1, x2, y2, z2) end
+    if t1 < 0 and t2 < 0 then return check(T.b[num], f1, f2, x1, y1, z1, x2, y2, z2) end
+
+    local frac = t1 < 0 and (t1 + DIST_EPSILON) / (t1 - t2) or (t1 - DIST_EPSILON) / (t1 - t2)
+    frac = max(0, min(1, frac))
+    local fm = f1 + (f2 - f1) * frac
+    local mx, my, mz = x1 + (x2 - x1) * frac, y1 + (y2 - y1) * frac, z1 + (z2 - z1) * frac
+    local near, far = T.a[num], T.b[num]
+    if t1 < 0 then near, far = far, near end
+
+    if not check(near, f1, fm, x1, y1, z1, mx, my, mz) then return false end
+    if not solidContents(contentsAt(T, far, mx, my, mz)) then return check(far, fm, f2, mx, my, mz, x2, y2, z2) end
+    if tr.allsolid then return false end
+
+    if t1 >= 0 then tr.nx, tr.ny, tr.nz = nx, ny, nz else tr.nx, tr.ny, tr.nz = -nx, -ny, -nz end
+    while solidContents(contentsAt(T, head, mx, my, mz)) do          -- shouldn't happen, but back up if it does
+        frac = frac - 0.1
+        if frac < 0 then break end
+        fm = f1 + (f2 - f1) * frac
+        mx, my, mz = x1 + (x2 - x1) * frac, y1 + (y2 - y1) * frac, z1 + (z2 - z1) * frac
+    end
+    tr.fraction, tr.x, tr.y, tr.z = fm, mx, my, mz
+    return false
+end
+
+local models = sec.models                                  -- world first, then solid brush entities (crates that break...)
+local MARGIN = { [0] = 1, [1] = 40, [3] = 24 }
+
+-- hull 0 = a point, 1 = standing player, 3 = ducked player. Coordinates are the hull's centre.
+local function trace(hull, x1, y1, z1, x2, y2, z2)
+    local best = { fraction = 1, x = x2, y = y2, z = z2, nx = 0, ny = 0, nz = 0, startsolid = false, allsolid = false }
+    local lox, hix, loy, hiy, loz, hiz = min(x1, x2), max(x1, x2), min(y1, y2), max(y1, y2), min(z1, z2), max(z1, z2)
+    local m = MARGIN[hull] + 24
+    T = hull == 0 and drawTree or clipTree
+    for i = 1, #models do
+        local r = models[i]
+        if i == 1 or (hix > r[5] - m and lox < r[8] + m and hiy > r[6] - m and loy < r[9] + m and hiz > r[7] - 48
+                and loz < r[10] + 48) then
+            head = r[hull + 1]
+            tr = { fraction = 1, x = x2, y = y2, z = z2, nx = 0, ny = 0, nz = 0, startsolid = false, allsolid = true }
+            check(head, 0, 1, x1, y1, z1, x2, y2, z2)
+            if tr.startsolid then best.startsolid = true end
+            if tr.allsolid then
+                best.allsolid, best.fraction, best.x, best.y, best.z = true, 0, x1, y1, z1
+            elseif tr.fraction < best.fraction then
+                best.fraction, best.x, best.y, best.z = tr.fraction, tr.x, tr.y, tr.z
+                best.nx, best.ny, best.nz = tr.nx, tr.ny, tr.nz
+            end
+        end
+    end
+    return best
+end
+W.trace = trace
+
+function W.los(x1, y1, z1, x2, y2, z2) return trace(0, x1, y1, z1, x2, y2, z2).fraction >= 1 end
+
+-- horizontal distance a bullet flies before it meets the map
+function W.bulletDistance(x, y, z, dx, dy, slope, flat)
+    local t = trace(0, x, y, z, x + dx * flat, y + dy * flat, z + slope * flat)
+    return flat * t.fraction
+end
+
+function W.floorUnder(x, y, z)                             -- height of the ground below a point
+    local t = trace(0, x, y, z + 8, x, y, z - 2000)
+    return t.z
+end
+
+-- ===== player movement (pm_shared) ===========================================================================================
+local function hullOf(s) if s.hullDuck then return 3, 18 end return 1, 36 end
+
+local function clipVelocity(vx, vy, vz, n)
+    local back = vx * n[1] + vy * n[2] + vz * n[3]
+    return vx - n[1] * back, vy - n[2] * back, vz - n[3] * back
+end
+
+local function flyMove(hull, x, y, z, vx, vy, vz, dt)      -- PM_FlyMove: slide along whatever we run into
+    local planes, ox, oy, oz = {}, vx, vy, vz
+    local time = dt
+    for _ = 1, 4 do
+        if vx == 0 and vy == 0 and vz == 0 then break end
+        local t = trace(hull, x, y, z, x + vx * time, y + vy * time, z + vz * time)
+        if t.allsolid then return x, y, z, 0, 0, 0 end
+        if t.fraction > 0 then x, y, z, planes = t.x, t.y, t.z, {} end
+        if t.fraction >= 1 then break end
+        time = time * (1 - t.fraction)
+        planes[#planes + 1] = { t.nx, t.ny, t.nz }
+        local ok = false
+        for i = 1, #planes do
+            local cx, cy, cz = clipVelocity(vx, vy, vz, planes[i])
+            ok = true
+            for j = 1, #planes do
+                local n = planes[j]
+                if j ~= i and cx * n[1] + cy * n[2] + cz * n[3] < 0 then ok = false break end
+            end
+            if ok then vx, vy, vz = cx, cy, cz break end
+        end
+        if not ok then
+            if #planes ~= 2 then vx, vy, vz = 0, 0, 0 break end
+            local a, b = planes[1], planes[2]               -- slide along the crease
+            local cx, cy, cz = a[2] * b[3] - a[3] * b[2], a[3] * b[1] - a[1] * b[3], a[1] * b[2] - a[2] * b[1]
+            local d = cx * vx + cy * vy + cz * vz
+            vx, vy, vz = cx * d, cy * d, cz * d
+        end
+        if vx * ox + vy * oy + vz * oz <= 0 then vx, vy, vz = 0, 0, 0 break end
+    end
+    return x, y, z, vx, vy, vz
+end
+
+local function free(hull, x, y, z) return not trace(hull, x, y, z, x, y, z).startsolid end
+
+local function unstick(hull, x, y, z)
+    if free(hull, x, y, z) then return x, y, z end
+    for d = 1, 18 do
+        if free(hull, x, y, z + d) then return x, y, z + d end
+    end
+    for d = 2, 24, 2 do
+        for _, o in ipairs({ { d, 0 }, { -d, 0 }, { 0, d }, { 0, -d } }) do
+            if free(hull, x + o[1], y + o[2], z) then return x + o[1], y + o[2], z end
+        end
+    end
+    return x, y, z
+end
+
+-- One tick. s: x, y, jumpZ (feet), vx, vy, jumpVZ, onGround, hullDuck
+function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump)
+    if wantDuck and not s.hullDuck then
+        s.hullDuck = true
+        if not s.onGround then s.jumpZ = s.jumpZ + 18 end   -- ducking in the air pulls your feet up (crouch jump)
+    elseif not wantDuck and s.hullDuck then
+        local z = s.onGround and s.jumpZ or s.jumpZ - 18
+        if free(1, s.x, s.y, z + 36) then s.hullDuck, s.jumpZ = false, z end
+    end
+    s.duck = s.hullDuck
+    local hull, half = hullOf(s)
+    local x, y, z = unstick(hull, s.x, s.y, s.jumpZ + half)
+
+    if jump and s.onGround then s.jumpVZ, s.onGround = PHYS.jump, false end
+
+    if s.onGround then
+        local speed = sqrt(s.vx * s.vx + s.vy * s.vy)
+        if speed > 0 then
+            local keep = max(0, speed - max(speed, PHYS.stopSpeed) * PHYS.friction * dt) / speed
+            s.vx, s.vy = s.vx * keep, s.vy * keep
+        end
+    end
+    if wishSpeed > 0 then
+        local capped = s.onGround and wishSpeed or min(wishSpeed, PHYS.airCap)
+        local add = capped - (s.vx * wishX + s.vy * wishY)
+        if add > 0 then
+            local push = min(add, (s.onGround and PHYS.accel or PHYS.airAccel) * wishSpeed * dt)
+            s.vx, s.vy = s.vx + push * wishX, s.vy + push * wishY
+        end
+    end
+
+    if s.onGround then
+        s.jumpVZ = 0
+        if s.vx ~= 0 or s.vy ~= 0 then
+            -- PM_WalkMove: slide, and also try the same from one step (18) higher; keep whichever got further
+            local ax, ay, az, avx, avy = flyMove(hull, x, y, z, s.vx, s.vy, 0, dt)
+            local up = trace(hull, x, y, z, x, y, z + 18)
+            local bx, by, bz, bvx, bvy = flyMove(hull, up.x, up.y, up.z, s.vx, s.vy, 0, dt)
+            local down = trace(hull, bx, by, bz, bx, by, bz - 18)
+            local stepped = down.fraction < 1 and down.nz >= 0.7 and not down.startsolid
+            if stepped and (down.x - x) ^ 2 + (down.y - y) ^ 2 > (ax - x) ^ 2 + (ay - y) ^ 2 then
+                x, y, z, s.vx, s.vy = down.x, down.y, down.z, bvx, bvy
+            else
+                x, y, z, s.vx, s.vy = ax, ay, az, avx, avy
+            end
+            local g = trace(hull, x, y, z, x, y, z - 18)    -- stay glued to ramps and steps going down
+            if g.fraction < 1 and g.nz >= 0.7 and not g.startsolid then x, y, z = g.x, g.y, g.z end
+        end
+    else
+        local vz = s.jumpVZ - PHYS.gravity * dt / 2
+        local nvx, nvy, nvz
+        x, y, z, nvx, nvy, nvz = flyMove(hull, x, y, z, s.vx, s.vy, vz, dt)
+        s.vx, s.vy, s.jumpVZ = nvx, nvy, nvz - PHYS.gravity * dt / 2
+    end
+
+    local g = trace(hull, x, y, z, x, y, z - 2)             -- PM_CategorizePosition
+    if s.jumpVZ <= 180 and g.fraction < 1 and g.nz >= 0.7 then
+        s.onGround, s.jumpVZ = true, 0
+        if not g.startsolid then z = g.z end
+    else
+        s.onGround = false
+    end
+    s.x, s.y, s.jumpZ = x, y, z - half
+end
+
+-- ===== spawns and bomb sites ==================================================================================================
+local spawns = { [0] = {}, [1] = {} }
+for _, r in ipairs(sec.spawns) do table.insert(spawns[r[1]], { r[2], r[3], r[4], r[5] }) end
+
+function W.spawn(team, i)
+    local list = spawns[team]
+    local p = list[((i - 1) % #list) + 1]
+    local t = trace(1, p[1], p[2], p[3] + 37, p[1], p[2], p[3] - 200)
+    local z = t.startsolid and p[3] or t.z - 36
+    return p[1], p[2], z, p[4]
+end
+
+local sites = {}
+for _, r in ipairs(sec.sites) do sites[r[1]] = { r[2], r[3], r[4], r[5], r[6], r[7] } end
+
+function W.inSite(x, y, z)
+    for letter, b in pairs(sites) do
+        if x >= b[1] and x <= b[4] and y >= b[2] and y <= b[5] and z >= b[3] - 40 and z <= b[6] + 40 then return letter end
+    end
+    return nil
+end
+
+-- ===== navigation ============================================================================================================
+local areas, grid = {}, {}
+local CELL = 256
+for i, r in ipairs(sec.nav) do
+    local a = { i = i, x0 = r[1], y0 = r[2], x1 = r[3], y1 = r[4], z00 = r[5], z10 = r[6], z01 = r[7], z11 = r[8],
+        attr = r[9], links = {} }
+    for k = 10, #r do a.links[#a.links + 1] = r[k] end
+    a.cx, a.cy = (a.x0 + a.x1) / 2, (a.y0 + a.y1) / 2
+    a.cz = (a.z00 + a.z10 + a.z01 + a.z11) / 4
+    areas[i] = a
+    for gx = floor(a.x0 / CELL), floor(a.x1 / CELL) do
+        for gy = floor(a.y0 / CELL), floor(a.y1 / CELL) do
+            local k = gx * 1000 + gy
+            grid[k] = grid[k] or {}
+            table.insert(grid[k], a)
+        end
+    end
+end
+
+local function heightIn(a, x, y)
+    local u = max(0, min(1, (x - a.x0) / max(1, a.x1 - a.x0)))
+    local v = max(0, min(1, (y - a.y0) / max(1, a.y1 - a.y0)))
+    return (a.z00 * (1 - u) + a.z10 * u) * (1 - v) + (a.z01 * (1 - u) + a.z11 * u) * v
+end
+
+local function areaAt(x, y, z)
+    local best, bd = nil, huge
+    for _, a in ipairs(grid[floor(x / CELL) * 1000 + floor(y / CELL)] or {}) do
+        if x >= a.x0 and x <= a.x1 and y >= a.y0 and y <= a.y1 then
+            local h = heightIn(a, x, y)
+            local d = h > z + 24 and (h - z) * 4 or abs(z - h)
+            if d < bd then best, bd = a, d end
+        end
+    end
+    if best and bd < 120 then return best end
+    for _, a in ipairs(areas) do                            -- off the mesh: closest area
+        local d = (a.cx - x) ^ 2 + (a.cy - y) ^ 2 + ((a.cz - z) * 3) ^ 2
+        if d < bd then best, bd = a, d end
+    end
+    return best
+end
+
+local siteGoal = {}
+function W.siteGoal(letter)                                 -- a spot bots can stand on inside the site
+    if siteGoal[letter] then return unpack(siteGoal[letter]) end
+    local b = sites[letter]
+    local cx, cy = (b[1] + b[4]) / 2, (b[2] + b[5]) / 2
+    local best, bd = nil, huge
+    for _, a in ipairs(areas) do
+        local d = (a.cx - cx) ^ 2 + (a.cy - cy) ^ 2 + ((a.cz - b[3]) * 2) ^ 2
+        if d < bd then best, bd = a, d end
+    end
+    siteGoal[letter] = { best.cx, best.cy, best.cz }
+    return best.cx, best.cy, best.cz
+end
+
+local paths = {}
+local function findPath(from, to)                           -- A*
+    local key = from.i * 4096 + to.i
+    if paths[key] ~= nil then return paths[key] end
+    local heap, g, parent, closed = {}, { [from.i] = 0 }, {}, {}
+    local function push(f, i)
+        heap[#heap + 1] = { f, i }
+        local c = #heap
+        while c > 1 do
+            local p = floor(c / 2)
+            if heap[p][1] <= heap[c][1] then break end
+            heap[p], heap[c] = heap[c], heap[p]
+            c = p
+        end
+    end
+    local function pop()
+        local top = heap[1]
+        heap[1] = heap[#heap]
+        heap[#heap] = nil
+        local p = 1
+        while true do
+            local c = p * 2
+            if c > #heap then break end
+            if c < #heap and heap[c + 1][1] < heap[c][1] then c = c + 1 end
+            if heap[p][1] <= heap[c][1] then break end
+            heap[p], heap[c] = heap[c], heap[p]
+            p = c
+        end
+        return top[2]
+    end
+    push(0, from.i)
+    local found = false
+    while #heap > 0 do
+        local i = pop()
+        if i == to.i then found = true break end
+        if not closed[i] then
+            closed[i] = true
+            local a = areas[i]
+            for _, j in ipairs(a.links) do
+                local b = areas[j]
+                local cost = g[i] + sqrt((a.cx - b.cx) ^ 2 + (a.cy - b.cy) ^ 2 + (a.cz - b.cz) ^ 2)
+                if b.cz - a.cz > 30 then cost = cost + 150 end
+                if not g[j] or cost < g[j] then
+                    g[j], parent[j] = cost, i
+                    push(cost + sqrt((b.cx - to.cx) ^ 2 + (b.cy - to.cy) ^ 2), j)
+                end
+            end
+        end
+    end
+    local path = false
+    if found then
+        path = { areas[to.i] }
+        local i = to.i
+        while i ~= from.i do
+            i = parent[i]
+            table.insert(path, 1, areas[i])
+        end
+    end
+    paths[key] = path
+    return path
+end
+
+local function crossing(a, b, x, y)                         -- where to walk to get from area a into area b
+    local function span(lo1, hi1, lo2, hi2, v)
+        local lo, hi = max(lo1, lo2), min(hi1, hi2)
+        if hi - lo > 40 then lo, hi = lo + 18, hi - 18 else lo = (lo + hi) / 2 hi = lo end
+        return max(lo, min(hi, v))
+    end
+    local tx, ty
+    if min(a.x1, b.x1) - max(a.x0, b.x0) > min(a.y1, b.y1) - max(a.y0, b.y0) then      -- they meet along x
+        tx = span(a.x0, a.x1, b.x0, b.x1, x)
+        ty = b.cy > a.cy and b.y0 + min(24, (b.y1 - b.y0) / 2) or b.y1 - min(24, (b.y1 - b.y0) / 2)
+    else
+        ty = span(a.y0, a.y1, b.y0, b.y1, y)
+        tx = b.cx > a.cx and b.x0 + min(24, (b.x1 - b.x0) / 2) or b.x1 - min(24, (b.x1 - b.x0) / 2)
+    end
+    return tx, ty
+end
+
+-- Which way a bot should go to reach (gx, gy, gz): a unit direction, plus whether to jump and whether to duck
+function W.steer(b, gx, gy, gz, clock)
+    local goal = areaAt(gx, gy, gz)
+    local here = areaAt(b.x, b.y, b.jumpZ)
+    local n = b.nav
+    if not n or n.goal ~= goal then n = { goal = goal, at = 1, check = clock, x = b.x, y = b.y, dodge = 0 } b.nav = n end
+    local onPath = false
+    if n.path then
+        for k = n.at, min(#n.path, n.at + 3) do
+            if n.path[k] == here then n.at, onPath = k, true end
+        end
+    end
+    if not onPath and (b.onGround or not n.path) then
+        local p = findPath(here, goal)
+        if p then n.path, n.at = p, 1 end
+    end
+    local tx, ty, jump, duck = gx, gy, false, false
+    local nxt = n.path and n.path[n.at + 1]
+    if nxt then
+        tx, ty = crossing(n.path[n.at], nxt, b.x, b.y)
+        local rise = heightIn(nxt, tx, ty) - b.jumpZ
+        local near = (tx - b.x) ^ 2 + (ty - b.y) ^ 2 < 56 * 56
+        jump = near and (rise > 20 or (nxt.attr % 4) >= 2)
+        duck = (nxt.attr % 2) == 1 or (n.path[n.at].attr % 2) == 1
+    end
+    if clock - n.check > 0.6 then                           -- stuck: hop and sidestep
+        if (b.x - n.x) ^ 2 + (b.y - n.y) ^ 2 < 144 then
+            jump, n.dodge, n.side, n.path = true, clock + 0.35, getRandomInt(0, 1) * 2 - 1, nil
+        end
+        n.check, n.x, n.y = clock, b.x, b.y
+    end
+    local dx, dy = tx - b.x, ty - b.y
+    local len = sqrt(dx * dx + dy * dy)
+    if len < 1 then return 0, 0, jump, duck end
+    dx, dy = dx / len, dy / len
+    if n.dodge > clock then dx, dy = (dx - dy * n.side) * 0.707, (dy + dx * n.side) * 0.707 end
+    if not b.onGround and b.jumpVZ > -50 then duck = true end   -- crouch-jump onto ledges
+    return dx, dy, jump, duck
+end
+
+-- ===== radar ===================================================================================================================
+W.radarScale = sec.meta[1][3]
+W.radarImage = 'maps/' .. name .. '/radar'
+
+-- ===== 3D view (Away3D) =======================================================================================================
+local FOCAL = 640                                           -- tan(hfov / 2) = 1 at 1280 wide, same as the weapon sprites
+
+function W.createView()
+    addHaxeLibrary('FlxGroup3D', 'flx3d')
+    addHaxeLibrary('Mesh', 'away3d.entities')
+    addHaxeLibrary('Geometry', 'away3d.core.base')
+    addHaxeLibrary('CompactSubGeometry', 'away3d.core.base')
+    addHaxeLibrary('TextureMaterial', 'away3d.materials')
+    addHaxeLibrary('ColorMaterial', 'away3d.materials')
+    addHaxeLibrary('RectangleBitmapTexture', 'away3d.textfield')
+    addHaxeLibrary('PerspectiveLens', 'away3d.cameras.lenses')
+    addHaxeLibrary('FloatVector', 'openfl._Vector')
+    addHaxeLibrary('IntVector', 'openfl._Vector')
+    addHaxeLibrary('Vector3D', 'openfl.geom')
+    addHaxeLibrary('BitmapData', 'openfl.display')
+    runHaxeCode([==[
+        var W3 = { quads: new haxe.ds.StringMap() };
+        game.variables.set('w3', W3);
+
+        function subGeometry(v, idx) {
+            var sub = new CompactSubGeometry();
+            sub.updateData(new FloatVector(0, false, v, true));
+            var iv = new IntVector();
+            for (i in idx) iv.push(Std.int(i));
+            sub.updateIndexData(iv);
+            return sub;
+        }
+        function mesh(v, idx, material) {
+            var geom = new Geometry();
+            var sub = subGeometry(v, idx);
+            geom.addSubGeometry(sub);
+            var m = new Mesh(geom, material);
+            W3.view.scene.addChild(m);
+            return { mesh: m, sub: sub };
+        }
+        function textured(path, masked) {
+            var bmp = BitmapData.fromFile(Paths.modsImages(path));
+            if (bmp == null) throw 'missing image ' + path;
+            var mat = new TextureMaterial(new RectangleBitmapTexture(bmp), true, false, false);
+            if (masked) mat.alphaThreshold = 0.5;
+            mat.bothSides = true;
+            return mat;
+        }
+
+        createCallback('w3Init', function(name:String, mapText:String) {
+            var log = '';
+            try {
+                var lines = mapText.split('\n');
+                var head = lines[0].split(' ');
+                var data = { sky: Std.parseInt(head[0]), pages: Std.parseInt(head[1]), meshes: [] };
+                var n = Std.parseInt(head[2]);
+                for (k in 0...n) {
+                    var h = lines[1 + k * 3].split(' ');
+                    var v = [];
+                    for (f in lines[2 + k * 3].split(' ')) v.push(Std.parseFloat(f));
+                    var ix = [];
+                    for (f in lines[3 + k * 3].split(' ')) ix.push(Std.parseInt(f));
+                    data.meshes.push({ tex: Std.parseInt(h[0]), v: v, i: ix });
+                }
+                log += 'parsed ' + n + ' meshes; ';
+                var group = new FlxGroup3D();
+                game.add(group);
+                W3.group = group;
+                W3.view = group.view;
+                W3.view.mouseEnabled = false;
+                W3.view.mouseChildren = false;
+                W3.view.stage3DProxy.color = data.sky;
+                W3.lens = new PerspectiveLens(58.72);
+                W3.lens.near = 8;
+                W3.lens.far = 14000;
+                W3.view.camera.lens = W3.lens;
+
+                var pages = [];
+                for (i in 0...data.pages) pages.push(textured('maps/' + name + '/atlas' + i, true));
+                var sky = new ColorMaterial(data.sky);
+                sky.bothSides = true;
+                W3.skyMeshes = [];
+                for (m in data.meshes) {
+                    var made = mesh(m.v, m.i, m.tex < 0 ? sky : pages[Std.int(m.tex)]);
+                    if (m.tex < 0) { made.mesh.visible = false; W3.skyMeshes.push(made.mesh); }   // the clear colour is the sky
+                }
+
+                W3.mats = [
+                    textured('cstrike/generated/players/t', true),
+                    textured('cstrike/generated/players/ct', true),
+                    new ColorMaterial(0xFFD27A),
+                    new ColorMaterial(0x3D4433),
+                    new ColorMaterial(0xFF2010)
+                ];
+                for (m in W3.mats) m.bothSides = true;
+                log += 'built; stage ' + FlxG.stage.stageWidth + 'x' + FlxG.stage.stageHeight;
+                return 'ok: ' + log;
+            } catch (e:Dynamic) {
+                return 'error: ' + log + Std.string(e);
+            }
+        });
+
+        // a textured or coloured quad: 4 corners (top left, top right, bottom left, bottom right) as x,y,z, then u0 v0 u1 v1
+        createCallback('w3Quad', function(id:String, mat:Int, p) {
+            var u = [p[12], p[14], p[12], p[14]];
+            var t = [p[13], p[13], p[15], p[15]];
+            var v = [];
+            for (k in 0...4) {
+                v.push(p[k * 3]); v.push(p[k * 3 + 1]); v.push(p[k * 3 + 2]);
+                v.push(0); v.push(1); v.push(0); v.push(1); v.push(0); v.push(0);
+                v.push(u[k]); v.push(t[k]); v.push(0); v.push(0);
+            }
+            var q = W3.quads.get(id);
+            if (q == null) {
+                q = mesh(v, [0, 1, 2, 1, 3, 2], W3.mats[mat]);
+                q.mat = mat;
+                W3.quads.set(id, q);
+            } else {
+                q.sub.updateData(new FloatVector(0, false, v, true));
+                if (q.mat != mat) { q.mesh.material = W3.mats[mat]; q.mat = mat; }
+            }
+            q.mesh.visible = true;
+        });
+        // OpenFL's 2D renderer changes GL state behind the cache that Context3D.clear() and Away3D rely on, which can leave the depth
+        // clear (and friends) silently skipped. Forgetting what we think the GL state is makes the next calls re-issue everything.
+        createCallback('w3Invalidate', function() {
+            try {
+                var ctx = W3.view.stage3DProxy.context3D;
+                var st = Reflect.field(ctx, '__contextState');
+                if (st == null) return;
+                for (f in ['depthMask', 'colorMaskRed', 'colorMaskGreen', 'colorMaskBlue', 'colorMaskAlpha'])
+                    Reflect.setField(st, f, false);
+                for (f in ['depthCompareMode', 'culling', 'program', 'blendSourceRGBFactor', 'blendDestinationRGBFactor',
+                           'blendSourceAlphaFactor', 'blendDestinationAlphaFactor', 'stencilCompareMode'])
+                    Reflect.setField(st, f, null);
+                Reflect.setField(st, 'scissorEnabled', true);
+                st.scissorRectangle.setTo(-1, -1, -1, -1);          // must stay an object: Context3D reads its fields
+                Reflect.setField(st, 'stencilWriteMask', 0);
+                for (f in ['__enableGLScissorTest', '__enableGLDepthTest', '__enableGLCullFace', '__enableGLBlend', '__enableGLStencilTest'])
+                    Reflect.setField(st, f, f == '__enableGLScissorTest');
+            } catch (e:Dynamic) {}
+        });
+        createCallback('w3Sky', function(on:Bool) {
+            for (m in W3.skyMeshes) m.visible = on;
+        });
+        createCallback('w3Hide', function(id:String) {
+            var q = W3.quads.get(id);
+            if (q != null) q.mesh.visible = false;
+        });
+
+        createCallback('w3Camera', function(x:Float, y:Float, z:Float, tx:Float, ty:Float, tz:Float, fov:Float) {
+            var view = W3.view;
+            W3.lens.fieldOfView = fov;
+            view.camera.x = x;
+            view.camera.y = y;
+            view.camera.z = z;
+            view.camera.lookAt(new Vector3D(tx, ty, tz));
+        });
+    ]==])
+    local meshText = getTextFromFile('maps/' .. name .. '/mesh.txt')
+    if type(w3Init) ~= 'function' then return 'the 3D setup script did not run' end
+    local result = w3Init(name, meshText)
+    debugPrint('3D view: ' .. tostring(result))
+    if type(result) == 'string' and string.sub(result, 1, 2) == 'ok' then return '', result end
+    return tostring(result)
+end
+
+-- port (x, y, z) -> renderer (x, up, -y)
+function W.camera(x, y, z, yaw, pitch, zoomTan)
+    local cp = cos(pitch)
+    local tx, ty, tz = x + cos(yaw) * cp * 100, y + sin(yaw) * cp * 100, z + sin(pitch) * 100
+    w3Camera(x, z, -y, tx, tz, -ty, math.deg(2 * math.atan(360 / FOCAL * zoomTan)))
+end
+
+function W.sky(on) w3Sky(on) end
+function W.invalidate() w3Invalidate() end
+
+local shown = {}
+local function quad(id, mat, p) shown[id] = true w3Quad(id, mat, p) end
+local function hide(id) if shown[id] then shown[id] = false w3Hide(id) end end
+W.hide = hide
+
+-- billboards from the player atlas (see dev-tools/bake_assets.py)
+local ACW, ACH, ACOLS, ATLAS, PXU, DEATH_POSE, DEATH_SCALE = 160, 128, 25, 4096, 5 / 3, 52, 0.68
+
+local function viewDir(tox, toy, yaw)
+    local fx, fy = cos(yaw), sin(yaw)
+    local phi = math.atan2(tox * -fy + toy * fx, tox * fx + toy * fy)
+    return floor(phi / (math.pi / 6) + 0.5) % 12
+end
+
+-- one layer of a soldier. dz lifts the layer (torso follows the pelvis), forward pulls it toward the camera
+local function layer(id, team, pose, dir, x, y, z, nx, ny, dz, forward)
+    local scale = pose >= DEATH_POSE and DEATH_SCALE or 1
+    local index = pose * 12 + dir
+    local cx, cy = (index % ACOLS) * ACW, floor(index / ACOLS) * ACH
+    local half = (ACW / 2 - 1) / (PXU * scale)
+    local top = z + dz + (ACH - 1 - 4 * PXU) / (PXU * scale)
+    local bottom = z + dz + (1 - 4 * PXU) / (PXU * scale)
+    local rx, ry = ny, -nx                                  -- texture "right" as seen from the camera
+    x, y = x + nx * forward, y + ny * forward
+    quad(id, team, {
+        x - rx * half, top, -(y - ry * half), x + rx * half, top, -(y + ry * half),
+        x - rx * half, bottom, -(y - ry * half), x + rx * half, bottom, -(y + ry * half),
+        (cx + 1) / ATLAS, (cy + 1) / ATLAS, (cx + ACW - 1) / ATLAS, (cy + ACH - 1) / ATLAS })
+end
+
+function W.soldier(slot, team, legs, torso, aimYaw, legYaw, dz, x, y, z, camX, camY)
+    local nx, ny = camX - x, camY - y
+    local d = sqrt(nx * nx + ny * ny)
+    if d < 1 then W.hideSoldier(slot) return end
+    nx, ny = nx / d, ny / d
+    if legs >= 0 then
+        layer('L' .. slot, team, legs, viewDir(nx, ny, legYaw), x, y, z, nx, ny, 0, 0)
+        layer('T' .. slot, team, torso, viewDir(nx, ny, aimYaw), x, y, z, nx, ny, dz, 0.6)
+    else
+        hide('L' .. slot)
+        layer('T' .. slot, team, torso, viewDir(nx, ny, aimYaw), x, y, z, nx, ny, 0, 0)
+    end
+end
+
+function W.hideSoldier(slot) hide('L' .. slot) hide('T' .. slot) end
+
+function W.tracer(slot, x1, y1, z1, x2, y2, z2, camX, camY, camZ)
+    local dx, dy, dz = x2 - x1, y2 - y1, z2 - z1
+    local ex, ey, ez = camX - x1, camY - y1, camZ - z1
+    local sx, sy, sz = dy * ez - dz * ey, dz * ex - dx * ez, dx * ey - dy * ex
+    local l = sqrt(sx * sx + sy * sy + sz * sz)
+    if l < 1e-3 then hide('B' .. slot) return end
+    sx, sy, sz = sx / l * 0.5, sy / l * 0.5, sz / l * 0.5
+    quad('B' .. slot, 2, { x1 + sx, z1 + sz, -(y1 + sy), x2 + sx, z2 + sz, -(y2 + sy),
+        x1 - sx, z1 - sz, -(y1 - sy), x2 - sx, z2 - sz, -(y2 - sy), 0, 0, 1, 1 })
+end
+
+function W.bomb(show, x, y, z, blink)
+    if not show then hide('c1') hide('c2') hide('c3') return end
+    local function face(id, mat, ax, ay, az, bx, by, bz, cx, cy, cz, ex, ey, ez)
+        quad(id, mat, { x + ax, z + az, -(y + ay), x + bx, z + bz, -(y + by),
+            x + cx, z + cz, -(y + cy), x + ex, z + ez, -(y + ey), 0, 0, 1, 1 })
+    end
+    face('c1', 3, -7, -5, 6, 7, -5, 6, -7, 5, 6, 7, 5, 6)
+    face('c2', 3, -7, 5, 6, 7, 5, 6, -7, 5, 0, 7, 5, 0)
+    if blink then face('c3', 4, -2, -2, 6.2, 2, -2, 6.2, -2, 2, 6.2, 2, 2, 6.2) else hide('c3') end
+end
+
+return W
