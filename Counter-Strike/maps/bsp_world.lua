@@ -575,25 +575,75 @@ function W.createView()
             }
             q.mesh.visible = true;
         });
-        // OpenFL's 2D renderer changes GL state behind the cache that Context3D.clear() and Away3D rely on, which can leave the depth
-        // clear (and friends) silently skipped. Forgetting what we think the GL state is makes the next calls re-issue everything.
+        
+        // OpenFL's 2D renderer and Stage3D/Away3D share the GL context.
+        // Chat, HUD sprites and other 2D draws can change GL bindings without
+        // updating Context3D's private state cache.
+        var w3InvalidFramebuffer:Dynamic = {};
+
         createCallback('w3Invalidate', function() {
             try {
                 var ctx = W3.view.stage3DProxy.context3D;
                 var st = Reflect.field(ctx, '__contextState');
                 if (st == null) return;
-                for (f in ['depthMask', 'colorMaskRed', 'colorMaskGreen', 'colorMaskBlue', 'colorMaskAlpha'])
+
+                // Context3D.clear() must restore write access before clearing.
+                for (f in [
+                    'depthMask',
+                    'colorMaskRed', 'colorMaskGreen',
+                    'colorMaskBlue', 'colorMaskAlpha'
+                ]) {
                     Reflect.setField(st, f, false);
-                for (f in ['depthCompareMode', 'culling', 'program', 'blendSourceRGBFactor', 'blendDestinationRGBFactor',
-                           'blendSourceAlphaFactor', 'blendDestinationAlphaFactor', 'stencilCompareMode'])
-                    Reflect.setField(st, f, null);
-                Reflect.setField(st, 'scissorEnabled', true);
-                st.scissorRectangle.setTo(-1, -1, -1, -1);          // must stay an object: Context3D reads its fields
+                }
                 Reflect.setField(st, 'stencilWriteMask', 0);
-                for (f in ['__enableGLScissorTest', '__enableGLDepthTest', '__enableGLCullFace', '__enableGLBlend', '__enableGLStencilTest'])
-                    Reflect.setField(st, f, f == '__enableGLScissorTest');
+
+                // Force Context3D to re-apply the render state after OpenFL.
+                for (f in [
+                    'shader', 'program',
+                    'depthCompareMode', 'culling',
+                    'blendSourceRGBFactor', 'blendDestinationRGBFactor',
+                    'blendSourceAlphaFactor', 'blendDestinationAlphaFactor',
+                    'stencilCompareMode', 'stencilTriangleFace',
+                    'stencilPass', 'stencilDepthFail', 'stencilFail',
+                    'stencilReferenceValue', 'stencilReadMask',
+                    'renderToTexture', 'renderToTextureAntiAlias',
+                    'renderToTextureDepthStencil', 'renderToTextureSurfaceSelector',
+                    'backBufferEnableDepthAndStencil'
+                ]) {
+                    Reflect.setField(st, f, null);
+                }
+
+                // Critical: OpenFL can bind its own buffers while drawing 2D.
+                // Away3D must not trust the old cached buffer bindings.
+                Reflect.setField(st, '__currentGLArrayBuffer', null);
+                Reflect.setField(st, '__currentGLElementArrayBuffer', null);
+
+                // A sentinel is important here: null might actually be the
+                // valid primary framebuffer, so null would not force a rebind.
+                Reflect.setField(st, '__currentGLFramebuffer', w3InvalidFramebuffer);
+
+                // Force the GL enable/disable calls to be issued again.
+                for (f in [
+                    '__enableGLScissorTest',
+                    '__enableGLDepthTest',
+                    '__enableGLCullFace',
+                    '__enableGLBlend',
+                    '__enableGLStencilTest',
+                    '__frontFaceGLCCW',
+                    '__glBlendEquation'
+                ]) {
+                    Reflect.setField(st, f, null);
+                }
+
+                // Force the scissor state and rectangle to be re-applied.
+                Reflect.setField(st, 'scissorEnabled', null);
+                var scissor = Reflect.field(st, 'scissorRectangle');
+                if (scissor != null) {
+                    scissor.setTo(-1, -1, -1, -1);
+                }
             } catch (e:Dynamic) {}
         });
+
         createCallback('w3Cull', function(on:Bool) {
             for (m in W3.world) {
                 if (on) { m.bounds = new BoundingSphere(); m.bounds.fromGeometry(m.geometry); }
