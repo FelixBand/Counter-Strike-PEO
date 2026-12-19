@@ -1008,6 +1008,7 @@ function W.createView()
                 var lines = text.split('\n');
                 var n = Std.parseInt(lines[0].split(' ')[0]);
                 var geos = [];
+                var idxs = [];
                 for (i in 0...n) {
                     var f = lines[2 + i * 3].split(' ');
                     var nv = Std.int(f.length / 5);
@@ -1018,7 +1019,10 @@ function W.createView()
                         v.push(Std.parseFloat(f[k * 5 + 3])); v.push(Std.parseFloat(f[k * 5 + 4])); v.push(0); v.push(0);
                     }
                     var ii = [];
-                    for (s in lines[3 + i * 3].split(' ')) if (s != '') ii.push(Std.parseInt(s));
+                    var il = lines[3 + i * 3];
+                    if (il.charAt(0) == '=') ii = idxs[Std.parseInt(il.substr(1))];       // an in-between pose: same triangles as its keyframe
+                    else for (s in il.split(' ')) if (s != '') ii.push(Std.parseInt(s));
+                    idxs.push(ii);
                     var g = new Geometry();
                     g.addSubGeometry(subGeometry(v, ii));
                     geos.push(g);
@@ -1130,6 +1134,8 @@ end
 local MODELS3D, modelsLoaded, modelsTried = false, false, false
 local hostagesLoaded, hostagesOk = false, false
 local bombLoaded, bombModels = false, 0
+local PLAYER_POSES, HOSTAGE_POSES = 66, 18            -- keyframes; dev-tools/bake_blends.py appends in-between poses after them
+local playerBlends, hostageBlends = true, true
 function W.models3d(arg)                                    -- real 3D players (default on); /models 0 goes back to billboards
     modelsTried = true
     if arg == '0' then MODELS3D = false return 'billboard players' end
@@ -1141,6 +1147,7 @@ function W.models3d(arg)                                    -- real 3D players (
             local r = w3ModelsLoad(team, getTextFromFile('models/players3d/' .. key .. '.txt'), 'cstrike/generated/models/' .. key)
             debugPrint('3D models ' .. key .. ': ' .. tostring(r))
             if type(r) ~= 'string' or string.sub(r, 1, 2) ~= 'ok' then return 'could not load 3D models: ' .. tostring(r) end
+            if (tonumber(string.match(r, 'ok (%d+)')) or 0) < PLAYER_POSES + 1 then playerBlends = false end    -- no in-between poses baked
         end
         modelsLoaded = true
     end
@@ -1151,7 +1158,10 @@ function W.models3d(arg)                                    -- real 3D players (
             if checkFileExists('models/players3d/' .. key .. '.txt') then
                 local r = w3ModelsLoad(2 + skin, getTextFromFile('models/players3d/' .. key .. '.txt'), 'cstrike/generated/models/' .. key)
                 debugPrint('3D models ' .. key .. ': ' .. tostring(r))
-                if type(r) == 'string' and string.sub(r, 1, 2) == 'ok' then hostagesOk = true end
+                if type(r) == 'string' and string.sub(r, 1, 2) == 'ok' then
+                    hostagesOk = true
+                    if (tonumber(string.match(r, 'ok (%d+)')) or 0) < HOSTAGE_POSES + 1 then hostageBlends = false end
+                end
             end
         end
     end
@@ -1168,6 +1178,10 @@ function W.models3d(arg)                                    -- real 3D players (
     MODELS3D = true
     return '3D player models ON'
 end
+
+-- true when the in-between poses are in the model files (script.lua then asks for them)
+function W.blends() return MODELS3D and playerBlends end
+function W.hostageBlends() return MODELS3D and hostagesOk and hostageBlends end
 
 function W.soldier(slot, team, legs, torso, aimYaw, legYaw, dz, x, y, z, camX, camY)
     if not modelsTried then debugPrint('3D models: ' .. W.models3d('1')) end     -- on by default, billboards if the files are missing

@@ -55,6 +55,17 @@ Writes every pose the billboards use as a small indexed mesh (`models/players3d/
 loads them: one shared Away3D geometry per pose, swapped on a soldier's two meshes (legs, body) when the pose changes. About 500
 triangles per pose, so ten players cost ~20 draw calls and no skinning. 
 
+## Smooth animation (in-between poses)
+
+    python dev-tools/bake_blends.py
+
+The models only have 6-8 keyframes per stride, so `bake_blends.py` appends linearly blended poses after the keyframes in
+`models/players3d/{t,ct,h0,h1}.txt` (3-5 per keyframe pair for the walk, crouch-walk and run cycles, both death animations and the
+hostage cycles). The in-between poses reuse their keyframe's triangle list (`=N` instead of the index list). `script.lua` (`BL.*`)
+then picks the pose nearest to the exact phase of the cycle every frame, so a stride is 24-48 steps instead of 6-8 and costs nothing
+extra at runtime (still just a geometry swap). `bake_meshes.py` and `bake_hostages.py` run it for you. The pose layout in the script
+and in `bake_blends.py` must stay in sync. Without the extra poses the game falls back to the keyframes on its own.
+
 ## Hostage models
 
     python dev-tools/bake_hostages.py <cstrike>/models/hostage.mdl

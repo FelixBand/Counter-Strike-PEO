@@ -84,3 +84,5 @@ def export(key, cfg):
 if __name__ == '__main__':
     for key, cfg in B.TEAMS.items():
         export(key, cfg)
+    import bake_blends                                   # in-between poses for smooth animation
+    bake_blends.main(Path(__file__).resolve().parents[1])

@@ -75,3 +75,5 @@ if __name__ == '__main__':
     src = sys.argv[1]
     for fam in range(2):
         export(src, fam, f'h{fam}')
+    import bake_blends                                   # in-between poses for smooth animation
+    bake_blends.main(Path(__file__).resolve().parents[1])

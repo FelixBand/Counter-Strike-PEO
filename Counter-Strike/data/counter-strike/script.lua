@@ -4060,13 +4060,53 @@ end
 
 local function setU(name, a, b, c, d) setShaderFloatArray('csView', name, { a, b, c, d }) end
 
--- pose numbers, in the order dev-tools/bake_assets.py lays out the player atlas
-local function posesFor(s)
-    if not s.alive then
-        local frame = min(4, floor((clock - s.deadAt) * 7))
-        return -1, 52 + (s.headshot and 5 or 0) + frame, s.ang, 0
+-- In-between poses (dev-tools/bake_blends.py): the 3D models only have 6-8 keyframes per stride, so the baker appends blended poses
+-- after the keyframes and we pick the nearest one for the exact phase of the cycle. The layout must match that script:
+--   index = base + (poses of the chains before) + pair * (steps - 1) + (step - 1)
+BL = {}                                                -- a global on purpose: the script is at Lua's limit of 200 locals
+function BL.chains(base, list)                 -- list of { first, count, steps, wraps }
+    local chains, at = {}, base
+    for i, c in ipairs(list) do
+        local pairs_ = c[4] and c[2] or c[2] - 1
+        chains[i] = { first = c[1], count = c[2], steps = c[3], wrap = c[4], at = at }
+        at = at + pairs_ * (c[3] - 1)
     end
-    local legs, legYaw = 0, s.ang
+    return chains
+end
+do                                                       -- (no table.unpack: Psych Engine runs LuaJIT / Lua 5.1)
+    local ch = BL.chains(66, { { 4, 8, 4, true }, { 12, 6, 6, true }, { 18, 6, 6, true }, { 52, 5, 4, false }, { 57, 5, 4, false } })
+    BL.run, BL.duck, BL.walk, BL.die, BL.diehs = ch[1], ch[2], ch[3], ch[4], ch[5]
+end
+BL.host = BL.chains(18, { { 0, 6, 4, true }, { 6, 4, 4, true }, { 10, 8, 4, true } })
+
+-- chain position f (in keyframes, any real number) -> pose to show, plus the two keyframes it sits between and how far (0-1)
+function BL.pose(c, f)
+    local fl = floor(f)
+    local frac = f - fl
+    local i
+    if c.wrap then i = fl % c.count else i = max(0, min(c.count - 1, fl)) if fl >= c.count - 1 then frac = 0 end end
+    local step = floor(frac * c.steps + 0.5)
+    if step >= c.steps then
+        step = 0
+        if c.wrap then i = (i + 1) % c.count else i = min(c.count - 1, i + 1) end
+    end
+    local a = c.first + i
+    if step == 0 then return a, a, a, 0 end
+    local b = c.wrap and c.first + (i + 1) % c.count or a + 1
+    return c.at + i * (c.steps - 1) + (step - 1), a, b, step / c.steps
+end
+
+-- pose numbers, in the order dev-tools/bake_assets.py lays out the player atlas.  blend: use the in-between poses (3D models only)
+local function posesFor(s, blend)
+    if not s.alive then
+        local g = min(4, (clock - s.deadAt) * 7)
+        if blend then
+            local pose = BL.pose(s.headshot and BL.diehs or BL.die, g)
+            return -1, pose, s.ang, 0
+        end
+        return -1, 52 + (s.headshot and 5 or 0) + floor(g), s.ang, 0
+    end
+    local legs, legYaw, dz = 0, s.ang, nil
     if not s.onGround then
         legs = 2 + ((s.jumpVZ or 0) < 0 and 1 or 0)
     elseif s.speed > 20 then
@@ -4080,6 +4120,15 @@ local function posesFor(s)
         local f = floor(s.cycle / stride * count) % count
         if reverse then f = count - 1 - f end
         legs = first + f
+        if blend then
+            local g = s.cycle / stride * count
+            if reverse then g = count - 1 - g end
+            local ch = s.duck and BL.duck or (s.speed < 150 and BL.walk or BL.run)
+            local a, b, t
+            legs, a, b, t = BL.pose(ch, g)
+            local dzs = LEG_DZ[s.team]
+            dz = dzs[a + 1] + (dzs[b + 1] - dzs[a + 1]) * t
+        end
     elseif s.duck then
         legs = 1
     end
@@ -4096,7 +4145,7 @@ local function posesFor(s)
         elseif since < 0.2 then torso = torso + 2
         elseif s.reloadUntil > clock then torso = torso + 3 + floor(clock * 2) % 2 end
     end
-    return legs, torso, legYaw, LEG_DZ[s.team][legs + 1]
+    return legs, torso, legYaw, dz or LEG_DZ[s.team][legs + 1]
 end
 
 local function updateCamera(dt)
@@ -4159,10 +4208,19 @@ function V.drawMap()
     BSP.camera(ct.x, ct.y, ez, yaw, pitch, ZOOM[zoom])
 
     local slots = 0
+    local blend = BSP.blends()                              -- in-between poses baked? then animations run at the full frame rate
+    local ddt = min(0.1, max(0, clock - (V.lastDrawAt or clock)))
+    V.lastDrawAt = clock
     for _, s in ipairs(order) do
         local visible = s.alive or s.deadAt > 0
         if not (s == ct and (s.alive or clock - s.deadAt < 2.0)) and visible and s.x > -400 and slots < NPL then
-            local legs, torso, legYaw, dz = posesFor(s)
+            local legs, torso, legYaw, dz = posesFor(s, blend)
+            if legs >= 0 then                               -- the hips turn towards the way you run instead of snapping to it
+                if not s.legYawS or not s.legYawOn then s.legYawS = legYaw
+                else s.legYawS = s.legYawS + angDiff(s.legYawS, legYaw) * min(1, ddt * 16) end
+                legYaw = s.legYawS
+            end
+            s.legYawOn = legs >= 0
             BSP.soldier(slots, s.team, legs, torso, s.ang, legYaw, dz, s.x, s.y, s.jumpZ, ct.x, ct.y)
             slots = slots + 1
         end
@@ -4176,7 +4234,11 @@ function V.drawMap()
             h.drawX, h.drawY = h.x, h.y
             if moving then h.walkUntil = clock + 0.25 end
             local pose                                      -- 0-5 crouched and waiting, 6-9 standing, 10-17 walking
-            if h.state == 0 then pose = floor(clock * 9.8) % 6
+            if BSP.hostageBlends() then
+                if h.state == 0 then pose = BL.pose(BL.host[1], clock * 9.8)
+                elseif clock < (h.walkUntil or 0) then pose = BL.pose(BL.host[3], clock * 9.4)
+                else pose = BL.pose(BL.host[2], clock * 2.4) end
+            elseif h.state == 0 then pose = floor(clock * 9.8) % 6
             elseif clock < (h.walkUntil or 0) then pose = 10 + floor(clock * 9.4) % 8
             else pose = 6 + floor(clock * 2.4) % 4 end
             if not BSP.hostage(19 + i, (i - 1) % 2, pose, h.ang, h.x, h.y, h.jumpZ) then
