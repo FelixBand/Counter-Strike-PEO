@@ -1,7 +1,32 @@
-de_prodigy: cstrike.wad, prodigy.wad
+as_oilrig: xeno.wad, liquids.wad, tswad.wad
+cs_747: all textures found
+cs_assault: all textures found
+cs_backalley: all textures found
+cs_estate: all textures found
+cs_havana: all textures found
+cs_italy: decals.wad, itsitaly.wad
+cs_militia: ajawad.wad
+cs_office: all textures found
+de_cbble: all textures found
+de_chateau: all textures found
+de_nuke: all textures found
+de_piranesi: decals.wad, de_piranesi.wad
+de_prodigy: prodigy.wad
+de_storm: de_storm.wad
 de_torn: torntextures.wad
+de_train: all textures found
+de_vertigo: de_vertigo.wad, decals.wad
 
 WAD -> maps that use it
-cstrike.wad: de_prodigy
+ajawad.wad: cs_militia
+de_piranesi.wad: de_piranesi
+de_storm.wad: de_storm
+de_vertigo.wad: de_vertigo
+decals.wad: cs_italy, de_piranesi, de_vertigo
+itsitaly.wad: cs_italy
+liquids.wad: as_oilrig
 prodigy.wad: de_prodigy
 torntextures.wad: de_torn
+tswad.wad: as_oilrig
+xeno.wad: as_oilrig
+cs_siege, de_airstrip, de_aztec, de_inferno, de_survivor, de_dust2: all textures found
