@@ -1,6 +1,6 @@
 {
  "name": "Counter-Strike",
- "description": "Genuinely a port of the original Counter-Strike to Psych Online.",
+ "description": "Genuinely a port of the original Counter-Strike to Psych Online.\nMade by FelixBand.",
  "restart": false,
  "color": [
   255,

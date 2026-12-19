@@ -225,6 +225,7 @@ local V = {
     lookOK = true, shader = false, anim = { action = 'draw', elapsed = 0, weapon = 2, sound = 1 },
     nextAttack = 0, flashUntil = 0, lastWeapon = 1, shownFrame = -1, shownWeapon = 0, bobTime = 0, trigger = false,
     crossDist = 4, beepUntil = 0, text = {}, hintUntil = 12, shotCount = 0,
+    specSid = nil, specTarget = nil, suppressPauseUntil = 0, viewAnimKey = nil,
 }
 local ammo = {}
 local NPL, NBUL = 12, 20
@@ -491,6 +492,8 @@ local function resetBody(s)
     s.shotAt, s.reloadUntil, s.deadAt, s.headshot, s.walking = -10, 0, 0, false, false
     s.botPlant, s.botDefuse, s.thinkT, s.seenFor, s.burst, s.fireT, s.spotUntil = 0, 0, 0, 0, 0, 0, 0
     s.hullDuck, s.nav = false, nil
+    s.pitch, s.targetPitch, s.eye, s.targetEye, s.zoom = 0, 0, EYE_STAND, EYE_STAND, 0
+    s.specAnim = nil
 end
 
 local function createShip(sid, name, isLocal, isBot, team)
@@ -500,6 +503,7 @@ local function createShip(sid, name, isLocal, isBot, team)
         sid = sid, name = name, n = n, team = team, isLocal = isLocal, isBot = isBot,
         x = -500, y = -500, tx = -500, ty = -500, ang = 0, tAng = 0, kills = 0, deaths = 0, targetZ = 0,
         weapon = team == 1 and W_USP or W_GLOCK, armor = 0, helmet = false, money = CFG.startMoney, inv = {}, blind = 0,
+        pitch = 0, targetPitch = 0, eye = EYE_STAND, targetEye = EYE_STAND, zoom = 0,
         lastSeen = clock, strafe = 1, aimErr = 0, goalSite = 'A', px = -500, py = -500, gotAng = false,
         dot = 'blD' .. n,
     }
@@ -507,6 +511,7 @@ local function createShip(sid, name, isLocal, isBot, team)
     s.alive = false
     s.inv = { [W_KNIFE] = true, [s.weapon] = true }
     s.clip = weapons[s.weapon].mag
+    s.reserve = weapons[s.weapon].reserve or 0
     mkCircle(s.dot, 3)
     tint(s.dot, teamColor(team))
     setProperty(s.dot .. '.visible', false)
@@ -680,6 +685,7 @@ function botBuy(b)                               -- simple economy: save when po
     end
     b.weapon = bestWeapon(b)
     b.clip = weapons[b.weapon].mag
+    b.reserve = weapons[b.weapon].reserve or 0
 end
 
 -- round results, applied to everybody on every client (each client only trusts its own money)
@@ -949,8 +955,11 @@ local function createViewSprites()
 end
 
 local function updateViewSprites(dt)
-    local slot = me.weapon
-    local show = me.alive and V.zoom == 0 and V.shader and not V.buyOpenHide
+    local spec = (not me.alive and clock - me.deadAt >= 2.0 and V.specTarget and V.specTarget.alive) and V.specTarget or nil
+    local slot = spec and spec.weapon or me.weapon
+    if slot == W_STAB then slot = W_KNIFE end
+    local zoom = spec and (spec.zoom or 0) or V.zoom
+    local show = (me.alive or spec ~= nil) and zoom == 0 and V.shader and not V.buyOpenHide
     if V.shownWeapon ~= (show and slot or 0) then
         for i = 1, NUM_VIEW do setProperty('csVM' .. i .. '.visible', show and i == slot) end
         V.shownWeapon, V.shownFrame = show and slot or 0, -1
@@ -959,18 +968,37 @@ local function updateViewSprites(dt)
         setProperty('csFlash.visible', false)
         return
     end
-    local data = VIEW_DATA[slot]
-    local clip = data.clips[V.anim.action]
+
+    local data = VIEW_DATA[slot] or VIEW_DATA[W_KNIFE]
+    local action, elapsed
+    if spec then
+        local anim = spec.specAnim
+        if anim and anim.weapon == spec.weapon then
+            action = anim.action
+            elapsed = anim.elapsed + max(0, clock - anim.receivedAt)
+        else
+            action = (spec.reloadUntil > clock and data.clips.reload and 'reload') or
+                (clock - (spec.shotAt or -10) < 0.22 and data.clips.shoot and 'shoot') or 'idle'
+            elapsed = action == 'shoot' and max(0, clock - (spec.shotAt or clock)) or 0
+        end
+    else
+        action, elapsed = V.anim.action, V.anim.elapsed
+    end
+    local clip = data.clips[action]
+    if not clip then action, elapsed, clip = 'idle', 0, data.clips.idle end
+    local animKey = tostring(spec and spec.sid or 'local') .. ':' .. slot .. ':' .. tostring(action)
+    if V.viewAnimKey ~= animKey then V.viewAnimKey, V.shownFrame = animKey, -1 end
     local k = 0
-    if clip.count > 1 then k = min(clip.count - 1, max(0, floor(V.anim.elapsed / clip.dur * (clip.count - 1) + 0.5))) end
+    if clip.count > 1 then k = min(clip.count - 1, max(0, floor(elapsed / clip.dur * (clip.count - 1) + 0.5))) end
     local frame = clip.first + k
     local tag = 'csVM' .. slot
     if frame ~= V.shownFrame then
         setProperty(tag .. '.animation.frameIndex', frame)
         V.shownFrame = frame
     end
-    -- V_CalcBob: the gun slides back and down with the walk cycle
-    local speed = me.onGround and sqrt(me.vx * me.vx + me.vy * me.vy) or 0
+
+    -- V_CalcBob: in-eye spectators inherit the target's movement bob as well.
+    local speed = spec and (spec.speed or 0) or (me.onGround and sqrt(me.vx * me.vx + me.vy * me.vy) or 0)
     V.bobTime = V.bobTime + dt
     local bob = speed * 0.01 * (0.3 + 0.7 * sin(V.bobTime / 0.8 * 2 * PI))
     bob = max(0, min(4, bob))
@@ -981,11 +1009,13 @@ local function updateViewSprites(dt)
     setProperty(tag .. '.scale.x', s / data.scale)
     setProperty(tag .. '.scale.y', s / data.scale)
 
-    local flash = clock < V.flashUntil and weapons[slot].flash > 0
+    local weapon = weapons[slot] or weapons[W_KNIFE]
+    local flash = spec and (clock - (spec.shotAt or -10) < 0.06 and weapon.flash > 0) or
+        (not spec and clock < V.flashUntil and weapon.flash > 0)
     setProperty('csFlash.visible', flash)
-    local shoot = data.clips.shoot
-    if flash and shoot.muzzle then
-        local size = weapons[slot].flash
+    local shoot = data.clips.shoot or data.clips.shootlast
+    if flash and shoot and shoot.muzzle then
+        local size = weapon.flash
         setGraphicSize('csFlash', size, size)
         updateHitbox('csFlash')
         setProperty('csFlash.x', ox + shoot.muzzle[1] * s - size / 2)
@@ -1004,9 +1034,14 @@ end
 
 local function sendState()
     if not (online and me) then return end
-    net(string.format('S|%d|%d|%.2f|%d|%d|%d|%d|%d|%d|%d|%d|%d', floor(me.x), floor(me.y), me.ang, floor(max(0, me.hp)),
-        me.alive and 1 or 0, me.weapon, me.team, me.kills, me.deaths, floor(me.jumpZ), me.duck and 1 or 0,
-        me.reloadUntil > clock and 1 or 0))
+    local a = ammo[me.weapon] or { clip = 0, reserve = 0 }
+    local anim = V.anim or { action = 'idle', elapsed = 0 }
+    -- Keep the original S fields first; the extra fields extend the packet for in-eye spectators.
+    net(string.format('S|%d|%d|%.2f|%d|%d|%d|%d|%d|%d|%d|%d|%d|%.4f|%.1f|%d|%d|%d|%s|%.3f',
+        floor(me.x), floor(me.y), me.ang, floor(max(0, me.hp)), me.alive and 1 or 0, me.weapon, me.team,
+        me.kills, me.deaths, floor(me.jumpZ), me.duck and 1 or 0, me.reloadUntil > clock and 1 or 0,
+        V.pitch or 0, me.eye or EYE_STAND, V.zoom or 0, a.clip or 0, a.reserve or 0,
+        anim.action or 'idle', anim.elapsed or 0))
 end
 
 local function startRound()               -- everyone back to their spawn, full health
@@ -1557,6 +1592,7 @@ local function botFire(b, target, dist)
     local eyeZ = b.jumpZ + EYE_STAND
     local aimZ = target.jumpZ + (target.duck and 30 or 42) + getRandomFloat(-8, 12)
     local pitch = atan((aimZ - eyeZ) / max(dist, 1))
+    b.pitch = pitch
     local seed = getRandomInt(1, 99999)
     local spread = ({ pistol = 0.035, rifle = 0.06, shotgun = 0.0675, sniper = 0.02 })[w.sp] or 0.04
     fireShot(b.sid, b.team, b.weapon, b.x, b.y, eyeZ, b.ang, pitch, spread, seed)
@@ -1580,6 +1616,9 @@ local function updateBot(b, dt)
         b.seenFor = b.seenFor + dt
         local want = atan2(target.y - b.y, target.x - b.x)
         local d = angDiff(b.ang, want + b.aimErr)
+        local eyeZ = b.jumpZ + (b.duck and EYE_DUCK or EYE_STAND)
+        local aimZ = target.jumpZ + (target.duck and 30 or 42)
+        b.pitch = atan((aimZ - eyeZ) / max(dist, 1))
         b.ang = b.ang + max(-6 * dt, min(6 * dt, d))
         b.thinkT = b.thinkT - dt
         if b.thinkT <= 0 then
@@ -1672,6 +1711,21 @@ local function handleNet(sid, body)
         s.targetZ = BSP and z or max(0, z)
         s.duck = v[11] == '1'
         if v[12] == '1' then s.reloadUntil = clock + 0.2 end
+        -- Optional observer fields. Older clients simply omit these trailing values.
+        local pitch = tonumber(v[13])
+        if pitch then s.targetPitch = max(-1.55, min(1.55, pitch)) end
+        local eye = tonumber(v[14])
+        if eye then s.targetEye = max(10, min(EYE_STAND, eye))
+        else s.targetEye = s.duck and EYE_DUCK or EYE_STAND end
+        local zoom = tonumber(v[15])
+        if zoom then s.zoom = max(0, min(2, floor(zoom))) end
+        s.clip = tonumber(v[16]) or s.clip
+        s.reserve = tonumber(v[17]) or s.reserve
+        local action, elapsed = v[18], tonumber(v[19])
+        local viewData = VIEW_DATA[s.weapon]
+        if action and viewData and viewData.clips[action] then
+            s.specAnim = { action = action, elapsed = max(0, elapsed or 0), receivedAt = clock, weapon = s.weapon }
+        end
     elseif kind == 'F' then
         local s = ensureRemote(sid)
         local wIdx, x, y, ang, seed, pitch, spread, eyeZ = tonumber(v[1]), tonumber(v[2]), tonumber(v[3]), tonumber(v[4]),
@@ -2132,6 +2186,11 @@ function onCreatePost()
     mkText('csMy', '', 28, VIEW_H - 62, 520, 34, HUD_COLOR, 'left')
     mkText('csAmmo', '', VIEW_W - 428, VIEW_H - 62, 400, 34, HUD_COLOR, 'right')
     mkText('csMoney', '', VIEW_W - 428, VIEW_H - 100, 400, 30, 'FFD060', 'right')
+    mkRect('csSpecBG', VIEW_W / 2 - 230, VIEW_H - 150, 460, 78, '050A14', 0.78)
+    mkText('csSpecName', '', VIEW_W / 2 - 210, VIEW_H - 143, 420, 18, 'FFFFFF', 'left')
+    mkText('csSpecInfo', '', VIEW_W / 2 - 210, VIEW_H - 116, 420, 18, 'FFD060', 'left')
+    mkText('csSpecHelp', '', VIEW_W / 2 - 210, VIEW_H - 90, 420, 14, 'DDDDDD', 'center')
+    setProperty('csSpecBG.visible', false)
     mkRect('csWhite', 0, 0, VIEW_W, VIEW_H, 'FFFFFF', 0)
     setProperty('csWhite.visible', false)
     -- the buy menu, in the style of the CS 1.6 text menu: a translucent panel on the left, orange entries, grey when unaffordable
@@ -2164,11 +2223,49 @@ function onCreatePost()
     sendState()
 end
 
+-- CS_SOURCE_SPECTATOR_HOTFIX
 -- ===== frame ================================================================================================================
+local function livingTeammates()
+    local list = {}
+    for _, s in ipairs(order) do
+        if s ~= me and s.team == me.team and s.alive and s.x > -400 then list[#list + 1] = s end
+    end
+    return list
+end
+
+local function cycleSpectator(direction)
+    local list = livingTeammates()
+    if #list == 0 then return end
+    local current = 0
+    for i, s in ipairs(list) do
+        if s.sid == V.specSid then current = i break end
+    end
+    if current == 0 and direction < 0 then current = 1 end
+    local nextIndex = ((current - 1 + direction) % #list) + 1
+    V.specSid = list[nextIndex].sid
+    V.specTarget = list[nextIndex]
+end
+
 local function camTarget()
-    if me.alive or clock - me.deadAt < 2.0 then return me end
-    for _, s in ipairs(order) do if s.alive and s.team == me.team then return s end end
-    return me
+    if me.alive or clock - me.deadAt < 2.0 then
+        V.specTarget = nil
+        return me
+    end
+    local list = livingTeammates()
+    if #list == 0 then
+        V.specSid, V.specTarget = nil, nil
+        return me
+    end
+    local target
+    for _, s in ipairs(list) do
+        if s.sid == V.specSid then target = s break end
+    end
+    if not target then
+        target = list[1]
+        V.specSid = target.sid
+    end
+    V.specTarget = target
+    return target
 end
 
 function camTargetAng() return camTarget().ang end
@@ -2254,6 +2351,16 @@ local function updateMe(dt, live, frozen)
     end
     if not me.alive or game.phase == PH_MATCH then
         plantProg, defuseProg = 0, 0
+        if not me.alive and game.phase ~= PH_MATCH and clock - me.deadAt >= 2.0 then
+            if clicked('left') then
+                cycleSpectator(1)
+            elseif clicked('right') then
+                cycleSpectator(-1)
+            else
+                local wheel = (type(_G.csWheel) == 'function' and not CHEATS.typing) and (csWheel() or 0) or 0
+                if wheel ~= 0 then cycleSpectator(wheel > 0 and -1 or 1) end
+            end
+        end
         return
     end
     local sens = 0.0022 * (V.zoom > 0 and ZOOM[V.zoom] * 1.2 or 1)
@@ -2263,6 +2370,8 @@ local function updateMe(dt, live, frozen)
 
     -- buy menu (B): number keys belong to it while it is open; the mouse pointer is handed back while it is
     local menuWasOpen = V.buy ~= nil                         -- clicks that used the menu must not also shoot or scope
+    local escapeTapped = menuWasOpen and tapped('ESCAPE')
+    if escapeTapped then V.suppressPauseUntil = clock + 0.35 end
     local wantFree = V.buy ~= nil
     if wantFree ~= V.buyFree then
         V.buyFree = wantFree
@@ -2290,7 +2399,9 @@ local function updateMe(dt, live, frozen)
             if tapped(key) then buyPress(n) end
         end
         -- Esc leaves the menu; Backspace (or the right mouse button) goes up one page. (0 is FNF's mute key, so it is not used.)
-        if tapped('ESCAPE') then V.buy = nil
+        if escapeTapped or tapped('ESCAPE') then
+            V.suppressPauseUntil = clock + 0.35
+            V.buy = nil
         elseif tapped('BACKSPACE') or clicked('right') then V.buy = (V.buy ~= 0) and 0 or nil end
         if V.buy ~= nil and clicked('left') then
             local row = buyRowAt()
@@ -2434,6 +2545,8 @@ local function updateWorld(dt)
             s.x, s.y = s.x + (s.tx - s.x) * k, s.y + (s.ty - s.y) * k
             s.ang = s.ang + angDiff(s.ang, s.tAng) * k
             s.jumpZ = s.jumpZ + (s.targetZ - s.jumpZ) * k
+            s.pitch = (s.pitch or 0) + ((s.targetPitch or 0) - (s.pitch or 0)) * k
+            s.eye = (s.eye or EYE_STAND) + ((s.targetEye or EYE_STAND) - (s.eye or EYE_STAND)) * k
             s.onGround = s.jumpZ < 2
             if BSP then s.onGround = s.alive and s.jumpZ - BSP.floorUnder(s.x, s.y, s.jumpZ) < 4 end
         end
@@ -2536,11 +2649,10 @@ local function updateCamera(dt)
     local ct = camTarget()
     local mine = (ct == me)
     local yaw = ct.ang + (mine and math.rad(V.punchSide) or 0)
-    local pitch = mine and max(-1.55, min(1.55, V.pitch + math.rad(V.punchUp))) or 0
-    local eye = ct.eye or EYE_STAND
-    if not mine then eye = ct.duck and EYE_DUCK or EYE_STAND end
+    local pitch = mine and max(-1.55, min(1.55, V.pitch + math.rad(V.punchUp))) or (ct.pitch or 0)
+    local eye = ct.eye or (ct.duck and EYE_DUCK or EYE_STAND)
     if not ct.alive then eye = max(10, eye - (clock - ct.deadAt) * 90) end
-    local zoom = mine and V.zoom or 0
+    local zoom = mine and V.zoom or (ct.zoom or 0)
     local pulse = 0
     if bomb.planted and not bomb.defused then pulse = (clock < V.beepUntil) and 1 or 0 end
 
@@ -2576,10 +2688,10 @@ function V.drawMap()
     local ct = camTarget()
     local mine = (ct == me)
     local yaw = ct.ang + (mine and math.rad(V.punchSide) or 0)
-    local pitch = mine and max(-1.55, min(1.55, V.pitch + math.rad(V.punchUp))) or 0
-    local eye = mine and me.eye or (ct.duck and EYE_DUCK or EYE_STAND)
+    local pitch = mine and max(-1.55, min(1.55, V.pitch + math.rad(V.punchUp))) or (ct.pitch or 0)
+    local eye = ct.eye or (ct.duck and EYE_DUCK or EYE_STAND)
     if not ct.alive then eye = max(10, eye - (clock - ct.deadAt) * 90) end
-    local zoom = mine and V.zoom or 0
+    local zoom = mine and V.zoom or (ct.zoom or 0)
     local ez = ct.jumpZ + eye
     if not CHEATS.noGlFix then BSP.invalidate() end
     BSP.camera(ct.x, ct.y, ez, yaw, pitch, ZOOM[zoom])
@@ -2763,6 +2875,31 @@ local function updateHud(dt, t)
     if cw.kind == 'knife' then ammoText = cw.name elseif cw.kind == 'nade' then ammoText = cw.name .. '   x' .. a.clip end
     setText('csAmmo', me.alive and ammoText or '')
     setText('csMoney', string.format('$ %d', floor(me.money)))
+    local specMode = not me.alive and game.phase ~= PH_MATCH and clock - me.deadAt >= 2.0
+    local spec = specMode and V.specTarget or nil
+    setProperty('csSpecBG.visible', specMode)
+    if spec then
+        local id = spec.weapon == W_STAB and W_KNIFE or spec.weapon
+        local w = weapons[id] or weapons[W_USP]
+        local ammoText = ''
+        if w.kind == 'nade' then
+            ammoText = string.format('x%d', floor(spec.clip or 0))
+        elseif w.kind ~= 'knife' then
+            ammoText = string.format('%d / %d', floor(spec.clip or 0), floor(spec.reserve or 0))
+        end
+        setText('csSpecName', string.format('SPECTATING  |  %s  (%s)', spec.name, spec.team == 1 and 'CT' or 'T'))
+        setText('csSpecInfo', string.format('%d HP    %s%s', floor(max(0, spec.hp or 0)), w.name,
+            ammoText ~= '' and ('    ' .. ammoText) or ''))
+        setText('csSpecHelp', 'LEFT CLICK: NEXT PLAYER    RIGHT CLICK: PREVIOUS PLAYER    MOUSE WHEEL: CYCLE')
+    elseif specMode then
+        setText('csSpecName', 'SPECTATING')
+        setText('csSpecInfo', 'No living teammates available')
+        setText('csSpecHelp', 'Waiting for the next round')
+    else
+        setText('csSpecName', '')
+        setText('csSpecInfo', '')
+        setText('csSpecHelp', '')
+    end
     -- flashbang: a white screen that fades out
     local blind = (V.blindUntil or 0) - clock
     local white = blind > 0 and min(1, blind / max(0.5, (V.blindTotal or 1) * 0.55)) or 0
@@ -2861,9 +2998,10 @@ local function updateHud(dt, t)
     setText('csFeed', table.concat(fl, '\n'))
 end
 
--- Esc closes the buy menu instead of pausing the game
+-- Esc closes the buy menu instead of pausing the game. The short latch covers
+-- the same key event arriving at onPause after updateMe has already closed it.
 function onPause()
-    if V.buy ~= nil then return FUNCTION_STOP end
+    if V.buy ~= nil or clock < (V.suppressPauseUntil or 0) then return FUNCTION_STOP end
 end
 
 function onUpdate(elapsed)
