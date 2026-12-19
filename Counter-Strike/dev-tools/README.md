@@ -53,4 +53,12 @@ Weapon ids in `script.lua` follow the order of `WEAPONS` in that file. Third-per
 
 Writes every pose the billboards use as a small indexed mesh (`models/players3d/*.txt`, one skin atlas per team). In game `/models 1`
 loads them: one shared Away3D geometry per pose, swapped on a soldier's two meshes (legs, body) when the pose changes. About 500
-triangles per pose, so ten players cost ~20 draw calls and no skinning. The loader is untested inside the real engine.
+triangles per pose, so ten players cost ~20 draw calls and no skinning. 
+
+## Hostage models
+
+    python dev-tools/bake_hostages.py <cstrike>/models/hostage.mdl
+
+Bakes the real hostage model (two skins, so hostages alternate between them) into `models/players3d/h0.txt`, `h1.txt` and
+`images/cstrike/generated/models/h0.png`, `h1.png`: 18 poses (crouching while waiting, standing idle, walking). Hostages are only
+drawn as 3D models; if the files are missing the old player billboard is used. `hostage01-08.mdl` are animation data and not needed.

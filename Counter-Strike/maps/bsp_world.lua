@@ -720,7 +720,7 @@ function W.createView()
                     g.addSubGeometry(subGeometry(v, ii));
                     geos.push(g);
                 }
-                if (W3.modelGeo == null) { W3.modelGeo = [null, null]; W3.modelMat = [null, null]; W3.bodies = new haxe.ds.StringMap(); }
+                if (W3.modelGeo == null) { W3.modelGeo = [null, null, null, null]; W3.modelMat = [null, null, null, null]; W3.bodies = new haxe.ds.StringMap(); }
                 W3.modelGeo[team] = geos;
                 W3.modelMat[team] = textured(img, true);
                 return 'ok ' + n;
@@ -824,8 +824,10 @@ local function layer(id, team, pose, dir, x, y, z, nx, ny, dz, forward)
         (cx + 1) / ATLAS, (cy + 1) / ATLAS, (cx + ACW - 1) / ATLAS, (cy + ACH - 1) / ATLAS })
 end
 
-local MODELS3D, modelsLoaded = false, false
-function W.models3d(arg)                                    -- /models 1 : real 3D players instead of billboards
+local MODELS3D, modelsLoaded, modelsTried = false, false, false
+local hostagesLoaded, hostagesOk = false, false
+function W.models3d(arg)                                    -- real 3D players (default on); /models 0 goes back to billboards
+    modelsTried = true
     if arg == '0' then MODELS3D = false return 'billboard players' end
     if not (checkFileExists('models/players3d/t.txt') and checkFileExists('models/players3d/ct.txt')) then
         return 'no 3D models: run  python dev-tools/bake_meshes.py  first'
@@ -838,11 +840,23 @@ function W.models3d(arg)                                    -- /models 1 : real 
         end
         modelsLoaded = true
     end
+    if not hostagesLoaded then                              -- the hostage skins (teams 2 and 3), optional
+        hostagesLoaded = true
+        for skin = 0, 1 do
+            local key = 'h' .. skin
+            if checkFileExists('models/players3d/' .. key .. '.txt') then
+                local r = w3ModelsLoad(2 + skin, getTextFromFile('models/players3d/' .. key .. '.txt'), 'cstrike/generated/models/' .. key)
+                debugPrint('3D models ' .. key .. ': ' .. tostring(r))
+                if type(r) == 'string' and string.sub(r, 1, 2) == 'ok' then hostagesOk = true end
+            end
+        end
+    end
     MODELS3D = true
-    return '3D player models ON (experimental)'
+    return '3D player models ON'
 end
 
 function W.soldier(slot, team, legs, torso, aimYaw, legYaw, dz, x, y, z, camX, camY)
+    if not modelsTried then debugPrint('3D models: ' .. W.models3d('1')) end     -- on by default, billboards if the files are missing
     if MODELS3D then
         hide('L' .. slot) hide('T' .. slot)
         w3Body('P' .. slot, team, legs, torso, x, y, z, dz, legYaw, aimYaw)
@@ -859,6 +873,14 @@ function W.soldier(slot, team, legs, torso, aimYaw, legYaw, dz, x, y, z, camX, c
         hide('L' .. slot)
         layer('T' .. slot, team, torso, viewDir(nx, ny, aimYaw), x, y, z, nx, ny, 0, 0)
     end
+end
+
+-- a hostage is only ever a 3D model (poses 0-5 crouching, 6-9 standing, 10-17 walking). Returns false when the models are not there.
+function W.hostage(slot, skin, pose, yaw, x, y, z)
+    if not modelsTried then debugPrint('3D models: ' .. W.models3d('1')) end
+    if not (MODELS3D and hostagesOk) then return false end
+    w3Body('P' .. slot, 2 + skin, -1, pose, x, y, z, 0, yaw, yaw)
+    return true
 end
 
 function W.hideSoldier(slot) hide('L' .. slot) hide('T' .. slot) if MODELS3D then w3BodyHide('P' .. slot) end end

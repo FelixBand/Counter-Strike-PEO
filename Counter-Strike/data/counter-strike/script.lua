@@ -2710,8 +2710,17 @@ function V.drawMap()
     for i = 1, 4 do                                         -- hostages use slots 20-23
         local h = hosts[i]
         if h and h.state ~= 2 then
-            local legs, torso, legYaw, dz = posesFor(h)
-            BSP.soldier(19 + i, 1, legs, torso, h.ang, legYaw, dz, h.x, h.y, h.jumpZ, ct.x, ct.y)
+            local moving = h.drawX and (abs(h.x - h.drawX) + abs(h.y - h.drawY) > 0.3)
+            h.drawX, h.drawY = h.x, h.y
+            if moving then h.walkUntil = clock + 0.25 end
+            local pose                                      -- 0-5 crouched and waiting, 6-9 standing, 10-17 walking
+            if h.state == 0 then pose = floor(clock * 9.8) % 6
+            elseif clock < (h.walkUntil or 0) then pose = 10 + floor(clock * 9.4) % 8
+            else pose = 6 + floor(clock * 2.4) % 4 end
+            if not BSP.hostage(19 + i, (i - 1) % 2, pose, h.ang, h.x, h.y, h.jumpZ) then
+                local legs, torso, legYaw, dz = posesFor(h)
+                BSP.soldier(19 + i, 1, legs, torso, h.ang, legYaw, dz, h.x, h.y, h.jumpZ, ct.x, ct.y)
+            end
         else
             BSP.hideSoldier(19 + i)
         end

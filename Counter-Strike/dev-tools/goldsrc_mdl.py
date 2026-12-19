@@ -45,6 +45,8 @@ class Mdl:
             if flags & 0x40: rgba[..., 3] = np.where(pix == 255, 0, 255)
             self.textures.append(dict(name=name, flags=flags, w=w, h=h_, rgba=rgba))
         self.skin = struct.unpack_from('<%dh' % nskinref, d, skini) if nskinref else ()
+        nfam = h[14]
+        self.skin_families = [struct.unpack_from('<%dh' % nskinref, d, skini + f*nskinref*2) for f in range(nfam)] if nskinref else []
         self.attachments = []
         for i in range(natt):
             a = atti + i*88
