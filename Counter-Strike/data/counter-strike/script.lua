@@ -3890,11 +3890,10 @@ local function updateMe(dt, live, frozen)
     end
     if V.resumeZoom > 0 and clock >= V.nextAttack then V.zoom, V.resumeZoom = V.resumeZoom, 0 end
 
-    -- stance
+    -- Stance input. On BSP maps, BSP.move may reject standing when the full
+    -- player hull would overlap a ceiling or other low obstacle.
     me.duck = down('CONTROL')
     me.walking = down('SHIFT')
-    local wantEye = me.duck and EYE_DUCK or EYE_STAND
-    me.eye = me.eye + max(-140 * dt, min(140 * dt, wantEye - me.eye))
 
     local site = siteAt(me)
     if game.mode == 'hostage' and me.team == 1 and me.alive and game.phase == PH_LIVE and tapped('E') then
@@ -3924,7 +3923,10 @@ local function updateMe(dt, live, frozen)
     local st = (down('D') and 1 or 0) - (down('A') and 1 or 0)
     local len = sqrt(fw * fw + st * st)
     local maxSpeed = (w.scope and V.zoom > 0) and 150 or w.speed
-    if me.duck then maxSpeed = maxSpeed * PHYS.duckScale elseif me.walking then maxSpeed = maxSpeed * PHYS.walkScale end
+    -- BSP applies stance speed after the collision-approved hull check.
+    if not BSP then
+        if me.duck then maxSpeed = maxSpeed * PHYS.duckScale elseif me.walking then maxSpeed = maxSpeed * PHYS.walkScale end
+    end
     local wx, wy = 0, 0
     if len > 0 then
         local ca, sa = cos(me.ang), sin(me.ang)
@@ -3942,7 +3944,7 @@ local function updateMe(dt, live, frozen)
         if still then me.vx, me.vy = 0, 0 end
         if BSP then
             me.ladderIn = { fw = still and 0 or fw, st = st, pitch = V.pitch, yaw = me.ang }
-            BSP.move(me, dt, wx, wy, (len > 0 and not still) and maxSpeed or 0, me.duck, jump)
+            BSP.move(me, dt, wx, wy, (len > 0 and not still) and maxSpeed or 0, me.duck, jump, PHYS.duckScale, me.walking, PHYS.walkScale)
         else
             if not still then walk(me, dt, wx, wy, len > 0 and maxSpeed or 0) end
             if not me.onGround then
@@ -3952,6 +3954,12 @@ local function updateMe(dt, live, frozen)
             end
         end
     end
+
+    -- Keep eye height in sync with the collision solver's accepted stance.
+    -- If a ceiling blocks standing, BSP.move leaves me.duck true and the view
+    -- stays at duck height instead of clipping upward through the obstacle.
+    local wantEye = me.duck and EYE_DUCK or EYE_STAND
+    me.eye = me.eye + max(-140 * dt, min(140 * dt, wantEye - me.eye))
 
     -- trigger
     local click = clicked('left')

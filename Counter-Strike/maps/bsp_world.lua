@@ -300,19 +300,31 @@ local function ladderTick(s, dt, wantDuck, jump, hull, half, x, y, z)
 end
 
 -- One tick. s: x, y, jumpZ (feet), vx, vy, jumpVZ, onGround, hullDuck
-function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump)
+function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump, duckScale, walking, walkScale)
     if wantDuck and not s.hullDuck then
         s.hullDuck = true
         if not s.onGround then s.jumpZ = s.jumpZ + 18 end   -- ducking in the air pulls your feet up (crouch jump)
     elseif not wantDuck and s.hullDuck then
+        -- Half-Life-style PM_UnDuck: test the full standing hull before
+        -- changing stance. If it overlaps a ceiling, stay ducked in place.
         local z = s.onGround and s.jumpZ or s.jumpZ - 18
-        if free(1, s.x, s.y, z + 36) then s.hullDuck, s.jumpZ = false, z end
+        local standZ = z + 36
+        local headroom = trace(1, s.x, s.y, standZ, s.x, s.y, standZ)
+        if not headroom.startsolid and not headroom.allsolid then
+            s.hullDuck, s.jumpZ = false, z
+        end
     end
     s.duck = s.hullDuck
+    -- Apply movement speed from the stance the hull check actually accepted.
+    if s.hullDuck then
+        wishSpeed = wishSpeed * (duckScale or 1)
+    elseif walking then
+        wishSpeed = wishSpeed * (walkScale or 1)
+    end
     local hull, half = hullOf(s)
     local x, y, z = unstick(hull, s.x, s.y, s.jumpZ + half)
     if #ladders > 0 then
-        local handled, changed = ladderTick(s, dt, wantDuck, jump, hull, half, x, y, z)
+        local handled, changed = ladderTick(s, dt, s.hullDuck, jump, hull, half, x, y, z)
         if handled then return end
         if changed then x, y, z = s.x, s.y, s.jumpZ + half end
     end
