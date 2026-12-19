@@ -1,1 +1,1 @@
-https://github.com/FelixBand/Counter-Strike-PEO/archive/refs/heads/main.zip
+https://github.com/FelixBand/Counter-Strike-PEO/releases/download/continuous/Counter-Strike.zip
