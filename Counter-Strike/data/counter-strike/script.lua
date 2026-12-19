@@ -1129,8 +1129,11 @@ end
 
 local function authoritySid()
     if not online then return meSid end
-    local l = sortedSids()
-    return l[1] or meSid
+    if type(_G.arenaIsHost) == 'function' then
+        local ok, isHost = pcall(arenaIsHost)
+        if ok and isHost then return meSid end
+    end
+    return nil
 end
 
 local function broadcastG()
@@ -1148,7 +1151,11 @@ local function setPhase(phase, round, winner, reason)    -- authority only
     local p = game
     local scoreT, scoreCT = p.scoreT, p.scoreCT
     if phase == PH_OVER then
-        if winner == 1 then scoreCT = scoreCT + 1 else scoreT = scoreT + 1 end
+        if winner == 1 then
+            scoreCT = scoreCT + 1
+        elseif winner == 0 then
+            scoreT = scoreT + 1
+        end
     end
     applyG(phase, round, nowMs(), scoreT, scoreCT, winner or -1, reason or '', bomb.planted, bomb.plantMs, bomb.x, bomb.y, bomb.defused)
     broadcastG()
@@ -1928,6 +1935,28 @@ local function runCommand(text)
         if CFG.round < 10 then CFG.round = 10 end
         say(cmd .. ' set to ' .. CFG[key])
         net(string.format('M|%d|%d|%d|%d|%d|%d', CFG.freeze, CFG.round, CFG.maxRounds, CFG.winLimit, CFG.timeLimit, CFG.startMoney))
+    elseif cmd == 'endround' then
+        if online and authoritySid() ~= meSid then
+            say('Only the host can end the round')
+            return
+        end
+        if game.phase ~= PH_LIVE then
+            say('There is no active round to end')
+            return
+        end
+        -- End the current round without awarding either team a point.
+        setPhase(PH_FREEZE, game.round + 1)
+
+    elseif cmd == 'lobby' or cmd == 'leave' then
+        if not online then
+            say('You are not in an online room')
+            return
+        end
+        say('Leaving match...')
+        if type(_G.arenaLeave) == 'function' then
+            arenaLeave()
+        end
+
     elseif cmd == 'endmatch' then
         if online and authoritySid() ~= meSid then say('Only the host can end the match') return end
         setPhase(PH_MATCH, game.round, game.scoreT > game.scoreCT and 0 or 1, '')
@@ -1993,6 +2022,12 @@ function onCreate()
             createCallback('arenaSide', function(sid:String) {
                 var p = GameClient.room.state.players.get(sid);
                 return p == null ? true : p.bfSide;
+            });
+            createCallback('arenaIsHost', function() {
+                return GameClient.isConnected() && GameClient.isOwner;
+            });
+            createCallback('arenaLeave', function() {
+                GameClient.leaveRoom();
             });
         ]])
     end
