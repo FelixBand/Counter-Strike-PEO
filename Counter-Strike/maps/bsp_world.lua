@@ -115,6 +115,7 @@ local function trace(hull, x1, y1, z1, x2, y2, z2)
 end
 W.trace = trace
 
+function W.trace(h, x1, y1, z1, x2, y2, z2) return trace(h, x1, y1, z1, x2, y2, z2) end
 function W.los(x1, y1, z1, x2, y2, z2) return trace(0, x1, y1, z1, x2, y2, z2).fraction >= 1 end
 
 -- horizontal distance a bullet flies before it meets the map
@@ -184,6 +185,120 @@ local function unstick(hull, x, y, z)
     return x, y, z
 end
 
+-- ===== ladders (func_ladder; CS 1.6 nav files carry none, so they come from the BSP, see @ladders in world.txt) ============
+-- a ladder is a thin slab; n = the side you climb it from (outward normal); the top platform lies behind it, along -n
+local ladders = {}
+for _, r in ipairs(sec.ladders or {}) do
+    local L = { x0 = r[1], y0 = r[2], z0 = r[3], x1 = r[4], y1 = r[5], z1 = r[6], axis = r[7], side = r[8], bot = r[9], top = r[10] }
+    L.nx, L.ny = L.axis == 0 and L.side or 0, L.axis == 1 and L.side or 0
+    L.cx, L.cy = (L.x0 + L.x1) / 2, (L.y0 + L.y1) / 2
+    L.thin = L.axis == 0 and (L.x1 - L.x0) or (L.y1 - L.y0)
+    ladders[#ladders + 1] = L
+end
+W.ladders = ladders
+local CLIMB = 200
+
+local function touchLadder(x, y, feet, m)
+    for _, L in ipairs(ladders) do
+        if x >= L.x0 - m and x <= L.x1 + m and y >= L.y0 - m and y <= L.y1 + m and feet + 70 >= L.z0 and feet <= L.z1 + 8 then
+            return L
+        end
+    end
+end
+
+-- returns true when the ladder handled this tick
+local function ladderTick(s, dt, wantDuck, jump, hull, half, x, y, z)
+    s.ladderCool = max(0, (s.ladderCool or 0) - dt)
+    local L = s.ladder
+    local feet = z - half
+    if not L then
+        if s.ladderCool > 0 then return false end
+        local cand = touchLadder(x, y, feet, 24)
+        local fromTop = false
+        if not cand then                                            -- standing where the top lets out: climb down from there
+            for _, T in ipairs(ladders) do
+                local p = T.land
+                if p and (x - p[1]) ^ 2 + (y - p[2]) ^ 2 < 36 * 36 and abs(feet - p[3]) < 24 then
+                    local li = s.ladderIn
+                    local want = li and li.fw > 0 and cos(li.yaw) * (T.cx - p[1]) + sin(li.yaw) * (T.cy - p[2]) > 0 and li.pitch < -0.2
+                    if want or (not li and (s.ladderWant or 0) < 0) then cand, fromTop = T, true break end
+                end
+            end
+        end
+        if not cand then return false end
+        local dir = 0
+        local li = s.ladderIn
+        if li then                                                  -- a human: walk into it facing it
+            if li.fw ~= 0 then
+                local fx, fy = cos(li.yaw), sin(li.yaw)
+                local into = -(fx * cand.nx + fy * cand.ny)           -- facing the ladder from the front
+                if into > 0.3 then dir = li.fw * (li.pitch > -0.35 and 1 or -1)
+                end
+            end
+            if fromTop then dir = -1 end
+        else
+            dir = s.ladderWant or 0
+        end
+        if dir == 0 then return false end
+        L = cand
+        s.ladder, s.ladderDir, s.ladderLastZ, s.ladderStall = L, dir, nil, 0
+        s.onGround, s.vx, s.vy, s.jumpVZ = false, 0, 0, 0
+        if fromTop then z, x, y = L.topZ + half - 14, L.cx, L.cy end
+        if fromTop or (x - L.cx) ^ 2 + (y - L.cy) ^ 2 < 60 * 60 then   -- hang on its face, as close to the wall as the hull allows
+            for d = 0, L.thin / 2 + 20 do
+                local ex, ey = L.cx + L.nx * d, L.cy + L.ny * d
+                if free(hull, ex, ey, z) then x, y = ex, ey break end
+            end
+        end
+        if L.axis == 0 then y = max(L.y0, min(L.y1, y)) else x = max(L.x0, min(L.x1, x)) end
+        feet = z - half
+    end
+    local dir
+    local li = s.ladderIn
+    if li then
+        if jump then dir = nil
+        elseif li.fw == 0 then dir = 0
+        else dir = li.fw * (li.pitch > -0.35 and 1 or -1) end
+    else
+        dir = s.ladderWant or 0
+    end
+    if dir == nil or not touchLadder(x, y, feet, 28) then               -- let go (jump off, or slid out of reach)
+        if dir == nil then s.vx, s.vy, s.jumpVZ = L.nx * 270, L.ny * 270, 150 else s.vx, s.vy, s.jumpVZ = 0, 0, 0 end
+        s.ladder, s.ladderCool = nil, 0.45
+        s.x, s.y, s.jumpZ = x, y, feet
+        return false, true
+    end
+    s.ladderDir = dir ~= 0 and dir or s.ladderDir
+    local topZ = L.topZ or L.z1
+    local land = L.land
+    local rose = feet - (s.ladderLastZ or feet)
+    s.ladderLastZ = feet
+    s.ladderStall = (dir > 0 and rose < dt * CLIMB * 0.3) and (s.ladderStall or 0) + 1 or 0
+    if dir > 0 and (feet >= topZ - 12 or (s.ladderStall >= 3 and feet >= topZ - 90)) then   -- over the top
+        s.ladder, s.ladderCool = nil, 0.6
+        s.vx, s.vy, s.jumpVZ, s.onGround = -L.nx * 150, -L.ny * 150, 230, false
+        s.x, s.y, s.jumpZ = x, y, feet
+        if land then                                                  -- step out onto the platform
+            s.x, s.y, s.jumpZ, s.vx, s.vy, s.jumpVZ, s.onGround = land[1], land[2], land[3] + 1, 0, 0, 0, false
+        end
+        s.ladderStall = 0
+        return false, true
+    end
+    if free(hull, x - L.nx * 2, y - L.ny * 2, z) then x, y = x - L.nx * 2, y - L.ny * 2 end     -- keep hugging the wall
+    local nx2, ny2, nz2 = flyMove(hull, x, y, z, 0, 0, dir * CLIMB * (wantDuck and 0.34 or 1), dt)
+    if dir < 0 then
+        local g = trace(hull, nx2, ny2, nz2, nx2, ny2, nz2 - 3)
+        if g.fraction < 1 and g.nz >= 0.7 then                              -- reached the floor
+            s.ladder, s.ladderCool = nil, 0.3
+            s.x, s.y, s.jumpZ, s.vx, s.vy, s.jumpVZ = nx2, ny2, nz2 - half, 0, 0, 0
+            return false, true
+        end
+    end
+    s.x, s.y, s.jumpZ = nx2, ny2, nz2 - half
+    s.vx, s.vy, s.jumpVZ, s.onGround = 0, 0, 0, false
+    return true
+end
+
 -- One tick. s: x, y, jumpZ (feet), vx, vy, jumpVZ, onGround, hullDuck
 function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump)
     if wantDuck and not s.hullDuck then
@@ -196,6 +311,11 @@ function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump)
     s.duck = s.hullDuck
     local hull, half = hullOf(s)
     local x, y, z = unstick(hull, s.x, s.y, s.jumpZ + half)
+    if #ladders > 0 then
+        local handled, changed = ladderTick(s, dt, wantDuck, jump, hull, half, x, y, z)
+        if handled then return end
+        if changed then x, y, z = s.x, s.y, s.jumpZ + half end
+    end
 
     if jump and s.onGround then s.jumpVZ, s.onGround = PHYS.jump, false end
 
@@ -313,6 +433,35 @@ local function heightIn(a, x, y)
     return (a.z00 * (1 - u) + a.z10 * u) * (1 - v) + (a.z01 * (1 - u) + a.z11 * u) * v
 end
 
+-- ladders join two nav areas (both ways); a route over a ladder costs extra
+local ladderOf = {}
+for _, L in ipairs(ladders) do
+    local lo, hi = areas[L.bot], areas[L.top]
+    if lo and hi then
+        local tx, ty = L.cx - L.nx * (L.thin / 2 + 22), L.cy - L.ny * (L.thin / 2 + 22)
+        L.topZ, L.botZ = heightIn(hi, tx, ty), heightIn(lo, L.cx + L.nx * (L.thin / 2 + 22), L.cy + L.ny * (L.thin / 2 + 22))
+        local best, bd = nil, 1e18                                   -- where the top of the ladder lets you out: a standable spot in the top area
+        for px = hi.x0 + 2, hi.x1 - 2, 6 do
+            for py = hi.y0 + 2, hi.y1 - 2, 6 do
+                local d = (px - L.cx) ^ 2 + (py - L.cy) ^ 2
+                if d < bd and d < 260 * 260 then
+                    local pz = heightIn(hi, px, py) + 37
+                    if free(1, px, py, pz + 20) then
+                        local t = trace(1, px, py, pz + 20, px, py, pz - 40)           -- the real floor (nav heights are approximate)
+                        if t.fraction < 1 and t.nz >= 0.7 and not t.startsolid then best, bd = { px, py, t.z - 36 }, d end
+                    end
+                end
+            end
+        end
+        L.land = best
+        if best then                                              -- (a ladder with no way off at the top is for players only)
+            table.insert(lo.links, hi.i)
+            table.insert(hi.links, lo.i)
+            ladderOf[lo.i * 4096 + hi.i], ladderOf[hi.i * 4096 + lo.i] = L, L
+        end
+    end
+end
+
 local function areaAt(x, y, z)
     local best, bd = nil, huge
     for _, a in ipairs(grid[floor(x / CELL) * 1000 + floor(y / CELL)] or {}) do
@@ -410,7 +559,7 @@ local function findPath(from, to, pen)                      -- A*; pen: extra co
             local a = areas[i]
             for _, j in ipairs(a.links) do
                 local b = areas[j]
-                local cost = g[i] + sqrt((a.cx - b.cx) ^ 2 + (a.cy - b.cy) ^ 2 + (a.cz - b.cz) ^ 2) + (pen and pen[j] or 0) + (badAreas[j] or 0) * 4000
+                local cost = g[i] + sqrt((a.cx - b.cx) ^ 2 + (a.cy - b.cy) ^ 2 + (a.cz - b.cz) ^ 2) + (pen and pen[j] or 0) + (badAreas[j] or 0) * 4000 + (ladderOf[i * 4096 + j] and 250 or 0)
                 if b.cz - a.cz > 30 then cost = cost + 150 end
                 if not g[j] or cost < g[j] then
                     g[j], parent[j] = cost, i
@@ -467,6 +616,30 @@ function W.steer(b, gx, gy, gz, clock)
     end
     local tx, ty, jump, duck = gx, gy, false, false
     local nxt = n.path and n.path[n.at + 1]
+    local lad = b.ladder
+    if lad then                                              -- hanging on a ladder: keep going the way we started
+        b.ladderWant = b.ladderDir or 1
+        n.check, n.x, n.y = clock, b.x, b.y
+        return -lad.nx, -lad.ny, false, false
+    end
+    local rung = nxt and ladderOf[n.path[n.at].i * 4096 + nxt.i]
+    if rung then
+        local up = rung.bot == n.path[n.at].i
+        local px, py
+        if up then px, py = rung.cx + rung.nx * (rung.thin / 2 + 18), rung.cy + rung.ny * (rung.thin / 2 + 18)
+        else px, py = rung.cx - rung.nx * (rung.thin / 2 + 14), rung.cy - rung.ny * (rung.thin / 2 + 14) end
+        if rung.axis == 0 then py = max(rung.y0 + 6, min(rung.y1 - 6, py)) else px = max(rung.x0 + 6, min(rung.x1 - 6, px)) end
+        local d2 = (px - b.x) ^ 2 + (py - b.y) ^ 2
+        n.check, n.x, n.y = clock, b.x, b.y                   -- (waiting at a ladder is not being stuck)
+        if d2 > 22 * 22 then
+            local len = sqrt(d2)
+            return (px - b.x) / len, (py - b.y) / len, false, false
+        end
+        b.ladderWant = up and 1 or -1
+        local sx, sy = -rung.nx, -rung.ny                       -- up: push into it from the front; down: from behind
+        if not up then sx, sy = rung.nx, rung.ny end
+        return sx, sy, false, false
+    end
     if nxt then
         tx, ty = crossing(n.path[n.at], nxt, b.x, b.y)
         local rise = heightIn(nxt, tx, ty) - b.jumpZ
@@ -850,7 +1023,7 @@ function W.createView()
                     g.addSubGeometry(subGeometry(v, ii));
                     geos.push(g);
                 }
-                if (W3.modelGeo == null) { W3.modelGeo = [null, null, null, null]; W3.modelMat = [null, null, null, null]; W3.bodies = new haxe.ds.StringMap(); }
+                if (W3.modelGeo == null) { W3.modelGeo = [null, null, null, null, null, null]; W3.modelMat = [null, null, null, null, null, null]; W3.bodies = new haxe.ds.StringMap(); }
                 W3.modelGeo[team] = geos;
                 W3.modelMat[team] = textured(img, true);
                 return 'ok ' + n;
@@ -956,6 +1129,7 @@ end
 
 local MODELS3D, modelsLoaded, modelsTried = false, false, false
 local hostagesLoaded, hostagesOk = false, false
+local bombLoaded, bombModels = false, 0
 function W.models3d(arg)                                    -- real 3D players (default on); /models 0 goes back to billboards
     modelsTried = true
     if arg == '0' then MODELS3D = false return 'billboard players' end
@@ -978,6 +1152,16 @@ function W.models3d(arg)                                    -- real 3D players (
                 local r = w3ModelsLoad(2 + skin, getTextFromFile('models/players3d/' .. key .. '.txt'), 'cstrike/generated/models/' .. key)
                 debugPrint('3D models ' .. key .. ': ' .. tostring(r))
                 if type(r) == 'string' and string.sub(r, 1, 2) == 'ok' then hostagesOk = true end
+            end
+        end
+    end
+    if not bombLoaded then                                  -- the bomb: planted C4 (team slot 4) and the dropped backpack (5), optional
+        bombLoaded = true
+        for slot, key in pairs({ [4] = 'c4', [5] = 'pack' }) do
+            if checkFileExists('models/players3d/' .. key .. '.txt') then
+                local r = w3ModelsLoad(slot, getTextFromFile('models/players3d/' .. key .. '.txt'), 'cstrike/generated/models/' .. key)
+                debugPrint('3D models ' .. key .. ': ' .. tostring(r))
+                if type(r) == 'string' and string.sub(r, 1, 2) == 'ok' then bombModels = (bombModels or 0) + 1 end
             end
         end
     end
@@ -1027,7 +1211,17 @@ function W.tracer(slot, x1, y1, z1, x2, y2, z2, camX, camY, camZ)
         x1 - sx, z1 - sz, -(y1 - sy), x2 - sx, z2 - sz, -(y2 - sy), 0, 0, 1, 1 })
 end
 
-function W.bomb(show, x, y, z, blink)
+function W.bomb(show, x, y, z, blink, dropped)
+    if not modelsTried then debugPrint('3D models: ' .. W.models3d('1')) end
+    if MODELS3D and bombModels == 2 then                    -- the real models: w_c4.mdl planted, w_backpack.mdl on the ground
+        hide('c1') hide('c2')
+        if not show then hide('c3') w3BodyHide('C4') return end
+        w3Body('C4', dropped and 5 or 4, -1, 0, x, y, z, 0, dropped and 0.6 or 0, 0)
+        if blink and not dropped then
+            quad('c3', 4, { x - 1.2, z + 6.8, -(y - 1.2), x + 1.2, z + 6.8, -(y - 1.2), x - 1.2, z + 6.8, -(y + 1.2), x + 1.2, z + 6.8, -(y + 1.2), 0, 0, 1, 1 })
+        else hide('c3') end
+        return
+    end
     if not show then hide('c1') hide('c2') hide('c3') return end
     local function face(id, mat, ax, ay, az, bx, by, bz, cx, cy, cz, ex, ey, ez)
         quad(id, mat, { x + ax, z + az, -(y + ay), x + bx, z + bz, -(y + by),

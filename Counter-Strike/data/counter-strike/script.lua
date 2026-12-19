@@ -31,6 +31,8 @@ local VIEW_RANGE = 1000
 local SEND_DT = 1 / 15
 local MAX_TRACERS = 60
 local BOTS_PER_TEAM = 3
+local MAX_BOTS = 16
+local BOT_SYNC_DT = 0.15
 local PREFIX = 'CS3|'
 local COLOR_T, COLOR_CT = 'FFA640', '5AA9FF'
 local HUD_COLOR = 'FFA000'            -- the classic CS HUD orange
@@ -206,10 +208,10 @@ end
 local PH_WAIT, PH_FREEZE, PH_LIVE, PH_OVER, PH_MATCH = 0, 1, 2, 3, 4
 
 -- ===== state ================================================================================================================
-local online, botsOn = false, false
+local online = false
 aiNoise = function() end                  -- set by the bot AI: lets bots hear gunfire, footsteps, grenades and the bomb
 local BSP = nil                              -- set when the song is a converted map (maps/<song>/), see maps/bsp_world.lua
-local CHEATS = { on = false, typing = false, chatReady = false }
+local CHEATS = { botStop = false, on = false, typing = false, chatReady = false }
 local meSid = 'me'
 local me = nil
 local ships, order = {}, {}
@@ -217,7 +219,7 @@ local tracers = {}
 local nades, smokes = {}, {}
 local hurt, die, markDead                -- defined further down; grenades need them
 local clock = 0
-local timers = { send = 0, hb = 0, seen = 0, spot = 0, hud = 0 }
+local timers = { send = 0, hb = 0, seen = 0, spot = 0, hud = 0, bots = 0, team = 0 }
 local shipCount = 0
 local feed = {}
 local endedSong = false
@@ -233,7 +235,7 @@ local NPL, NBUL = 12, 20
 local distCache = {}
 
 local game = { phase = PH_WAIT, round = 0, phaseMs = 0, scoreT = 0, scoreCT = 0, winner = -1, reason = '', t0 = 0, mode = 'bomb' }
-local bomb = { planted = false, defused = false, x = 0, y = 0, z = 0, plantMs = 0, nextBeep = 0, exploded = false, blasted = false }
+local bomb = { carrier = nil, dropped = nil, planted = false, defused = false, x = 0, y = 0, z = 0, plantMs = 0, nextBeep = 0, exploded = false, blasted = false }
 local plantProg, defuseProg = 0, 0
 local matchOverClock = 0
 
@@ -319,12 +321,16 @@ local function shipName(sid)
     return tostring(sid)
 end
 
-local function sideTeam(sid)             -- BF side = CT (1), opponent side = T (0)
+function knownSide(sid)                   -- the side the room says this player picked (nil while we do not know yet)
     if type(_G.arenaSide) == 'function' then
         local ok, bf = pcall(arenaSide, sid)
         if ok and bf ~= nil then return bf and 1 or 0 end
     end
-    return 1
+    return nil
+end
+
+local function sideTeam(sid)             -- BF side = CT (1), opponent side = T (0)
+    return knownSide(sid) or 1
 end
 
 local function solidAt(tx, ty)
@@ -493,6 +499,7 @@ local function resetBody(s)
     s.shotAt, s.reloadUntil, s.deadAt, s.headshot, s.walking = -10, 0, 0, false, false
     s.botPlant, s.botDefuse, s.thinkT, s.seenFor, s.burst, s.fireT, s.spotUntil = 0, 0, 0, 0, 0, 0, 0
     s.hullDuck, s.nav = false, nil
+    s.ladder, s.ladderWant, s.ladderCool = nil, 0, 0
     s.pitch, s.targetPitch, s.eye, s.targetEye, s.zoom = 0, 0, EYE_STAND, EYE_STAND, 0
     s.specAnim = nil
 end
@@ -535,11 +542,6 @@ end
 local function ensureRemote(sid, team)
     local s = ships[sid]
     if s then return s end
-    if botsOn then                          -- a real player showed up: the bots leave
-        botsOn = false
-        for i = #order, 1, -1 do if order[i].isBot then removeShip(order[i]) end end
-        game.phase, game.round = PH_WAIT, 0
-    end
     return createShip(sid, shipName(sid), false, false, team or sideTeam(sid))
 end
 
@@ -761,7 +763,7 @@ function explodeNade(n)
         playAt('cstrike/weapons/hegrenade-1', x, y, 6000)
         n.boomUntil = clock + 0.35
         for _, t in ipairs(order) do
-            if t.alive and t.team ~= n.team and (t.isLocal or t.isBot) and t.x > -400 then
+            if t.alive and t.team ~= n.team and (t.isLocal or (t.isBot and isBotAuthority())) and t.x > -400 then
                 local d = sqrt((t.x - x) ^ 2 + (t.y - y) ^ 2 + (t.jumpZ + 30 - z) ^ 2)
                 if d < 350 and (not BSP or BSP.los(x, y, z + 6, t.x, t.y, t.jumpZ + 36)) then
                     hurt(t, max(1, 110 * (1 - d / 350)), 1.0, 'chest', n.owner, W_HE)
@@ -1058,6 +1060,21 @@ local function sendState()
         anim.action or 'idle', anim.elapsed or 0))
 end
 
+function spawnShip(s, index)                      -- put one ship on its team's spawn number `index`
+    resetBody(s)
+    if BSP then
+        s.x, s.y, s.jumpZ, s.ang = BSP.spawn(s.team, index)
+    else
+        local spawns = s.team == 1 and SPAWN_CT or SPAWN_T
+        local p = spawns[((index - 1) % #spawns) + 1]
+        s.x, s.y = p[1] * TS + TS / 2, p[2] * TS + TS / 2
+        s.ang = s.team == 1 and PI / 2 or -PI / 2      -- CTs face down the map, Ts face up
+    end
+    s.tx, s.ty, s.px, s.py, s.tAng, s.targetZ = s.x, s.y, s.x, s.y, s.ang, s.jumpZ
+    s.clip = weapons[s.weapon].mag
+    s.goalSite = (getRandomInt(0, 1) == 0) and 'A' or 'B'
+end
+
 local function startRound()               -- everyone back to their spawn, full health
     for _, b in ipairs(tracers) do b.active = false end
     nades, smokes = {}, {}
@@ -1084,22 +1101,12 @@ local function startRound()               -- everyone back to their spawn, full 
     plantProg, defuseProg = 0, 0
     distCache = {}
     for team = 0, 1 do
-        local spawns = team == 1 and SPAWN_CT or SPAWN_T
         for i, s in ipairs(teamMembers(team)) do
-            resetBody(s)
-            if BSP then
-                s.x, s.y, s.jumpZ, s.ang = BSP.spawn(team, i)
-            else
-                local p = spawns[((i - 1) % #spawns) + 1]
-                s.x, s.y = p[1] * TS + TS / 2, p[2] * TS + TS / 2
-                s.ang = team == 1 and PI / 2 or -PI / 2      -- CTs face down the map, Ts face up
-            end
-            s.tx, s.ty, s.px, s.py, s.tAng, s.targetZ = s.x, s.y, s.x, s.y, s.ang, s.jumpZ
-            if s.isBot then botBuy(s) end
-            s.clip = weapons[s.weapon].mag
-            s.goalSite = (getRandomInt(0, 1) == 0) and 'A' or 'B'
+            spawnShip(s, i)
+            if s.isBot then botBuy(s) s.clip = weapons[s.weapon].mag end
         end
     end
+    assignBombCarrier()
     AI.newRound()                                         -- plans, roles and routes for this round (changes every round)
     sendState()
 end
@@ -1141,11 +1148,74 @@ end
 
 local function authoritySid()
     if not online then return meSid end
+    if type(_G.arenaHostSid) == 'function' then            -- the room's owner, as every client sees it in the room state
+        local ok, host = pcall(arenaHostSid)
+        if ok and type(host) == 'string' and host ~= '' then return host end
+    end
     if type(_G.arenaIsHost) == 'function' then
         local ok, isHost = pcall(arenaIsHost)
         if ok and isHost then return meSid end
     end
-    return nil
+    local l = sortedSids()                                 -- no host information at all: everybody falls back to the same pick
+    return l[1] or meSid
+end
+
+function isBotAuthority()                         -- the host simulates the bots; everybody else only watches them
+    return (not online) or authoritySid() == meSid
+end
+
+function broadcastBots()
+    if not online or not isBotAuthority() then return end
+    local records = {}
+    for _, s in ipairs(order) do
+        if s.isBot then
+            records[#records + 1] = string.format('%s,%d,%d,%d,%.3f,%d,%d,%d,%d,%d,%d,%d,%d',
+                s.sid, s.team, floor(s.x), floor(s.y), s.ang, floor(max(0, s.hp)), s.alive and 1 or 0, s.weapon,
+                s.kills, s.deaths, floor(s.jumpZ), s.duck and 1 or 0, floor(max(0, s.armor)))
+        end
+    end
+    net('B|' .. (CHEATS.botStop and '1' or '0') .. '|' .. table.concat(records, ';'))
+end
+
+function botName(sid, team)
+    return (team == 1 and 'CT BOT ' or 'T BOT ') .. (sid:match('(%d+)$') or sid)
+end
+
+function createBot(team)
+    repeat timers.botSeq = (timers.botSeq or 0) + 1 until not ships["csbot" .. timers.botSeq]
+    local sid = "csbot" .. timers.botSeq
+    local bot = createShip(sid, botName(sid, team), false, true, team)
+    bot.lateJoin = true
+    for i, member in ipairs(teamMembers(team)) do
+        if member == bot then spawnShip(bot, i) break end
+    end
+    return bot
+end
+
+function botCount()
+    local count = 0
+    for _, s in ipairs(order) do if s.isBot then count = count + 1 end end
+    return count
+end
+
+function autoBotTeam()
+    local t, ct = #teamMembers(0), #teamMembers(1)
+    if t < ct then return 0 end
+    if ct < t then return 1 end
+    return getRandomInt(0, 1)
+end
+
+function kickBots(team)
+    local removed = 0
+    for i = #order, 1, -1 do
+        local s = order[i]
+        if s.isBot and (team == nil or s.team == team) then
+            if bomb.carrier == s.sid then bomb.carrier = nil end
+            removeShip(s)
+            removed = removed + 1
+        end
+    end
+    return removed
 end
 
 local function broadcastG()
@@ -1156,6 +1226,8 @@ local function broadcastG()
         reason, bomb.planted and 1 or 0, floor(bomb.plantMs), floor(bomb.x), floor(bomb.y), bomb.defused and 1 or 0,
         floor(bomb.z or 0)) .. '|' .. nowMs() .. '|' .. game.t0
     net('G|' .. msg)
+    local d = bomb.dropped
+    net('I|C|' .. (bomb.carrier or '-') .. (d and string.format('|%d|%d|%d', floor(d.x), floor(d.y), floor(d.z)) or ''))
     net(string.format('M|%d|%d|%d|%d|%d|%d', CFG.freeze, CFG.round, CFG.maxRounds, CFG.winLimit, CFG.timeLimit, CFG.startMoney))
 end
 
@@ -1233,6 +1305,41 @@ function markDead(s, headshot)
     s.deadAt, s.headshot = clock, headshot
     s.jumpZ = BSP and BSP.floorUnder(s.x, s.y, s.jumpZ + 4) or 0
     s.jumpVZ, s.onGround, s.vx, s.vy = 0, true, 0, 0
+    if bomb.carrier == s.sid then dropBomb(s) end
+end
+
+-- the bomb is an item: one Terrorist starts with it, it drops where he dies (or when he presses G) and any Terrorist can pick it up
+function dropBomb(s, silent)
+    if bomb.planted or bomb.carrier ~= s.sid then return end
+    bomb.carrier = nil
+    bomb.dropped = { x = s.x, y = s.y, z = s.jumpZ }
+    if me and me.team == 0 and not silent then pushFeed('THE BOMB HAS BEEN DROPPED') end
+end
+
+function pickupBomb(s)
+    bomb.carrier, bomb.dropped = s.sid, nil
+    if me and me.team == 0 then pushFeed(s == me and 'YOU HAVE THE BOMB' or ('THE BOMB IS CARRIED BY ' .. string.upper(s.name or '?'))) end
+    if s.isLocal then playCsSound('cstrike/weapons/clipin1') end
+end
+
+function assignBombCarrier()                      -- the same pick on every client: round number and the sorted Terrorists
+    bomb.carrier, bomb.dropped = nil, nil
+    if game.mode ~= 'bomb' and BSP then return end
+    local list = teamMembers(0)
+    if #list == 0 then return end
+    bomb.carrier = list[((game.round * 7919 + 13) % #list) + 1].sid
+end
+
+function updateBombItem()                         -- pickup by walking over it (everyone's own client decides for itself and its bots)
+    local d = bomb.dropped
+    if not d or bomb.planted or game.phase ~= PH_LIVE then return end
+    for _, s in ipairs(order) do
+        if s.alive and s.team == 0 and (s.isLocal or (s.isBot and isBotAuthority())) and ((s.x - d.x) ^ 2 + (s.y - d.y) ^ 2) < 52 ^ 2 and abs(s.jumpZ - d.z) < 60 then
+            pickupBomb(s)
+            net('I|1|' .. s.sid)
+            return
+        end
+    end
 end
 
 function die(victim, killerSid, wIdx, headshot)
@@ -1240,7 +1347,10 @@ function die(victim, killerSid, wIdx, headshot)
     victim.deaths = victim.deaths + 1
     local killer = ships[killerSid]
     feedLine(killer, victim, wIdx, headshot)
-    if killer and killer ~= victim and (killer.isLocal or not online) then
+    if online and victim.isBot and isBotAuthority() then
+        net(string.format('X|%s|%s|%d|%d', victim.sid, tostring(killerSid), wIdx or 0, headshot and 1 or 0))
+    end
+    if killer and killer ~= victim and (killer.isLocal or (killer.isBot and isBotAuthority()) or not online) then
         killer.kills = killer.kills + 1
         killer.money = min(MAX_MONEY, killer.money + ((weapons[wIdx] and weapons[wIdx].kind == 'knife') and 1500 or 300))
     end
@@ -1311,7 +1421,7 @@ local function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage)
     else
         spawnTracer(x + dx * 24, y + dy * 24, eyeZ + 24 * slope - 5, x + dx * hitDistance, y + dy * hitDistance, eyeZ + hitDistance * slope)
     end
-    if hit and canDamage and (hit.isLocal or hit.isBot) then
+    if hit and canDamage and (hit.isLocal or (hit.isBot and isBotAuthority())) then
         local amount
         if w.sp == 'shotgun' then amount = w.damage * max(0, 1 - hitDistance / w.range)
         else amount = w.damage * w.rangeMod ^ (hitDistance / 500) end
@@ -1326,6 +1436,9 @@ end
 
 -- every pellet of one shot; the seed makes all clients agree where they went
 local function fireShot(sid, team, wIdx, x, y, eyeZ, ang, pitch, spread, seed)
+    if online and isBotAuthority() and ships[sid] and ships[sid].isBot then
+        net(string.format('Q|%s|%d|%d|%d|%d|%.4f|%d|%.4f|%.4f|%d', sid, team, wIdx, floor(x), floor(y), ang, seed, pitch, spread, floor(eyeZ)))
+    end
     aiNoise(x, y, eyeZ - EYE_STAND, wIdx == W_USP and 1100 or 2000, team, 'shot')
     for i = 1, weapons[wIdx].pellets do
         local sx = (seededRand(seed, i * 4) + seededRand(seed, i * 4 + 1)) * 0.5 * spread
@@ -1458,6 +1571,7 @@ end
 local function plantBomb(x, y, z)
     if bomb.planted then return end
     bomb.z = z or 0
+    bomb.carrier, bomb.dropped = nil, nil
     bomb.planted, bomb.defused, bomb.x, bomb.y, bomb.plantMs, bomb.nextBeep = true, false, x, y, nowMs(), 0
     pushFeed('THE BOMB HAS BEEN PLANTED')
     aiNoise(x, y, z or 0, 1800, 0, 'plant')
@@ -1469,6 +1583,18 @@ local function defuseBomb()
     bomb.defused = true
     pushFeed('THE BOMB HAS BEEN DEFUSED')
     playCsSound('cstrike/weapons/c4_disarmed')
+end
+
+function botPlant(b)
+    if bomb.planted then return end
+    plantBomb(b.x, b.y, b.jumpZ)
+    if online then net(string.format('P|%d|%d|%d|%d', floor(bomb.x), floor(bomb.y), floor(bomb.plantMs), floor(bomb.z))) end
+end
+
+function botDefuse()
+    if not bomb.planted or bomb.defused then return end
+    defuseBomb()
+    if online then net('D|1') end
 end
 
 -- ===== bots =================================================================================================================
@@ -1640,12 +1766,12 @@ local function legacyBot(b, dt)                            -- the simple bot of 
 
     if b.team == 0 and not bomb.planted and onSite then
         b.botPlant = b.botPlant + dt
-        if b.botPlant >= PLANT_TIME then plantBomb(b.x, b.y, b.jumpZ) end
+        if b.botPlant >= PLANT_TIME then botPlant(b) end
         return
     end
     if b.team == 1 and bomb.planted and not bomb.defused and dGoal < 45 and atHeight then
         b.botDefuse = b.botDefuse + dt
-        if b.botDefuse >= DEFUSE_TIME then defuseBomb() end
+        if b.botDefuse >= DEFUSE_TIME then botDefuse() end
         return
     end
     b.botPlant, b.botDefuse = 0, 0
@@ -1706,7 +1832,7 @@ end
 -- ---------- senses ---------------------------------------------------------------------------------------------------------
 -- something made noise at (x, y, z): the enemies within `radius` may hear it
 function AI.noise(x, y, z, radius, team, kind)
-    if not (botsOn and BSP) then return end
+    if not (isBotAuthority() and BSP) then return end
     for _, b in ipairs(order) do
         if b.isBot and b.alive and b.team ~= team and b.skill then
             local d = AI.d2(b.x, b.y, x, y)
@@ -1816,6 +1942,9 @@ function AI.throw(b, id, tx, ty, tz)
     if not best or bestErr > max(90, d * 0.18) then return false end
     local vx, vy, vz, fx, fy, fz = nadeVelocity(yaw, best, 0, 0, 0)
     throwNade(id, b.sid, b.team, b.x + fx * 16, b.y + fy * 16, ez + fz * 16, vx, vy, vz)
+    if online then
+        net(string.format('Y|%s|%d|%d|%d|%d|%d|%d|%d', b.sid, id, floor(b.x + fx * 16), floor(b.y + fy * 16), floor(ez + fz * 16), floor(vx), floor(vy), floor(vz)))
+    end
     b.inv[id] = nil
     b.ai.nadeCool = clock + AI.rnd(2.5, 5)
     b.ai.look, b.pitch, b.ai.aimPitch = yaw, best, true
@@ -1914,11 +2043,11 @@ function AI.runTask(b, dt)
             elseif k == 'wait' and (t.cond() or clock - t.arrived > t.max) then AI.finish(b) end
         end
     elseif k == 'plant' then
-        if bomb.planted then AI.finish(b) return end
+        if bomb.planted or bomb.carrier ~= b.sid then AI.finish(b) return end
         if AI.moveTo(b, t.x, t.y, t.z, 0.8, dt, 36) then
             b.botPlant = b.botPlant + dt
             a.look = t.face or a.moveYaw
-            if b.botPlant >= PLANT_TIME then plantBomb(b.x, b.y, b.jumpZ) b.botPlant = 0 end
+            if b.botPlant >= PLANT_TIME then botPlant(b) b.botPlant = 0 end
         else b.botPlant = 0 end
     elseif k == 'defuse' then
         if bomb.defused or not bomb.planted then AI.finish(b) return end
@@ -1928,7 +2057,7 @@ function AI.runTask(b, dt)
             AI.moveTo(b, bomb.x, bomb.y, bomb.z, 1, dt, 30)
         elseif AI.safeToDefuse(b) then
             b.botDefuse = b.botDefuse + dt
-            if b.botDefuse >= DEFUSE_TIME then defuseBomb() end
+            if b.botDefuse >= DEFUSE_TIME then botDefuse() end
             AI.noise(bomb.x, bomb.y, bomb.z, 700, 1, 'defuse')
         else
             b.botDefuse = 0
@@ -2203,6 +2332,11 @@ function AI.update(b, dt)
     AI.init(b)
     b.ai = b.ai or {}
     local a = b.ai
+    if b.lateJoin then                                          -- added with /bot_add while the round runs: no plan, so go and look for the enemy
+        b.lateJoin = nil
+        local ex, ey, ez = BSP.spawn(1 - b.team, 1)
+        AI.setTask(b, { kind = 'roam', cx = ex, cy = ey, cz = ez, rmin = 0, rmax = 2200 })
+    end
     a.look = nil
     a.scanT = (a.scanT or 0) - dt
     if a.scanT <= 0 then a.scanT = AI.rnd(0.09, 0.16) a.vis, a.visD = AI.scan(b) end
@@ -2283,7 +2417,7 @@ function AI.avgMoney(team)
 end
 
 function AI.newRound()
-    if not (botsOn and BSP) then return end
+    if not (isBotAuthority() and BSP) then return end
     if game.round <= 1 or game.scoreT + game.scoreCT == 0 then AI.hist = {} end
     AI.team = {}
     for team = 0, 1 do
@@ -2291,7 +2425,7 @@ function AI.newRound()
         for _, s in ipairs(order) do
             if s.isBot and s.team == team then
                 AI.init(s)
-                s.ai, s.hear, s.prim = {}, nil, nil
+                s.ai, s.hear, s.prim, s.lateJoin = {}, nil, nil, nil
                 list[#list + 1] = s
             end
         end
@@ -2326,7 +2460,8 @@ function AI.planBombT(tm)
     local kind = kinds[getRandomInt(1, #kinds)]
     tm.plan, tm.site, tm.other = kind, site, other
     h.tSite, h.tLost = site, false
-    tm.carrier = bots[1]
+    tm.carrier = ships[bomb.carrier or '']
+    if tm.carrier and not tm.carrier.isBot then tm.carrier = nil end
     local spots = BSP.siteSpots(site)
     tm.plant = spots[getRandomInt(1, #spots)]
     local ref = bots[1]
@@ -2337,11 +2472,13 @@ function AI.planBombT(tm)
         for _, b in ipairs(bots) do AI.setTask(b, { kind = 'goto', x = tm.plant.x, y = tm.plant.y, z = tm.plant.z }) end
         return
     end
+    local free = {}                                             -- everybody except the bomb carrier can lurk or split off
+    for _, b in ipairs(bots) do if b ~= tm.carrier then free[#free + 1] = b end end
     local lurker
-    if #bots >= 4 and (kind == 'execute' or kind == 'default') and AI.chance(0.45) then lurker = bots[#bots] tm.lurker = lurker end
+    if #bots >= 4 and (kind == 'execute' or kind == 'default') and AI.chance(0.45) then lurker = free[#free] tm.lurker = lurker end
     local splitters = {}
     if kind == 'split' and #bots >= 3 then
-        for i = #bots, max(2, #bots - 1), -1 do splitters[bots[i]] = true end
+        for i = #free, max(1, #free - 1), -1 do splitters[free[i]] = true end
     end
     tm.execAt = AI.rnd(28, 52)                                  -- 'default': seconds of map control before going
     local escorts = {}
@@ -2525,7 +2662,7 @@ end
 
 -- ---------- the team brain: runs a few times a second ----------------------------------------------------------------------
 function AI.tick(dt)
-    if not (botsOn and BSP) or game.phase ~= PH_LIVE then return end
+    if not (isBotAuthority() and BSP) or game.phase ~= PH_LIVE then return end
     AI.clockT = (AI.clockT or 0) - dt
     if AI.clockT > 0 then return end
     AI.clockT = 0.25
@@ -2561,17 +2698,26 @@ end
 function AI.tickBombT(tm)
     -- the carrier died before planting: the closest living Terrorist takes over
     if not bomb.planted and tm.plant then
-        if not (tm.carrier and tm.carrier.alive) then
-            local best, bd = nil, 1e9
-            for _, b in ipairs(tm.bots) do
-                if b.alive then
-                    local d = AI.d2(b.x, b.y, tm.plant.x, tm.plant.y)
-                    if d < bd then best, bd = b, d end
-                end
+        local plantTask = function() return { kind = 'plant', x = tm.plant.x, y = tm.plant.y, z = tm.plant.z, face = AI.rnd(-3, 3) } end
+        local holder = ships[bomb.carrier or '']
+        if holder and holder.isBot and holder.alive then
+            if holder ~= tm.carrier or not (holder.ai.task and holder.ai.task.kind == 'plant') then   -- picked it up: go and plant it
+                tm.carrier, tm.pickBot = holder, nil
+                local t = holder.ai.task
+                if not (t and (t.kind == 'plant' or t.kind == 'route' or t.kind == 'wait')) or holder ~= tm.carrier then AI.setTask(holder, plantTask()) end
             end
-            if best then
-                tm.carrier = best
-                AI.setTask(best, { kind = 'plant', x = tm.plant.x, y = tm.plant.y, z = tm.plant.z, face = AI.rnd(-3, 3) })
+        elseif bomb.dropped then
+            -- the bomb is on the floor: the closest Terrorist goes and picks it up, then plants it
+            if not (tm.pickBot and tm.pickBot.alive) then
+                local best, bd = nil, 1e9
+                for _, b in ipairs(tm.bots) do
+                    if b.alive then
+                        local d = AI.d2(b.x, b.y, bomb.dropped.x, bomb.dropped.y)
+                        if d < bd then best, bd = b, d end
+                    end
+                end
+                tm.pickBot = best
+                if best then AI.setTask(best, { kind = 'goto', x = bomb.dropped.x, y = bomb.dropped.y, z = bomb.dropped.z, arrive = 28, nxt = plantTask() }) end
             end
         end
         -- everybody hurries when the round is running out
@@ -2788,13 +2934,92 @@ local function updateBot(b, dt)
 end
 
 -- ===== networking ===========================================================================================================
+function applyBotSnapshot(sid, rest)
+    if sid ~= authoritySid() then return end
+    local stopped, records = rest:match('^(%d)|(.*)$')
+    if not stopped then return end
+    CHEATS.botStop = stopped == '1'
+    local present = {}
+    for record in string.gmatch(records, '[^;]+') do
+        local f = {}
+        for value in string.gmatch(record, '[^,]+') do f[#f + 1] = value end
+        if #f == 13 and f[1]:match('^csbot%d+$') then
+            local team, x, y, ang, hp, alive, weapon, kills, deaths, z, duck, armor =
+                tonumber(f[2]), tonumber(f[3]), tonumber(f[4]), tonumber(f[5]), tonumber(f[6]), tonumber(f[7]),
+                tonumber(f[8]), tonumber(f[9]), tonumber(f[10]), tonumber(f[11]), tonumber(f[12]), tonumber(f[13])
+            if (team == 0 or team == 1) and x and y and ang and hp and (alive == 0 or alive == 1) and weapons[weapon]
+                and kills and deaths and z and (duck == 0 or duck == 1) and armor then
+                local bot = ships[f[1]]
+                if bot and not bot.isBot then
+                    bot = nil
+                elseif not bot then
+                    bot = createShip(f[1], botName(f[1], team), false, true, team)
+                end
+                if bot then
+                    present[f[1]] = true
+                    local isAlive = alive == 1
+                    if bot.x < -400 or (isAlive and not bot.alive) then
+                        bot.x, bot.y, bot.px, bot.py, bot.jumpZ = x, y, x, y, z
+                    end
+                    if bot.alive and not isAlive then markDead(bot, false)
+                    elseif isAlive and not bot.alive then bot.deadAt = 0 end
+                    bot.team, bot.tx, bot.ty, bot.tAng, bot.targetZ = team, x, y, ang, z
+                    if not bot.gotAng then bot.ang, bot.gotAng = ang, true end
+                    bot.hp, bot.alive, bot.weapon = hp, isAlive, weapon
+                    bot.kills, bot.deaths, bot.duck, bot.armor = kills, deaths, duck == 1, armor
+                    bot.lastSeen = clock
+                end
+            end
+        end
+    end
+    for i = #order, 1, -1 do
+        local bot = order[i]
+        if bot.isBot and not present[bot.sid] then
+            if bomb.carrier == bot.sid then bomb.carrier = nil end
+            removeShip(bot)
+        end
+    end
+end
+
 local function handleNet(sid, body)
     local kind = string.sub(body, 1, 1)
     local rest = string.sub(body, 3)
+    if kind == 'B' then                                   -- the host's bots
+        applyBotSnapshot(sid, rest)
+        return
+    end
     local v = {}
     for part in string.gmatch(rest, '[^|]+') do table.insert(v, part) end
-    if kind == 'S' then
-        local team = tonumber(v[7])
+    if kind == 'Q' then                                   -- a shot of one of the host's bots
+        local team, wIdx, x, y, ang, seed, pitch, spread, eyeZ = tonumber(v[2]), tonumber(v[3]), tonumber(v[4]),
+            tonumber(v[5]), tonumber(v[6]), tonumber(v[7]), tonumber(v[8]), tonumber(v[9]), tonumber(v[10])
+        local bot = ships[v[1]]
+        if sid == authoritySid() and bot and bot.isBot and team == bot.team and weapons[wIdx]
+            and x and y and ang and seed and pitch and spread and eyeZ then
+            playAt(weapons[wIdx].sound, x, y, 2400)
+            fireShot(bot.sid, team, wIdx, x, y, eyeZ, ang, pitch, spread, seed)
+        end
+    elseif kind == 'Y' then                               -- a grenade of one of the host's bots
+        local bot = ships[v[1]]
+        local id, x, y, z, vx, vy, vz = tonumber(v[2]), tonumber(v[3]), tonumber(v[4]), tonumber(v[5]), tonumber(v[6]),
+            tonumber(v[7]), tonumber(v[8])
+        if sid == authoritySid() and bot and bot.isBot and id and weapons[id] and weapons[id].kind == 'nade' and vz then
+            throwNade(id, bot.sid, bot.team, x, y, z, vx, vy, vz)
+        end
+    elseif kind == 'X' then                               -- a bot died (the host decided)
+        local victim, killerSid, wIdx, headshot = ships[v[1]], v[2], tonumber(v[3]) or 0, v[4] == '1'
+        if sid == authoritySid() and victim and victim.isBot then
+            if victim.alive then markDead(victim, headshot) end
+            feedLine(ships[killerSid], victim, wIdx, headshot)
+            if killerSid == meSid and me then
+                me.kills = me.kills + 1
+                me.money = min(MAX_MONEY, me.money + ((weapons[wIdx] and weapons[wIdx].kind == 'knife') and 1500 or 300))
+                if headshot then playCsSound('cstrike/weapons/headshot2') end
+                sendState()
+            end
+        end
+    elseif kind == 'S' then
+        local team = knownSide(sid) or tonumber(v[7])
         local s = ensureRemote(sid, team)
         s.lastSeen = clock
         local x, y = tonumber(v[1]), tonumber(v[2])
@@ -2811,7 +3036,7 @@ local function handleNet(sid, body)
             s.tAng = a
         end
         s.hp, s.alive, s.weapon = tonumber(v[4]) or s.hp, alive, tonumber(v[6]) or s.weapon
-        if team then s.team = team end
+        if team and s.team ~= team then s.team = team tint(s.dot, teamColor(team)) end
         s.kills, s.deaths = tonumber(v[8]) or s.kills, tonumber(v[9]) or s.deaths
         s.targetZ = BSP and z or max(0, z)
         s.duck = v[11] == '1'
@@ -2875,6 +3100,24 @@ local function handleNet(sid, body)
     elseif kind == 'P' then
         plantBomb(tonumber(v[1]) or 0, tonumber(v[2]) or 0, tonumber(v[4]))
         bomb.plantMs = tonumber(v[3]) or bomb.plantMs
+    elseif kind == 'I' then                               -- the bomb as an item
+        if v[1] == '1' then
+            local who = ships[v[2] or sid]
+            if who and (who.sid == sid or sid == authoritySid()) then pickupBomb(who) end
+        elseif v[1] == '0' then
+            local who = ships[v[5] or sid]
+            if who and (who.sid == sid or sid == authoritySid()) and not bomb.planted then
+                bomb.carrier = nil
+                bomb.dropped = { x = tonumber(v[2]) or who.x, y = tonumber(v[3]) or who.y, z = tonumber(v[4]) or who.jumpZ }
+                if me and me.team == 0 then pushFeed('THE BOMB HAS BEEN DROPPED') end
+            end
+        elseif v[1] == 'C' and sid == authoritySid() and not bomb.planted then      -- the host's view, repeated every 2 s
+            local c = v[2]
+            bomb.carrier = (c and c ~= '-' and ships[c]) and c or nil
+            if tonumber(v[3]) and tonumber(v[4]) and not bomb.carrier then
+                bomb.dropped = { x = tonumber(v[3]), y = tonumber(v[4]), z = tonumber(v[5]) or 0 }
+            elseif bomb.carrier then bomb.dropped = nil end
+        end
     elseif kind == 'D' then
         defuseBomb()
     elseif kind == 'C' then
@@ -2925,7 +3168,7 @@ local function loadMap()
 end
 
 -- The in-game chat: make it exist (also offline), keep it above the game view, and catch our own /commands.
-local COMMANDS = 'help noclip god pos kill restart bot_stop sv_cheats sky mouse glfix cull alpha bot_difficulty bot_info mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney money give models endmatch'
+local COMMANDS = 'help noclip god pos kill restart bot_add bot_kick bot_stop bot_status endround lobby leave sv_cheats sky mouse glfix cull alpha bot_difficulty bot_info mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney money give models endmatch'
 local function setupChat()
     addHaxeLibrary('ChatBox', 'online.objects')
     addHaxeLibrary('SideUI', 'online.gui.sidebar')
@@ -2983,8 +3226,13 @@ local function runCommand(text)
         if not allowed then say('Cheats are off. The host can type /sv_cheats 1') end
         return not allowed
     end
+    local function needBotAuthority()
+        if online and authoritySid() ~= meSid then say('Only the host can manage bots') return false end
+        return true
+    end
     if cmd == 'help' then
-        say('/noclip  /god  /kill  /pos  /restart  /bot_stop  /sv_cheats 0|1  /money N  /give <weapon>')
+        say('bots (host): /bot_add [count] [ct|t]  /bot_kick [ct|t|all]  /bot_stop [0|1]  /bot_status  /bot_difficulty 0-3  /bot_info')
+        say('/noclip  /god  /kill  /pos  /restart  /sv_cheats 0|1  /money N  /give <weapon>')
         say('match (host): /mp_maxrounds N  /mp_winlimit N  /mp_timelimit MIN  /mp_roundtime SEC  /mp_freezetime SEC  /mp_startmoney N  /endmatch  (0 = no limit)')
     elseif cmd == 'sky' then
         if BSP then BSP.sky(arg == '1') say('sky polygons ' .. (arg == '1' and 'ON' or 'OFF')) end
@@ -3070,7 +3318,51 @@ local function runCommand(text)
         if giveWeapon(me, want) then deploy(want) say('gave ' .. weapons[want].name) else say('cannot carry more') end
     elseif cmd == 'models' then
         if BSP and BSP.models3d then say(BSP.models3d(arg)) else say('3D player models are not available on this map') end
+    elseif cmd == 'bot_add' then
+        if not needBotAuthority() then return end
+        local count, teamArg = 1, words[2]
+        local requested = tonumber(words[2])
+        if requested then count, teamArg = requested, words[3] end
+        if count < 1 or count > MAX_BOTS or count % 1 ~= 0 then
+            say('Usage: /bot_add [count] [ct|t] (max ' .. MAX_BOTS .. ' bots)')
+            return
+        end
+        local team
+        if teamArg == 'ct' or teamArg == '1' then team = 1
+        elseif teamArg == 't' or teamArg == '0' then team = 0
+        elseif teamArg ~= nil and teamArg ~= 'auto' then
+            say('Usage: /bot_add [count] [ct|t]')
+            return
+        end
+        local added = min(count, MAX_BOTS - botCount())
+        if added < 1 then say('Bot limit reached (' .. MAX_BOTS .. ')') return end
+        for _ = 1, added do createBot(team or autoBotTeam()) end
+        broadcastBots()
+        say('Added ' .. added .. (added == 1 and ' bot' or ' bots'))
+    elseif cmd == 'bot_kick' then
+        if not needBotAuthority() then return end
+        local teamArg = words[2]
+        local team
+        if teamArg == 'ct' or teamArg == '1' then team = 1
+        elseif teamArg == 't' or teamArg == '0' then team = 0
+        elseif teamArg ~= nil and teamArg ~= 'all' then
+            say('Usage: /bot_kick [ct|t|all]')
+            return
+        end
+        local removed = kickBots(team)
+        broadcastBots()
+        say('Removed ' .. removed .. (removed == 1 and ' bot' or ' bots'))
+    elseif cmd == 'bot_status' then
+        local ct, t = 0, 0
+        for _, s in ipairs(order) do
+            if s.isBot then
+                if s.team == 1 then ct = ct + 1 else t = t + 1 end
+            end
+        end
+        say(string.format('Bots: CT %d, T %d (total %d/%d, %s)', ct, t, ct + t, MAX_BOTS,
+            CHEATS.botStop and 'stopped' or 'moving'))
     elseif cmd == 'bot_difficulty' then
+        if not needBotAuthority() then return end
         local v = tonumber(arg)
         if v and v >= 0 and v <= 3 then
             AI.difficulty = floor(v)
@@ -3080,9 +3372,13 @@ local function runCommand(text)
     elseif cmd == 'bot_info' then
         for _, l in ipairs(AI.describe()) do say(l) end
     elseif cmd == 'bot_stop' then
-        if needCheats() then return end
-        CHEATS.botStop = not CHEATS.botStop
-        say('bots ' .. (CHEATS.botStop and 'frozen' or 'moving'))
+        if not needBotAuthority() then return end
+        if arg == nil then CHEATS.botStop = not CHEATS.botStop
+        elseif arg == '0' then CHEATS.botStop = false
+        elseif arg == '1' then CHEATS.botStop = true
+        else say('Usage: /bot_stop [0|1]') return end
+        broadcastBots()
+        say('bots ' .. (CHEATS.botStop and 'stopped' or 'moving'))
     end
 end
 
@@ -3128,7 +3424,15 @@ function onCreate()
             });
             createCallback('arenaSide', function(sid:String) {
                 var p = GameClient.room.state.players.get(sid);
-                return p == null ? true : p.bfSide;
+                return p == null ? null : p.bfSide;
+            });
+            createCallback('arenaHostSid', function() {
+                if (!GameClient.isConnected() || GameClient.room == null || GameClient.room.state == null) return "";
+                var h = GameClient.room.state.host;
+                return h == null ? "" : h;
+            });
+            createCallback('arenaEndRoom', function() {
+                GameClient.send("requestEndSong");
             });
             createCallback('arenaIsHost', function() {
                 return GameClient.isConnected() && GameClient.isOwner;
@@ -3286,7 +3590,7 @@ function onCreatePost()
     -- players
     local humans = online and sortedSids() or {}
     local others = online and (#humans - 1) or 0
-    botsOn = (not online) or others <= 0
+    local spawnDefaultBots = (not online) or (others <= 0 and isBotAuthority())
     local myTeam = 1
     if online then
         myTeam = sideTeam(meSid)
@@ -3308,14 +3612,10 @@ function onCreatePost()
     V.nextAttack = weapons[me.weapon].deploy
     V.anim = { action = 'draw', elapsed = 0, weapon = me.weapon, sound = 1 }
     V.blindUntil, V.blindTotal = 0, 1
-    if botsOn then
-        local n = 0
+    if spawnDefaultBots then
         for team = 0, 1 do
             local have = (team == myTeam) and 1 or 0
-            for i = 1, BOTS_PER_TEAM - have do
-                n = n + 1
-                createShip('bot' .. n, (team == 1 and 'CT ' or 'T ') .. 'BOT ' .. i, false, true, team)
-            end
+            for _ = 1, BOTS_PER_TEAM - have do createBot(team) end
         end
     end
 
@@ -3359,10 +3659,11 @@ function onCreatePost()
         setText('csBanner', '3D VIEW FAILED TO START - please send this message:\n' .. tostring(V.viewError))
     elseif not V.shader then
         setText('csBanner', 'SHADERS ARE OFF - turn on "Shaders" in the options (the 3D view is a shader)')
-    elseif not botsOn then
+    elseif online and others > 0 then
         setText('csBanner', 'WAITING FOR PLAYERS ON BOTH SIDES\n(BF side = Counter-Terrorists, Opponent side = Terrorists)')
     end
     sendState()
+    broadcastBots()
 end
 
 -- CS_SOURCE_SPECTATOR_HOTFIX
@@ -3586,11 +3887,16 @@ local function updateMe(dt, live, frozen)
         end
     end
     local holding = down('E')
-    local planting = live and me.onGround and me.team == 0 and not bomb.planted and site ~= nil and holding
+    local hasBomb = bomb.carrier == me.sid or not BSP
+    if live and me.alive and bomb.carrier == me.sid and tapped('G') then
+        dropBomb(me)
+        net(string.format('I|0|%d|%d|%d|%s', floor(me.x), floor(me.y), floor(me.jumpZ), me.sid))
+    end
+    local planting = live and me.onGround and me.team == 0 and not bomb.planted and site ~= nil and holding and hasBomb
     local defusing = live and me.onGround and me.team == 1 and bomb.planted and not bomb.defused and holding and
         ((me.x - bomb.x) ^ 2 + (me.y - bomb.y) ^ 2) < 64 ^ 2 and (not BSP or abs(me.jumpZ - bomb.z) < 64)
 
-    local jump = live and me.onGround and not holding and tapped('SPACE') and not CHEATS.noclip
+    local jump = live and (me.onGround or me.ladder) and not holding and tapped('SPACE') and not CHEATS.noclip
     if jump then
         if not BSP then me.jumpVZ, me.onGround = PHYS.jump, false end
         playCsSound('cstrike/player/pl_jump' .. getRandomInt(1, 2))
@@ -3617,6 +3923,7 @@ local function updateMe(dt, live, frozen)
         local still = frozen or planting or defusing
         if still then me.vx, me.vy = 0, 0 end
         if BSP then
+            me.ladderIn = { fw = still and 0 or fw, st = st, pitch = V.pitch, yaw = me.ang }
             BSP.move(me, dt, wx, wy, (len > 0 and not still) and maxSpeed or 0, me.duck, jump)
         else
             if not still then walk(me, dt, wx, wy, len > 0 and maxSpeed or 0) end
@@ -3673,17 +3980,27 @@ local function updateMe(dt, live, frozen)
 end
 
 local function updateWorld(dt)
-    if botsOn then
-        if BSP then AI.tick(dt) end
-        for _, s in ipairs(order) do
-            if s.isBot and not CHEATS.botStop then
-                s.wx, s.wy, s.wspeed, s.wjump, s.wduck = 0, 0, 0, false, false
-                updateBot(s, dt)
-                if BSP and s.alive then BSP.move(s, dt, s.wx, s.wy, s.wspeed, s.wduck, s.wjump) end
+    updateBombItem()
+    local botHost = isBotAuthority()
+    if botHost and BSP and not CHEATS.botStop then AI.tick(dt) end
+    local k = min(1, dt * 14)
+    for _, s in ipairs(order) do
+        if s.isBot then
+            if botHost then
+                if not CHEATS.botStop then
+                    s.wx, s.wy, s.wspeed, s.wjump, s.wduck, s.ladderWant = 0, 0, 0, false, false, 0
+                    updateBot(s, dt)
+                    if BSP and s.alive then BSP.move(s, dt, s.wx, s.wy, s.wspeed, s.wduck, s.wjump) end
+                end
+            else                                                  -- watching the host's bot: glide to its last snapshot
+                s.x, s.y = s.x + (s.tx - s.x) * k, s.y + (s.ty - s.y) * k
+                s.ang = s.ang + angDiff(s.ang, s.tAng) * k
+                s.jumpZ = s.jumpZ + (s.targetZ - s.jumpZ) * k
+                s.onGround = s.jumpZ < 2
+                if BSP then s.onGround = s.alive and s.jumpZ - BSP.floorUnder(s.x, s.y, s.jumpZ) < 4 end
             end
         end
     end
-    local k = min(1, dt * 14)
     for _, s in ipairs(order) do
         if not s.isLocal and not s.isBot then              -- remote players glide to the last position we heard of
             s.x, s.y = s.x + (s.tx - s.x) * k, s.y + (s.ty - s.y) * k
@@ -3879,7 +4196,8 @@ function V.drawMap()
         end
     end
     for i = nb, 7 do BSP.hide('B' .. i) end
-    BSP.bomb(bomb.planted and not bomb.defused and not bomb.exploded, bomb.x, bomb.y, bomb.z, clock < V.beepUntil)
+    if bomb.dropped and not bomb.planted then BSP.bomb(true, bomb.dropped.x, bomb.dropped.y, bomb.dropped.z, false, true)
+    else BSP.bomb(bomb.planted and not bomb.defused and not bomb.exploded, bomb.x, bomb.y, bomb.z, clock < V.beepUntil) end
     local ni, bi = 0, 0
     for _, n in ipairs(nades) do
         if not n.dead and ni < 8 then BSP.nade(ni, n.kind, n.x, n.y, n.z, ct.x, ct.y) ni = ni + 1
@@ -3905,10 +4223,44 @@ function V.drawMap()
     setProperty('csShade.alpha', shade)
 end
 
+-- the room knows which side everybody picked: make every client agree with it (a client that asked before the room state
+-- was complete used to stay on the wrong team forever: "waiting for players on both sides")
+function syncTeams()
+    for _, s in ipairs(order) do
+        local want = (not s.isBot) and knownSide(s.sid) or nil
+        if want and s.team ~= want then
+            if bomb.carrier == s.sid then dropBomb(s, true) end
+            s.team = want
+            tint(s.dot, teamColor(want))
+            if s.isLocal then
+                if game.phase ~= PH_LIVE then
+                    local index = 1
+                    for i, m in ipairs(teamMembers(want)) do if m == s then index = i end end
+                    s.weapon = want == 1 and W_USP or W_GLOCK
+                    giveKit(s)
+                    resetLocalAmmo()
+                    spawnShip(s, index)
+                    s.alive = true
+                end
+                sendState()
+            end
+        end
+    end
+end
+
 local function updateNetwork(dt)
     if not online then return end
     timers.send = timers.send + dt
     if timers.send >= SEND_DT then timers.send = 0 sendState() end
+    if isBotAuthority() then
+        timers.bots = timers.bots + dt
+        if timers.bots >= BOT_SYNC_DT then
+            timers.bots = 0
+            broadcastBots()
+        end
+    end
+    timers.team = timers.team + dt
+    if timers.team >= 1 then timers.team = 0 syncTeams() end
     timers.seen = timers.seen + dt
     if timers.seen >= 1 then
         timers.seen = 0
@@ -3934,7 +4286,7 @@ local function updateBomb(t)
         bomb.blasted = true
         for _, s in ipairs(order) do
             local d = sqrt((s.x - bomb.x) ^ 2 + (s.y - bomb.y) ^ 2 + (BSP and (s.jumpZ - bomb.z) ^ 2 or 0))
-            if s.alive and (s.isLocal or s.isBot) and d < 875 then hurt(s, 500 * (1 - d / 875), 1.0, 'chest', s.sid, 0) end
+            if s.alive and (s.isLocal or (s.isBot and isBotAuthority())) and d < 875 then hurt(s, 500 * (1 - d / 875), 1.0, 'chest', s.sid, 0) end
         end
     end
     if not bomb.exploded then bomb.blasted = false end
@@ -4112,7 +4464,11 @@ local function updateHud(dt, t)
     setProperty('csBar.visible', prog > 0)
     if prog > 0 then setGraphicSize('csBar', max(1, floor(300 * prog)), 14) updateHitbox('csBar') end
     if me.alive and game.phase == PH_LIVE and me.team == 0 and not bomb.planted and plantProg == 0 and siteAt(me) then
-        label = 'HOLD E TO PLANT THE BOMB'
+        label = (bomb.carrier == me.sid or not BSP) and 'HOLD E TO PLANT THE BOMB' or ''
+    end
+    if label == '' and me.alive and game.phase == PH_LIVE and me.team == 0 and not bomb.planted and BSP then
+        if bomb.carrier == me.sid then label = 'YOU HAVE THE BOMB   (G: drop)'
+        elseif bomb.dropped then label = 'THE BOMB IS ON THE GROUND' end
     end
     if game.mode == 'hostage' and me.alive and me.team == 1 and game.phase == PH_LIVE and nearestHostage(me.x, me.y, me.jumpZ, 110) then
         label = 'PRESS E TO USE THE HOSTAGE'
@@ -4195,6 +4551,7 @@ function onUpdate(elapsed)
 
     if game.phase == PH_MATCH and not endedSong and clock - matchOverClock > 8 then
         endedSong, ENDING = true, true
+        if online and authoritySid() == meSid and type(_G.arenaEndRoom) == 'function' then pcall(arenaEndRoom) end
         endSong()
     end
 end
@@ -4203,7 +4560,8 @@ function onGameOver() return FUNCTION_STOP end
 
 -- the song never decides when the match ends: only the rules above do (or the host leaving)
 function onEndSong() if not ENDING then return FUNCTION_STOP end end
-function onMessageEndSong() if not ENDING then return FUNCTION_STOP end end
+-- the SERVER says the song is over ("Exit to lobby", or everybody finished): that always goes through, for everybody
+function onMessageEndSong() ENDING = true end
 
 function onDestroy()
     if type(_G.csMouseBack) == 'function' then pcall(csMouseBack) end

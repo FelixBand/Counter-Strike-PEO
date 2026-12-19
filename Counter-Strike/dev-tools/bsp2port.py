@@ -306,6 +306,54 @@ def buy_zone_rows(bsp, ox, oy):
     return rows
 
 
+def ladder_rows(bsp, areas, index, ox, oy, box):
+    """func_ladder brushes as (x0, y0, z0, x1, y1, z1, axis, side, bottom area, top area), port space. The ladder is a thin
+    slab; axis is the direction (0 = x, 1 = y) it is thin in and side (+1 / -1) the side you climb it from. The nav mesh of
+    CS 1.6 (version 5) carries no ladder data, so the two areas it joins are found from the geometry."""
+    info = []
+    for a in areas:
+        (x0, y0, z0), (x1, y1, z1) = a['lo'], a['hi']
+        info.append((x0 + ox, oy - y1, x1 + ox, oy - y0, (z0 + a['nez'] + a['swz'] + z1) / 4))
+
+    def contains(i, x, y, slack):
+        a = info[i]
+        return a[0] - slack <= x <= a[2] + slack and a[1] - slack <= y <= a[3] + slack
+
+    rows = []
+    for e in bsp.entities:
+        m = e.get('model', '')
+        if e.get('classname') != 'func_ladder' or not m.startswith('*'):
+            continue
+        x0, y0, z0, x1, y1, z1 = box(int(m[1:]))
+        ax = 0 if (x1 - x0) < (y1 - y0) else 1
+        thin = (x1 - x0, y1 - y0)[ax]
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        best = None
+        for side in (1, -1):
+            fx = cx + (side * (thin / 2 + 22) if ax == 0 else 0)
+            fy = cy + (side * (thin / 2 + 22) if ax == 1 else 0)
+            for i, a in enumerate(info):
+                if contains(i, fx, fy, 16) and z0 - 70 <= a[4] <= z0 + 60:
+                    score = abs(a[4] - z0)
+                    if best is None or score < best[0]:
+                        best = (score, side, i)
+        if not best:
+            continue
+        _, side, bot = best
+        top, td = None, 1e9
+        for i, a in enumerate(info):
+            if i == bot or not (z1 - 55 <= a[4] <= z1 + 100):
+                continue
+            px, py = min(max(cx, a[0]), a[2]), min(max(cy, a[1]), a[3])          # the closest point of the area to the ladder
+            d = math.hypot(px - cx, py - cy)
+            if d < td and d <= 170:
+                top, td = i, d
+        if top is None:
+            continue
+        rows.append((round(x0, 2), round(y0, 2), round(z0, 2), round(x1, 2), round(y1, 2), round(z1, 2), ax, side, bot + 1, top + 1))
+    return rows
+
+
 def write_world(bsp, areas, ox, oy, path, radar_scale):
     out = []
 
@@ -403,6 +451,7 @@ def write_world(bsp, areas, ox, oy, path, radar_scale):
         nav.append((x0 + ox, oy - y1, x1 + ox, oy - y0, h_lo_hi, h_hi_hi, h_lo_lo, h_hi_lo, a['attr'],
                     *[index[l] for l in a['links'] if l in index]))
     section('nav', nav)
+    section('ladders', ladder_rows(bsp, areas, index, ox, oy, box))
     w = bsp.models[0][3] + ox
     h = oy - bsp.models[0][1]
     section('meta', [(float(w), float(h), radar_scale)])
@@ -457,6 +506,7 @@ def main():
     ap.add_argument('--wad', action='append', default=[], help='texture WAD (repeat for several)')
     ap.add_argument('--nav', help='nav mesh (default: next to the bsp)')
     ap.add_argument('--name', help='map name (default: the bsp file name)')
+    ap.add_argument('--world-only', action='store_true', help='only rewrite maps/<name>/world.txt (collision, nav, ladders...), not the textures')
     ap.add_argument('--pages', type=int, default=3, help='maximum 4096x4096 texture pages (default 3)')
     args = ap.parse_args()
     name = re.sub(r'[^a-z0-9_]', '_', (args.name or Path(args.bsp).stem).lower())
@@ -469,6 +519,11 @@ def main():
     areas = read_nav(nav)
     x0, y0, _, x1, y1, _ = bsp.models[0][:6]
     ox, oy = 64 - x0, y1 + 64                                  # every port coordinate is positive
+    if args.world_only:
+        w, h = x1 + ox, oy - y0
+        sites, mode = write_world(bsp, areas, ox, oy, ROOT / 'maps' / name / 'world.txt', 230 / max(w, h))
+        print(f'{name}: world.txt rewritten ({mode})')
+        return
     (ROOT / 'maps' / name).mkdir(parents=True, exist_ok=True)
     img = ROOT / 'images' / 'maps' / name
     img.mkdir(parents=True, exist_ok=True)

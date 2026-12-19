@@ -79,4 +79,19 @@ Used on every BSP map; the old tile map keeps the simple bot (`legacyBot`). One 
   the bot's skill; `/bot_difficulty 0-3`.
 - **Navigation helpers** in `maps/bsp_world.lua`: `routes` (alternative routes by penalising used areas), `holdSpots` (places with a
   view of a point), `coverSpot`, `siteSpots`, `randomSpot`, `pathDist`, and `markBad` (a stuck bot makes routes avoid that area).
-- Known limits: no ladders, no VIP logic, bots do not drop or pick up the bomb.
+- **The bomb is an item**: one Terrorist carries it (picked at round start), `G` drops it, a dead carrier drops it where he died, any
+  Terrorist (bots too) picks it up by walking over it, and only the carrier can plant. Bots pick up and re-plant a dropped bomb.
+- **Ladders**: `func_ladder` brushes are exported into `maps/<map>/world.txt` (`@ladders`, written by `bsp2port.py`; `--world-only`
+  regenerates just that file). CS 1.6 nav files carry no ladders, so each ladder is joined to the nav areas at its two ends and
+  bots path over it. Players walk into a ladder facing it: W climbs up when you look up and down when you look down, S reverses,
+  Space jumps off. Ladders whose top has no standable spot are for players only.
+- **Bots are the host's**: `/bot_add [n] [ct|t]`, `/bot_kick [ct|t|all]`, `/bot_stop [0|1]`, `/bot_status`, `/bot_difficulty 0-3`,
+  `/bot_info`. The room's host simulates them and sends snapshots, shots, grenades and deaths to everybody else.
+- Known limits: no VIP logic, hostages cannot be shot.
+
+## Bomb models
+
+    python dev-tools/bake_bomb.py <cstrike>/models
+
+Bakes `w_c4.mdl` (the planted bomb) and `w_backpack.mdl` (the bomb lying on the ground) into `models/players3d/c4.txt`, `pack.txt` and
+`images/cstrike/generated/models/c4.png`, `pack.png`. Without them the old flat boxes are drawn.
