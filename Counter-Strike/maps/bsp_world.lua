@@ -794,6 +794,9 @@ end
 -- ===== radar ===================================================================================================================
 W.radarScale = sec.meta[1][3]
 W.radarImage = 'maps/' .. name .. '/radar'
+W.radarW, W.radarH = floor(sec.meta[1][1] * sec.meta[1][3] + 0.5), floor(sec.meta[1][2] * sec.meta[1][3] + 0.5)      -- radar.png size in pixels
+-- the big copy (4x, dev-tools/make_radars.py) the circular minimap scrolls over; nil when it has not been made
+W.radarHi = checkFileExists('images/maps/' .. name .. '/radar_hi.png') and ('maps/' .. name .. '/radar_hi') or nil
 
 -- ===== 3D view (Away3D) =======================================================================================================
 local FOCAL = 640                                           -- tan(hfov / 2) = 1 at 1280 wide, same as the weapon sprites

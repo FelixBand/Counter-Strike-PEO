@@ -193,6 +193,8 @@ local MW, MH = #MAP_ROWS[1], #MAP_ROWS
 local MAP_W, MAP_H = MW * TS, MH * TS
 local MMS = 220 / MAP_W                                   -- radar scale
 local MM_X, MM_Y = 16, 16
+-- the circular minimap (GTA III style): a window onto the big radar picture that follows you and turns with your view
+-- (settings live in V.radarD, V.radarStill and V.radarMove, set where the radar is built: the script is out of local variables)
 local HEIGHTS = { ['#'] = 144, c = 80, k = 104, p = 120 } -- matches the red channel of bl_map.png
 local solid, height = {}, {}
 for y = 0, MH - 1 do
@@ -3563,12 +3565,31 @@ function onCreatePost()
     -- crosshair (CS green), drawn under the HUD
     for i = 1, 4 do mkRect('csX' .. i, -20, -20, 2, 2, '32FA32', 0.9) end
 
-    -- radar (top left, like CS)
+    -- radar (top left): a circle that scrolls and turns with you; the old fixed picture when the big radar or the shader is missing
     if BSP then
         MMS = BSP.radarScale
-        makeLuaSprite('csRadar', BSP.radarImage, MM_X, MM_Y)
-        setObjectCamera('csRadar', 'other')
-        addLuaSprite('csRadar', true)
+        V.radarD = 210                                      -- diameter on screen, pixels
+        V.radarStill, V.radarMove = 850, 1500               -- map units from the middle to the rim standing still / running
+        if BSP.radarHi and initLuaShader and initLuaShader('radar') then
+            makeLuaSprite('csRadar', '', MM_X, MM_Y)
+            makeGraphic('csRadar', V.radarD, V.radarD, 'FFFFFF')
+            setObjectCamera('csRadar', 'other')
+            addLuaSprite('csRadar', true)
+            setSpriteShader('csRadar', 'radar')
+            setShaderSampler2D('csRadar', 'radarTex', BSP.radarHi)
+            setShaderFloatArray('csRadar', 'uA', { 0.5, 0.5, 0.1, 0.1 })
+            setShaderFloatArray('csRadar', 'uB', { 1, 0, 0, 0 })
+            V.radar = { zoom = 0, t = nil }
+            mkCircle('csMMme', 5)                           -- you, in the middle
+            tint('csMMme', 'FFFFFF')
+            setProperty('csMMme.x', MM_X + V.radarD / 2 - 5)
+            setProperty('csMMme.y', MM_Y + V.radarD / 2 - 5)
+            mkText('csMMN', 'N', 0, 0, 16, 13, 'FFFFFF', 'center')
+        else
+            makeLuaSprite('csRadar', BSP.radarImage, MM_X, MM_Y)
+            setObjectCamera('csRadar', 'other')
+            addLuaSprite('csRadar', true)
+        end
         for _, name in ipairs(BSP.mode == 'bomb' and { 'A', 'B' } or {}) do
             local sx, sy = BSP.siteGoal(name)
             mkText('csMMT' .. name, name, MM_X + sx * MMS - 10, MM_Y + sy * MMS - 8, 20, 14, 'FFD060', 'center')
@@ -3583,9 +3604,6 @@ function onCreatePost()
             mkText('csMMT' .. name, name, MM_X + sx * MMS - 10, MM_Y + sy * MMS - 8, 20, 14, 'FFD060', 'center')
         end
     end
-    mkCircle('csMMbomb', 4)
-    tint('csMMbomb', 'FF2020')
-    setProperty('csMMbomb.visible', false)
 
     -- players
     local humans = online and sortedSids() or {}
@@ -4355,21 +4373,64 @@ local function updateBomb(t)
 end
 
 local function updateRadar()
-    if bomb.planted and not bomb.defused then
-        setProperty('csMMbomb.visible', true)
-        setProperty('csMMbomb.x', MM_X + bomb.x * MMS - 4)
-        setProperty('csMMbomb.y', MM_Y + bomb.y * MMS - 4)
-    else
-        setProperty('csMMbomb.visible', false)
+    local R = V.radar
+    if not R then                                           -- the fixed radar picture
+        for _, s in ipairs(order) do
+            local show = s.alive and s.x > -400 and isSpotted(s)
+            setProperty(s.dot .. '.visible', show)
+            if show then
+                setProperty(s.dot .. '.x', MM_X + s.x * MMS - 3)
+                setProperty(s.dot .. '.y', MM_Y + s.y * MMS - 3)
+            end
+        end
+        return
+    end
+    local ct = camTarget()
+    local dt = min(0.1, max(0, clock - (R.t or clock)))
+    R.t = clock
+    -- zoom: out while you move, back in (a little slower) when you stop
+    local spd = ct == me and sqrt(me.vx * me.vx + me.vy * me.vy) or (ct.speed or 0)
+    local want = max(0, min(1, (spd - 40) / 190))
+    R.zoom = R.zoom + (want - R.zoom) * (1 - math.exp(-dt * (want > R.zoom and 2.6 or 1.3)))
+    local rw = V.radarStill + (V.radarMove - V.radarStill) * R.zoom          -- map units from the middle to the rim
+    local a = ct.ang
+    local ca, sa = cos(a), sin(a)
+    local half = V.radarD / 2
+    local k = half / rw
+    setShaderFloatArray('csRadar', 'uA', { ct.x * MMS / BSP.radarW, ct.y * MMS / BSP.radarH, rw * MMS / BSP.radarW, rw * MMS / BSP.radarH })
+    setShaderFloatArray('csRadar', 'uB', { -sa, -ca, 0, 0 })
+    local cx, cy = MM_X + half, MM_Y + half
+    local function place(tag, wx, wy, size, edge)           -- map position -> circle; past the rim it sticks to the rim
+        local dx, dy = wx - ct.x, wy - ct.y
+        local sx, sy = (-dx * sa + dy * ca) * k, (-dx * ca - dy * sa) * k
+        local d = sqrt(sx * sx + sy * sy)
+        local lim = half - edge
+        local out = d > lim
+        if out then sx, sy = sx / d * lim, sy / d * lim end
+        setProperty(tag .. '.x', cx + sx - size)
+        setProperty(tag .. '.y', cy + sy - size)
+        return out
     end
     for _, s in ipairs(order) do
-        local show = s.alive and s.x > -400 and isSpotted(s)
+        local show = s ~= ct and s.alive and s.x > -400 and isSpotted(s)
         setProperty(s.dot .. '.visible', show)
         if show then
-            setProperty(s.dot .. '.x', MM_X + s.x * MMS - 3)
-            setProperty(s.dot .. '.y', MM_Y + s.y * MMS - 3)
+            local out = place(s.dot, s.x, s.y, 3, 6)
+            setProperty(s.dot .. '.alpha', out and 0.55 or 1)
         end
     end
+    if BSP.mode == 'bomb' then
+        for _, name in ipairs({ 'A', 'B' }) do
+            local sx, sy = BSP.siteGoal(name)
+            if sx then
+                local out = place('csMMT' .. name, sx, sy, 10, 12)
+                setProperty('csMMT' .. name .. '.y', getProperty('csMMT' .. name .. '.y') - 7)       -- (text boxes are taller than they are wide)
+                setProperty('csMMT' .. name .. '.alpha', out and 0.7 or 1)
+            end
+        end
+    end
+    setProperty('csMMN.x', cx - ca * (half - 11) - 8)               -- north, turning round the rim as you turn
+    setProperty('csMMN.y', cy + sa * (half - 11) - 7)
 end
 
 -- CHudAmmo::DrawCrosshair: the gap grows when moving, jumping and firing, and shrinks when crouched

@@ -66,6 +66,15 @@ then picks the pose nearest to the exact phase of the cycle every frame, so a st
 extra at runtime (still just a geometry swap). `bake_meshes.py` and `bake_hostages.py` run it for you. The pose layout in the script
 and in `bake_blends.py` must stay in sync. Without the extra poses the game falls back to the keyframes on its own.
 
+## Circular minimap
+
+    python dev-tools/make_radars.py
+
+The minimap is a circle that scrolls and turns with you (`shaders/radar.frag`, `updateRadar` in script.lua). It zooms out while you run
+and eases back in when you stop. It samples `images/maps/<map>/radar_hi.png`, a 4x copy of `radar.png` that this script draws from the
+nav rectangles in each `world.txt` (`bsp2port.py` writes it for new conversions too). Without that file, or without the shader, the old
+fixed radar picture is used.
+
 ## Hostage models
 
     python dev-tools/bake_hostages.py <cstrike>/models/hostage.mdl

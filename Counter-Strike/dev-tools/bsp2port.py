@@ -462,8 +462,9 @@ def write_world(bsp, areas, ox, oy, path, radar_scale):
     return rows, mode
 
 
-def draw_radar(areas, ox, oy, scale, size, path):
-    ss = 3
+def draw_radar(areas, ox, oy, scale, size, path, factor=1):   # factor 4 = the big copy the circular minimap zooms into
+    ss = 3 if factor == 1 else 2
+    scale, size = scale * factor, (size[0] * factor, size[1] * factor)
     img = Image.new('RGBA', (size[0] * ss, size[1] * ss), (6, 30, 6, 160))
     dr = ImageDraw.Draw(img)
     zs = [a['lo'][2] for a in areas]
@@ -546,6 +547,7 @@ def main():
     scale = 230 / max(w, h)
     sites, mode = write_world(bsp, areas, ox, oy, ROOT / 'maps' / name / 'world.txt', scale)
     draw_radar(areas, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar.png')
+    draw_radar(areas, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar_hi.png', 4)
     add_song(name)
     print(f'done: song "{name}" added. Mode: {mode}. Bomb sites: {", ".join(s[0] for s in sites) or "none"}; {len(areas)} nav areas.')
     wads = re.search(r'"wad" "([^"]*)"', bsp.raw(0).decode('latin1'))
