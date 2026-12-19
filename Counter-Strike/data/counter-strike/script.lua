@@ -207,6 +207,7 @@ local PH_WAIT, PH_FREEZE, PH_LIVE, PH_OVER, PH_MATCH = 0, 1, 2, 3, 4
 
 -- ===== state ================================================================================================================
 local online, botsOn = false, false
+aiNoise = function() end                  -- set by the bot AI: lets bots hear gunfire, footsteps, grenades and the bomb
 local BSP = nil                              -- set when the song is a converted map (maps/<song>/), see maps/bsp_world.lua
 local CHEATS = { on = false, typing = false, chatReady = false }
 local meSid = 'me'
@@ -669,20 +670,31 @@ function buyItem(s, id)
     return true
 end
 
-function botBuy(b)                               -- simple economy: save when poor, rifle + armor when rich
+function botBuy(b)                               -- personalities: some save, some force-buy, some like the AWP
+    if AI then AI.init(b) end
     local money = b.money
-    local function try(id) if buyItem(b, id) then return true end end
-    if money >= 3700 or (money >= 2700 and getRandomInt(1, 3) > 1) then
-        try(b.team == 1 and W_M4 or W_AK)
+    local function try(id) return buyItem(b, id) end
+    local lost = game.streak and game.streak[b.team] or 0
+    local sk = b.skill or 0.6
+    local rifle = b.team == 1 and W_M4 or W_AK
+    local rifleCost = b.team == 1 and 3100 or 2500
+    if money >= 4750 + 650 and sk > 0.55 and getRandomInt(1, 100) <= 22 then
+        try(W_AWP)
         try('helmet')
-        if getRandomInt(1, 3) == 1 then try(W_HE) end
-        if getRandomInt(1, 4) == 1 then try(W_FLASH) end
-    elseif money >= 1500 and getRandomInt(1, 4) > 1 then
-        try(getRandomInt(1, 3) == 1 and W_M3 or W_MP5)
+    elseif money >= rifleCost + 650 then
+        try(rifle)
+        try('helmet')
+    elseif money >= 2400 and getRandomInt(1, 3) > 1 then            -- half-buy
+        try(getRandomInt(1, 4) == 1 and W_M3 or W_MP5)
         try('kevlar')
-    elseif money >= 650 and getRandomInt(1, 3) == 1 then
-        try(W_DEAGLE)
-    end
+    elseif money >= 1100 and not (lost >= 1 and getRandomInt(1, 2) == 1) then
+        if money >= 1250 and getRandomInt(1, 2) == 1 then try(W_DEAGLE) end
+        try('kevlar')
+    end                                                           -- otherwise: save for next round
+    local left = b.money
+    if left >= 300 and getRandomInt(1, 100) <= 55 then try(W_FLASH) end
+    if b.money >= 300 and getRandomInt(1, 100) <= 45 then try(W_HE) end
+    if b.money >= 300 and getRandomInt(1, 100) <= 30 then try(W_SMOKE) end
     b.weapon = bestWeapon(b)
     b.clip = weapons[b.weapon].mag
     b.reserve = weapons[b.weapon].reserve or 0
@@ -691,6 +703,7 @@ end
 -- round results, applied to everybody on every client (each client only trusts its own money)
 function awardRound(winner, reason)
     game.streak = game.streak or { [0] = 0, [1] = 0 }
+    if AI then AI.hist.tLost = (winner ~= 0) end
     for team = 0, 1 do
         if team == winner then
             game.streak[team] = 0
@@ -743,6 +756,7 @@ end
 function explodeNade(n)
     n.dead = true
     local x, y, z = n.x, n.y, n.z
+    if n.kind == W_HE then aiNoise(x, y, z, 1500, n.team, 'nade') end
     if n.kind == W_HE then
         playAt('cstrike/weapons/hegrenade-1', x, y, 6000)
         n.boomUntil = clock + 0.35
@@ -1086,9 +1100,7 @@ local function startRound()               -- everyone back to their spawn, full 
             s.goalSite = (getRandomInt(0, 1) == 0) and 'A' or 'B'
         end
     end
-    -- all Terrorist bots go to the same site so they actually do something together
-    local pick = (getRandomInt(0, 1) == 0) and 'A' or 'B'
-    for _, s in ipairs(teamMembers(0)) do if s.isBot then s.goalSite = pick end end
+    AI.newRound()                                         -- plans, roles and routes for this round (changes every round)
     sendState()
 end
 
@@ -1314,6 +1326,7 @@ end
 
 -- every pellet of one shot; the seed makes all clients agree where they went
 local function fireShot(sid, team, wIdx, x, y, eyeZ, ang, pitch, spread, seed)
+    aiNoise(x, y, eyeZ - EYE_STAND, wIdx == W_USP and 1100 or 2000, team, 'shot')
     for i = 1, weapons[wIdx].pellets do
         local sx = (seededRand(seed, i * 4) + seededRand(seed, i * 4 + 1)) * 0.5 * spread
         local sy = (seededRand(seed, i * 4 + 2) + seededRand(seed, i * 4 + 3)) * 0.5 * spread
@@ -1447,6 +1460,7 @@ local function plantBomb(x, y, z)
     bomb.z = z or 0
     bomb.planted, bomb.defused, bomb.x, bomb.y, bomb.plantMs, bomb.nextBeep = true, false, x, y, nowMs(), 0
     pushFeed('THE BOMB HAS BEEN PLANTED')
+    aiNoise(x, y, z or 0, 1800, 0, 'plant')
     playCsSound('cstrike/weapons/c4_plant')
 end
 
@@ -1554,39 +1568,6 @@ function nearestHostage(x, y, z, maxD)
     return best
 end
 
-local function botObjective(b, dt, speed)                  -- modes without a bomb: hostages, or just go find the enemy
-    local gx, gy, gz, stand
-    if game.mode == 'hostage' and #hosts > 0 then
-        local h = hosts[((b.n or 1) % #hosts) + 1]
-        if b.team == 1 then
-            if h.state == 0 then
-                gx, gy, gz = h.x, h.y, h.jumpZ
-                if sqrt((h.x - b.x) ^ 2 + (h.y - b.y) ^ 2) < 75 then useHostage(h, b.sid) end
-            elseif h.state == 1 and h.leader == b.sid then
-                gx, gy, gz = BSP.rescueGoal()
-            end
-        else
-            gx, gy, gz, stand = h.sx, h.sy, h.sz, 170
-        end
-    else
-        b.roamT = (b.roamT or 0) - dt
-        if b.roamT <= 0 or not b.roam then
-            b.roamT = getRandomFloat(14, 28)
-            local x, y, z = BSP.spawn(1 - b.team, getRandomInt(1, 12))
-            b.roam = { x, y, z }
-        end
-        gx, gy, gz = b.roam[1], b.roam[2], b.roam[3]
-    end
-    if not gx then return end
-    local d = sqrt((gx - b.x) ^ 2 + (gy - b.y) ^ 2)
-    if d < (stand or 90) and abs(b.jumpZ - gz) < 64 then return end
-    local dx, dy, jump, duck = BSP.steer(b, gx, gy, gz, clock)
-    if dx ~= 0 or dy ~= 0 then
-        b.wx, b.wy, b.wspeed, b.wjump, b.wduck = dx, dy, speed, jump, duck
-        b.ang = b.ang + max(-5 * dt, min(5 * dt, angDiff(b.ang, atan2(dy, dx))))
-    end
-end
-
 local function botFire(b, target, dist)
     local w = weapons[b.weapon]
     if b.reloadUntil > clock then return end
@@ -1613,7 +1594,7 @@ local function botFire(b, target, dist)
     end
 end
 
-local function updateBot(b, dt)
+local function legacyBot(b, dt)                            -- the simple bot of the old tile map (no BSP)
     if not b.alive or game.phase ~= PH_LIVE then return end
     local w = weapons[b.weapon]
     local speed = w.speed * 0.72
@@ -1646,7 +1627,6 @@ local function updateBot(b, dt)
     b.seenFor = 0
 
     -- no enemy in sight: walk to the objective
-    if BSP and game.mode ~= 'bomb' then botObjective(b, dt, speed) return end
     local gx, gy, gz, m
     if b.team == 1 and bomb.planted and not bomb.defused then
         gx, gy, gz = bomb.x, bomb.y, bomb.z
@@ -1687,6 +1667,1124 @@ local function updateBot(b, dt)
         if len > 1 then moveShip(b, dx / len * speed * dt, dy / len * speed * dt) end
         b.ang = b.ang + max(-5 * dt, min(5 * dt, angDiff(b.ang, want)))
     end
+end
+
+-- ===== bot AI ================================================================================================================
+-- Modelled on the way the CS: Source bots play: every round each team rolls a plan (rush, execute, split, default, ...), hands out
+-- roles (bomb carrier, escorts, lurker, rotators, hostage rescuer ...) and routes, and the bots then act on their own senses:
+-- they see in a field of view, hear footsteps and gunfire, share what they see over "radio", investigate noises, camp angles,
+-- rotate between sites, retake a planted bomb together, use grenades and fight with a skill that decides reaction time, aim and
+-- burst control. Only used on BSP maps (the old tile map keeps the simple legacy bot).
+AI = { team = {}, difficulty = 2, hist = {}, version = 2 }
+local SKILL = { [0] = 0.22, 0.48, 0.72, 0.92 }
+
+function AI.d2(ax, ay, bx, by) return sqrt((ax - bx) ^ 2 + (ay - by) ^ 2) end
+function AI.turn(cur, want, step) return cur + max(-step, min(step, angDiff(cur, want))) end
+function AI.rnd(a, b) return a + (b - a) * getRandomFloat(0, 1) end
+function AI.chance(p) return getRandomFloat(0, 1) < p end
+function AI.timeLeft() return (game.phaseMs + CFG.round * 1000 - nowMs()) / 1000 end
+function AI.bombLeft() return bomb.planted and (bomb.plantMs + BOMB_MS - nowMs()) / 1000 or 99 end
+function AI.alive(team) local n = 0 for _, s in ipairs(order) do if s.alive and s.team == team then n = n + 1 end end return n end
+function AI.botsAlive(team) local l = {} for _, s in ipairs(order) do if s.isBot and s.alive and s.team == team then l[#l + 1] = s end end return l end
+
+function AI.shuffle(list)
+    for i = #list, 2, -1 do
+        local j = getRandomInt(1, i)
+        list[i], list[j] = list[j], list[i]
+    end
+    return list
+end
+
+function AI.init(b)
+    if b.skill then return end
+    b.skill = max(0.05, min(1, (SKILL[AI.difficulty] or 0.72) + getRandomFloat(-0.12, 0.08)))
+    b.aggr = getRandomFloat(0, 1)
+    b.teamwork = getRandomFloat(0.35, 1)
+    b.ai = {}
+end
+
+-- ---------- senses ---------------------------------------------------------------------------------------------------------
+-- something made noise at (x, y, z): the enemies within `radius` may hear it
+function AI.noise(x, y, z, radius, team, kind)
+    if not (botsOn and BSP) then return end
+    for _, b in ipairs(order) do
+        if b.isBot and b.alive and b.team ~= team and b.skill then
+            local d = AI.d2(b.x, b.y, x, y)
+            if d < radius and abs(b.jumpZ - z) < 450 then
+                if kind ~= 'step' or AI.chance(0.3 + 0.6 * b.skill) then
+                    local h = b.hear
+                    if not h or clock - h.t > 1.5 or d < h.d then b.hear = { x = x, y = y, z = z, t = clock, d = d, kind = kind } end
+                end
+            end
+        end
+    end
+    local tm = AI.team[1 - team]
+    if tm and kind ~= 'step' then tm.contact = { x = x, y = y, z = z, t = clock } end
+end
+aiNoise = AI.noise
+
+function AI.scan(b)                                         -- the closest enemy in the field of view that we can see
+    local best, bd = nil, 2900
+    local fx, fy = cos(b.ang), sin(b.ang)
+    local alert = (b.ai.alertUntil or 0) > clock
+    for _, e in ipairs(order) do
+        if e.alive and e.team ~= b.team and e.x > -400 then
+            local d = AI.d2(e.x, e.y, b.x, b.y)
+            if d < bd then
+                local dot = (fx * (e.x - b.x) + fy * (e.y - b.y)) / max(d, 1)
+                if (dot > (alert and -0.35 or -0.05) or d < 300) and sees(b, e) then best, bd = e, d end
+            end
+        end
+    end
+    return best, bd
+end
+
+function AI.radio(b, e)                                     -- "enemy spotted": teammates learn where
+    local tm = AI.team[b.team]
+    if tm then tm.contact = { x = e.x, y = e.y, z = e.jumpZ, t = clock } end
+    for _, t in ipairs(order) do
+        if t ~= b and t.isBot and t.alive and t.team == b.team and t.skill and AI.chance(0.4 + 0.6 * t.teamwork) then
+            local d = AI.d2(t.x, t.y, e.x, e.y)
+            if d < 2600 then t.hear = { x = e.x, y = e.y, z = e.jumpZ, t = clock, d = d, kind = 'radio' } end
+        end
+    end
+end
+
+-- ---------- movement -------------------------------------------------------------------------------------------------------
+function AI.moveTo(b, x, y, z, frac, dt, arrive)
+    local a = b.ai
+    if AI.d2(b.x, b.y, x, y) < (arrive or 40) and abs(b.jumpZ - z) < 64 then return true end
+    a.moveReq = true
+    local dx, dy, jump, duck = BSP.steer(b, x, y, z, clock)
+    if dx ~= 0 or dy ~= 0 then
+        b.wx, b.wy, b.wspeed, b.wjump, b.wduck = dx, dy, weapons[b.weapon].speed * frac, jump, duck
+        a.moveYaw = atan2(dy, dx)
+    end
+    return false
+end
+
+function AI.scanLook(b, t)                                  -- campers sweep their angles instead of staring at one spot
+    local a = b.ai
+    if not t.lookT or clock > t.lookT then
+        t.lookT = clock + AI.rnd(1.1, 3.4)
+        local base = t.face or a.moveYaw or b.ang
+        t.lookYaw = base + AI.rnd(-0.75, 0.75)
+        if t.alt and AI.chance(0.2) then t.lookYaw = t.alt end
+    end
+    a.look = t.lookYaw
+end
+
+function AI.applyLook(b, dt)
+    local a = b.ai
+    local want = a.look or a.moveYaw or b.ang
+    local rate = a.lookRate or (3.5 + 4 * b.skill)
+    b.ang = AI.turn(b.ang, want, rate * dt)
+    a.lookRate = nil
+    if not b.pitch then b.pitch = 0 end
+    if not a.aimPitch then b.pitch = b.pitch * (1 - min(1, dt * 6)) end
+    a.aimPitch = nil
+end
+
+-- ---------- grenades -------------------------------------------------------------------------------------------------------
+-- Looks for a throw (pitch) that lands near the target and whose flight is not blocked. Same physics as the real thing.
+function AI.throw(b, id, tx, ty, tz)
+    if not b.inv[id] then return false end
+    local yaw = atan2(ty - b.y, tx - b.x)
+    local d = AI.d2(b.x, b.y, tx, ty)
+    local ez = b.jumpZ + EYE_STAND
+    local best, bestErr
+    for k = 0, 24 do
+        local pitch = math.rad(-12 + k * 3.5)
+        local vx, vy, vz, fx, fy, fz = nadeVelocity(yaw, pitch, 0, 0, 0)
+        -- simulate until the grenade comes back down to the target height (bounces are ignored)
+        local px, py, pz = b.x + fx * 16, b.y + fy * 16, ez + fz * 16
+        local ok, t = true, 0
+        local lx, ly, lz = px, py, pz
+        while t < 3 do
+            t = t + 0.07
+            local nx, ny = b.x + vx * t + fx * 16, b.y + vy * t + fy * 16
+            local nz = ez + fz * 16 + vz * t - 400 * t * t
+            if not BSP.los(lx, ly, lz, nx, ny, nz) then ok = false break end
+            lx, ly, lz = nx, ny, nz
+            if nz < tz + 10 and t > 0.2 and vz - 800 * t < 0 then break end
+        end
+        if ok then
+            local err = AI.d2(lx, ly, tx, ty)
+            if not bestErr or err < bestErr then best, bestErr = pitch, err end
+        end
+    end
+    if not best or bestErr > max(90, d * 0.18) then return false end
+    local vx, vy, vz, fx, fy, fz = nadeVelocity(yaw, best, 0, 0, 0)
+    throwNade(id, b.sid, b.team, b.x + fx * 16, b.y + fy * 16, ez + fz * 16, vx, vy, vz)
+    b.inv[id] = nil
+    b.ai.nadeCool = clock + AI.rnd(2.5, 5)
+    b.ai.look, b.pitch, b.ai.aimPitch = yaw, best, true
+    b.ang = yaw
+    return true
+end
+
+function AI.hasNade(b, id) return b.inv and b.inv[id] and clock > (b.ai.nadeCool or 0) end
+
+-- ---------- hold spots -----------------------------------------------------------------------------------------------------
+-- distinct places with a view of (x, y, z); `used` is the list of places already taken
+function AI.pickSpot(x, y, z, rmin, rmax, used, spacing)
+    local list = BSP.holdSpots(x, y, z, rmin, rmax)
+    if #list == 0 and rmax < 1400 then list = BSP.holdSpots(x, y, z, rmin, rmax + 500) end
+    if #list == 0 then return { x = x, y = y, z = z, face = 0, dist = 0 } end
+    for _ = 1, 30 do
+        local s = list[getRandomInt(1, #list)]
+        local fine = true
+        for _, u in ipairs(used or {}) do if AI.d2(u.x, u.y, s.x, s.y) < (spacing or 130) then fine = false break end end
+        if fine then return s end
+    end
+    return list[getRandomInt(1, #list)]
+end
+
+function AI.holdTask(spot, dur, home, extra)
+    local t = { kind = 'hold', x = spot.x, y = spot.y, z = spot.z, face = spot.face, dur = dur or AI.rnd(14, 40),
+        crouch = AI.chance(0.4), home = home, alt = spot.alt }
+    for k, v in pairs(extra or {}) do t[k] = v end
+    return t
+end
+
+function AI.setTask(b, t) b.ai.task = t if t then t.born = clock end end
+
+function AI.finish(b)                                       -- the current task is done: the next one, or settle somewhere new
+    local a = b.ai
+    local t = a.task
+    if t and t.nxt then AI.setTask(b, t.nxt) return end
+    if t and t.home then
+        local h = t.home
+        local s = AI.pickSpot(h.x, h.y, h.z, h.rmin, h.rmax, h.used, 120)
+        AI.setTask(b, AI.holdTask(s, h.dur, h))
+        return
+    end
+    a.task = nil
+end
+
+-- a route as tasks: follow the waypoints (optionally walking quietly once close to the end), then continue with `nxt`
+function AI.routeTask(route, nxt, opts)
+    local t = { kind = 'route', pts = route.pts, i = 1, nxt = nxt }
+    for k, v in pairs(opts or {}) do t[k] = v end
+    return t
+end
+
+function AI.routeFor(b, x, y, z, n)                         -- alternative routes from where this bot stands
+    return BSP.routes(b.x, b.y, b.jumpZ, x, y, z, n or 3)
+end
+
+-- the waypoint where `remaining` units are left to walk (the staging point of a route)
+function AI.stagePoint(route, remaining)
+    local pts = route.pts
+    for i, p in ipairs(pts) do if p[4] <= remaining then return i, p end end
+    return #pts, pts[#pts]
+end
+
+-- ---------- tasks ----------------------------------------------------------------------------------------------------------
+function AI.safeToDefuse(b)
+    local a = b.ai
+    if AI.bombLeft() < DEFUSE_TIME + 2.5 then return true end
+    if a.vis then return false end
+    if b.hear and clock - b.hear.t < 2.2 and b.hear.d < 700 and b.hear.kind ~= 'radio' then return false end
+    return clock - (a.lostAt or -99) > 2.5
+end
+
+function AI.runTask(b, dt)
+    local a = b.ai
+    local t = a.task
+    if not t then return AI.idle(b, dt) end
+    local k = t.kind
+    if k == 'route' then
+        local p = t.pts[t.i]
+        if not p then AI.finish(b) return end
+        local sneak = t.sneakRem and p[4] < t.sneakRem
+        if sneak and not t.sneaking then t.sneaking = true end
+        if AI.moveTo(b, p[1], p[2], p[3], sneak and 0.5 or 1, dt, t.i == #t.pts and 50 or 110) then t.i = t.i + 1 end
+    elseif k == 'goto' then
+        if AI.moveTo(b, t.x, t.y, t.z, t.frac or 1, dt, t.arrive or 50) then AI.finish(b) end
+    elseif k == 'hold' or k == 'wait' then
+        local d = AI.d2(b.x, b.y, t.x, t.y)
+        if d > 45 or abs(b.jumpZ - t.z) > 64 then
+            AI.moveTo(b, t.x, t.y, t.z, d < 420 and 0.55 or 1, dt, 40)
+        else
+            t.arrived = t.arrived or clock
+            b.wduck = t.crouch and true or false
+            AI.scanLook(b, t)
+            if k == 'hold' and t.dur and clock - t.arrived > t.dur then AI.finish(b)
+            elseif k == 'wait' and (t.cond() or clock - t.arrived > t.max) then AI.finish(b) end
+        end
+    elseif k == 'plant' then
+        if bomb.planted then AI.finish(b) return end
+        if AI.moveTo(b, t.x, t.y, t.z, 0.8, dt, 36) then
+            b.botPlant = b.botPlant + dt
+            a.look = t.face or a.moveYaw
+            if b.botPlant >= PLANT_TIME then plantBomb(b.x, b.y, b.jumpZ) b.botPlant = 0 end
+        else b.botPlant = 0 end
+    elseif k == 'defuse' then
+        if bomb.defused or not bomb.planted then AI.finish(b) return end
+        local d = AI.d2(b.x, b.y, bomb.x, bomb.y)
+        if d > 44 or abs(b.jumpZ - bomb.z) > 64 then
+            b.botDefuse = 0
+            AI.moveTo(b, bomb.x, bomb.y, bomb.z, 1, dt, 30)
+        elseif AI.safeToDefuse(b) then
+            b.botDefuse = b.botDefuse + dt
+            if b.botDefuse >= DEFUSE_TIME then defuseBomb() end
+            AI.noise(bomb.x, bomb.y, bomb.z, 700, 1, 'defuse')
+        else
+            b.botDefuse = 0
+            a.look = a.moveYaw
+        end
+    elseif k == 'hostage' then
+        local h = hosts[t.i]
+        if not h or h.state == 2 then AI.finish(b) return end
+        if h.state == 1 then
+            if h.leader == b.sid then AI.setTask(b, { kind = 'lead', i = t.i, nxt = t.nxt }) else AI.finish(b) end
+            return
+        end
+        local d = AI.d2(b.x, b.y, h.x, h.y)
+        if d < 80 and abs(b.jumpZ - h.jumpZ) < 70 then
+            if not t.ready then t.ready = clock + AI.rnd(0.3, 0.9) end                  -- a moment to look around first
+            if clock >= t.ready then useHostage(h, b.sid) end
+        else
+            AI.moveTo(b, h.x, h.y, h.jumpZ, d < 400 and 0.7 or 1, dt, 60)
+        end
+    elseif k == 'lead' then
+        local h = hosts[t.i]
+        if not h or h.state ~= 1 or h.leader ~= b.sid then AI.finish(b) return end
+        local gx, gy, gz = BSP.rescueGoal()
+        local dh = AI.d2(b.x, b.y, h.x, h.y)
+        if dh > 230 then
+            a.look = atan2(h.y - b.y, h.x - b.x)                                      -- wait for the hostage to catch up
+        else
+            AI.moveTo(b, gx, gy, gz, 0.78, dt, 40)
+        end
+    elseif k == 'escort' then
+        local f = t.follow()
+        if not f then AI.finish(b) return end
+        local d = AI.d2(b.x, b.y, f.x, f.y)
+        if d > 280 then AI.moveTo(b, f.x, f.y, f.jumpZ, 1, dt, 120)
+        else
+            t.face = (f.moveYaw or f.ang) + (t.side or 0)
+            AI.scanLook(b, t)
+        end
+    elseif k == 'roam' then
+        if not t.x then
+            local x, y, z = BSP.randomSpot(t.cx, t.cy, t.cz, t.rmin, t.rmax)
+            if not x then x, y, z = t.cx, t.cy, t.cz end
+            t.x, t.y, t.z = x, y, z
+        end
+        if t.at then
+            AI.scanLook(b, t)
+            if clock - t.at > t.dwell then AI.finish(b) end
+        elseif AI.moveTo(b, t.x, t.y, t.z, t.frac or 0.85, dt, 70) then
+            t.at, t.dwell, t.face = clock, AI.rnd(4, 12), a.moveYaw
+        end
+    else
+        AI.finish(b)
+    end
+end
+
+function AI.idle(b, dt)                                     -- nothing assigned: stand and watch
+    local a = b.ai
+    if not a.idleT or clock > a.idleT then
+        a.idleT = clock + AI.rnd(1.5, 3.5)
+        a.idleYaw = (a.moveYaw or b.ang) + AI.rnd(-1, 1)
+    end
+    a.look = a.idleYaw
+end
+
+-- ---------- reacting to what was heard -------------------------------------------------------------------------------------
+function AI.consider(b)
+    local a, h = b.ai, b.hear
+    if not h or h.t <= (a.hearSeen or 0) then return end
+    a.hearSeen = h.t
+    local t = a.task
+    local critical = t and (t.kind == 'plant' or t.kind == 'defuse' or t.kind == 'lead' or t.kind == 'hostage')
+    local holding = t and (t.kind == 'hold' or t.kind == 'wait')
+    if h.kind ~= 'radio' then a.alertUntil = clock + 3 end
+    if h.kind == 'defuse' and b.team == 0 and not critical then                          -- someone is defusing: stop them
+        if b.hp > 40 and AI.chance(0.5 + 0.4 * b.aggr) then a.inv = { x = bomb.x, y = bomb.y, z = bomb.z, t = clock, dur = 12 } end
+        return
+    end
+    if critical and h.d > 450 then return end
+    if holding then
+        if h.kind ~= 'radio' and h.d < 520 and b.aggr > 0.55 and AI.chance(0.4) then a.inv = { x = h.x, y = h.y, z = h.z, t = clock, dur = 6 } end
+        if h.kind ~= 'radio' then a.look = atan2(h.y - b.y, h.x - b.x) end
+        return
+    end
+    if h.d < 900 + b.aggr * 700 and AI.chance(0.3 + b.aggr * 0.5) then
+        a.inv = { x = h.x, y = h.y, z = h.z, t = clock, dur = 7 }
+    end
+end
+
+-- ---------- combat ---------------------------------------------------------------------------------------------------------
+function AI.swapPistol(b)
+    for id, w in ipairs(weapons) do
+        if w.slot == 2 and b.inv[id] and id ~= b.weapon then
+            b.prim = b.weapon
+            b.weapon, b.clip, b.reloadUntil = id, w.mag, clock + 0.35
+            return true
+        end
+    end
+end
+
+function AI.fight(b, e, dist, dt)
+    local a = b.ai
+    local w = weapons[b.weapon]
+    local sk = b.skill
+    if not a.engaged then
+        a.engaged = clock
+        a.react = clock + (0.5 - 0.36 * sk + AI.rnd(0, 0.14)) * ((a.alertUntil or 0) > clock and 0.55 or 1)
+        a.fmT, a.fmMode = 0, 'shoot'
+        AI.radio(b, e)
+    end
+    a.lastSeen = { x = e.x, y = e.y, z = e.jumpZ, t = clock }
+    a.lostAt = nil
+    a.alertUntil = clock + 4
+    local want = atan2(e.y - b.y, e.x - b.x)
+    a.aimT = (a.aimT or 0) - dt
+    if a.aimT <= 0 then
+        a.aimT = AI.rnd(0.22, 0.55)
+        local cone = 0.085 * (1 - sk) + 0.012
+        a.aimErr = getRandomFloat(-1, 1) * cone * (1 + dist / 1400)
+        a.headAim = AI.chance(0.12 + 0.38 * sk)
+    end
+    local eyeZ = b.jumpZ + (b.duck and EYE_DUCK or EYE_STAND)
+    local aimZ = e.jumpZ + (e.duck and 30 or 42) + (a.headAim and 8 or -3)
+    b.pitch = atan((aimZ - eyeZ) / max(dist, 1))
+    a.aimPitch = true
+    a.look = want + (a.aimErr or 0)
+    a.lookRate = 3.5 + 8.5 * sk + (clock < (a.react or 0) and 0 or 1)
+
+    -- hurt and outgunned: fall back to cover
+    if b.hp < 32 and not a.noRetreat and dist > 160 and (a.retreatT or -99) < clock - 6 and AI.chance(0.5 + 0.4 * (1 - b.aggr)) then
+        local cx, cy, cz = BSP.coverSpot(b.x, b.y, b.jumpZ, e.x, e.y, e.jumpZ, 650)
+        if cx then a.retreat = { x = cx, y = cy, z = cz, t = clock, dur = AI.rnd(4, 8) } end
+        a.retreatT = clock
+    end
+
+    local t = a.task
+    local holder = t and (t.kind == 'hold' or t.kind == 'wait' or t.kind == 'plant') and b.aggr < 0.85
+    local still = false
+    a.fmT = (a.fmT or 0) - dt
+    local moving = false
+    if w.kind == 'knife' or w.sp == 'shotgun' then
+        if dist > (w.kind == 'knife' and 60 or 260) then
+            local dx, dy, jump, duck = BSP.steer(b, e.x, e.y, e.jumpZ, clock)
+            if dx ~= 0 or dy ~= 0 then b.wx, b.wy, b.wspeed, b.wjump, b.wduck = dx, dy, w.speed, jump, false moving = true end
+        end
+    elseif a.retreat and clock - a.retreat.t < a.retreat.dur then
+        AI.moveTo(b, a.retreat.x, a.retreat.y, a.retreat.z, 1, dt, 40)
+        moving = true
+    elseif w.sp == 'sniper' then
+        still = true
+        b.wduck = dist > 900 and AI.chance(0.002) or false
+    else
+        if a.fmT <= 0 then
+            if a.fmMode == 'shoot' then
+                a.fmMode, a.fmT, a.strafe = 'strafe', AI.rnd(0.25, 0.7) * (1.15 - 0.5 * sk), (getRandomInt(0, 1) * 2 - 1)
+            else
+                a.fmMode, a.fmT = 'shoot', AI.rnd(0.35, 0.9) * (0.7 + 0.8 * sk)
+                if holder and dist > 600 and AI.chance(0.4) then b.wduck = true end
+            end
+        end
+        if a.fmMode == 'strafe' then
+            local px, py = cos(want + 1.5708) * a.strafe, sin(want + 1.5708) * a.strafe
+            local fwd = 0
+            if not holder and dist > 500 and (b.aggr > 0.55 or b.hp > 70) then fwd = 0.5 elseif dist < 160 then fwd = -0.5 end
+            local mx, my = px + cos(want) * fwd, py + sin(want) * fwd
+            local len = sqrt(mx * mx + my * my)
+            b.wx, b.wy, b.wspeed, b.wjump, b.wduck = mx / len, my / len, w.speed * 0.9, false, false
+            moving = true
+        else
+            still = true
+            if dist > 750 and holder then b.wduck = true end
+        end
+    end
+    -- the pistol when the magazine runs dry up close
+    if b.clip <= 0 and dist < 650 and weapons[b.weapon].slot == 1 and b.reloadUntil <= clock then AI.swapPistol(b) end
+
+    -- fire
+    if clock < (a.react or 0) or b.fireT > 0 or b.reloadUntil > clock then return end
+    if moving and sk > 0.5 and w.sp ~= 'pistol' and a.fmMode == 'strafe' and w.kind ~= 'knife' then return end      -- counter-strafe first
+    local tol = atan(26 / max(dist, 1)) + 0.03 + (1 - sk) * 0.03
+    if abs(angDiff(b.ang, want)) > tol then return end
+    if w.kind == 'knife' then
+        if dist < 62 then
+            b.fireT = 0.6
+            b.shotAt = clock
+            if getRandomFloat(0, 1) < 0.85 then hurt(e, 40 * (e.armor and e.armor > 0 and 0.8 or 1), 1, 'chest', b.sid, W_KNIFE) end
+        end
+        return
+    end
+    if b.clip <= 0 then
+        b.reloadUntil, b.clip = clock + (w.shells and 3 or w.reload) * (1.15 - 0.3 * sk), w.mag
+        return
+    end
+    b.clip = b.clip - 1
+    b.shotAt = clock
+    local spread = ({ pistol = 0.035, rifle = 0.06, shotgun = 0.0675, sniper = 0.02 })[w.sp] or 0.04
+    spread = spread * (1.75 - 0.95 * sk)
+    if moving then spread = spread * (1.6 + 0.9 * (1 - sk)) end
+    if b.wduck then spread = spread * 0.65 end
+    if a.shotsInBurst == 0 or a.shotsInBurst == nil then spread = spread * 0.7 end
+    fireShot(b.sid, b.team, b.weapon, b.x, b.y, eyeZ, b.ang, b.pitch, spread, getRandomInt(1, 99999))
+    playAt(w.sound, b.x, b.y, 2400)
+    a.shotsInBurst = (a.shotsInBurst or 0) + 1
+    if w.sp == 'sniper' then
+        b.fireT = w.cycle + 0.25
+        a.shotsInBurst = 0
+    elseif w.sp == 'pistol' or w.sp == 'shotgun' or not w.auto then
+        b.fireT = w.cycle + AI.rnd(0.06, 0.28) * (1.25 - sk)
+    else
+        if not a.burstLeft or a.burstLeft <= 0 then
+            a.burstLeft = dist < 260 and getRandomInt(9, 18) or (dist < 650 and getRandomInt(3, 7) or getRandomInt(1, 3))
+            a.shotsInBurst = 0
+        end
+        a.burstLeft = a.burstLeft - 1
+        if a.burstLeft > 0 then b.fireT = w.cycle else b.fireT = w.cycle + AI.rnd(0.14, 0.5) * (1.2 - 0.6 * sk) end
+    end
+end
+
+-- ---------- no enemy in sight ----------------------------------------------------------------------------------------------
+function AI.noEnemy(b, dt)
+    local a = b.ai
+    local w = weapons[b.weapon]
+    if a.engaged then                                            -- just lost sight of an enemy
+        a.engaged, a.shotsInBurst, a.burstLeft = nil, 0, 0
+        a.lostAt = clock
+    end
+    if b.prim and clock - (a.lostAt or clock) > 2 and b.inv[b.prim] then b.weapon, b.clip, b.prim = b.prim, weapons[b.prim].mag, nil end
+    if b.clip < w.mag * 0.5 and w.kind ~= 'knife' and b.reloadUntil <= clock and clock - (a.lostAt or -99) > 1.2 and not a.vis then
+        b.reloadUntil, b.clip = clock + (w.shells and 3 or w.reload), w.mag            -- tactical reload behind cover
+    end
+    -- retreat to cover
+    local r = a.retreat
+    if r then
+        if clock - r.t < r.dur then
+            if AI.moveTo(b, r.x, r.y, r.z, 1, dt, 40) then
+                b.wduck = true
+                a.look = (a.lastSeen and atan2(a.lastSeen.y - b.y, a.lastSeen.x - b.x)) or b.ang
+            end
+            return
+        end
+        a.retreat = nil
+    end
+    -- the enemy just ducked out of sight: campers hold the angle, the aggressive ones follow
+    local lost = a.lastSeen
+    if lost and clock - lost.t < 3.2 and not a.inv then
+        local t = a.task
+        if t and (t.kind == 'hold' or t.kind == 'wait') and b.aggr < 0.7 then
+            a.look = atan2(lost.y - b.y, lost.x - b.x)
+            return
+        end
+        if b.aggr > 0.45 and b.hp > 45 and not (t and (t.kind == 'plant' or t.kind == 'lead')) then
+            a.inv = { x = lost.x, y = lost.y, z = lost.z, t = clock, dur = 6 }
+        end
+        a.lastSeen = nil
+    end
+    -- investigating a noise or a last known position
+    local inv = a.inv
+    if inv then
+        if clock - inv.t > inv.dur then a.inv = nil
+        elseif AI.moveTo(b, inv.x, inv.y, inv.z, (b.hear and clock - b.hear.t < 4) and 0.55 or 0.8, dt, 90) then
+            inv.arrived = inv.arrived or clock
+            a.look = (a.moveYaw or b.ang) + math.sin(clock * 1.7) * 1.1
+            if clock - inv.arrived > 1.8 then a.inv = nil end
+        end
+        if a.inv then return end
+    end
+    AI.runTask(b, dt)
+end
+
+-- ---------- the per-bot update -----------------------------------------------------------------------------------------------
+function AI.update(b, dt)
+    if not b.alive or game.phase ~= PH_LIVE then return end
+    AI.init(b)
+    b.ai = b.ai or {}
+    local a = b.ai
+    a.look = nil
+    a.scanT = (a.scanT or 0) - dt
+    if a.scanT <= 0 then a.scanT = AI.rnd(0.09, 0.16) a.vis, a.visD = AI.scan(b) end
+    if a.vis and not a.vis.alive then a.vis = nil end
+    b.fireT = b.fireT - dt
+    if b.hear then AI.consider(b) end
+    if a.pend and clock >= a.pend.at then
+        local p = a.pend
+        a.pend = nil
+        if AI.hasNade(b, p.id) then
+            for _, f in ipairs({ 1, 0.75, 0.55, 0.4 }) do               -- the target itself, or short of it when walls are in the way
+                if AI.throw(b, p.id, b.x + (p.x - b.x) * f, b.y + (p.y - b.y) * f, p.z) then break end
+            end
+        end
+    end
+    if b.blind and b.blind > clock then                         -- flashed: crouch, hold position, spray at the last known spot
+        b.wduck = true
+        if a.lastSeen and clock - a.lastSeen.t < 2.5 and b.fireT <= 0 and b.clip > 0 and b.reloadUntil <= clock and weapons[b.weapon].kind ~= 'knife' then
+            a.look = atan2(a.lastSeen.y - b.y, a.lastSeen.x - b.x)
+            b.clip = b.clip - 1
+            b.fireT = weapons[b.weapon].cycle + 0.3
+            fireShot(b.sid, b.team, b.weapon, b.x, b.y, b.jumpZ + EYE_DUCK, b.ang, 0, 0.12, getRandomInt(1, 99999))
+        end
+        AI.applyLook(b, dt)
+        return
+    end
+    a.sT = (a.sT or 0) + dt                                     -- stuck? first avoid the area, then give the step up
+    if a.sT >= 2.5 then
+        a.sT = 0
+        if a.moveReq and a.sx and AI.d2(b.x, b.y, a.sx, a.sy) < 30 and not a.vis then a.stuck = (a.stuck or 0) + 1 else a.stuck = 0 end
+        a.sx, a.sy, a.moveReq = b.x, b.y, false
+        if a.stuck == 2 then BSP.markBad(b)
+        elseif a.stuck >= 4 then
+            a.stuck = 0
+            BSP.markBad(b)
+            local t = a.task
+            if t and t.kind == 'route' then t.i = t.i + 1 elseif t then AI.finish(b) end
+            a.inv = nil
+        end
+    end
+    local e = a.vis
+    local keepDefusing = a.task and a.task.kind == 'defuse' and AI.bombLeft() < DEFUSE_TIME + 1.5 and AI.d2(b.x, b.y, bomb.x, bomb.y) < 60
+    if e and not keepDefusing then
+        b.botPlant, b.botDefuse = 0, 0
+        AI.fight(b, e, a.visD, dt)
+        AI.nadeAtEnemy(b, e, a.visD)
+    else
+        AI.noEnemy(b, dt)
+        AI.nadeAtMemory(b)
+    end
+    AI.applyLook(b, dt)
+end
+
+-- HE grenades on known positions: an enemy that ducked out of sight, a defuser we can not see
+function AI.nadeAtMemory(b)
+    local a = b.ai
+    if not AI.hasNade(b, W_HE) or a.vis then return end
+    local l = a.lastSeen or a.lost
+    local target
+    if l and clock - l.t < 4 and clock - l.t > 0.5 then target = l end
+    if bomb.planted and not bomb.defused and b.team == 0 and b.hear and b.hear.kind == 'defuse' and clock - b.hear.t < 3 then target = bomb end
+    if not target then return end
+    local d = AI.d2(b.x, b.y, target.x, target.y)
+    if d < 280 or d > 950 or not AI.chance(0.02 + 0.03 * b.skill) then return end
+    AI.throw(b, W_HE, target.x, target.y, target.z or 0)
+end
+
+function AI.nadeAtEnemy(b, e, dist)                          -- a far, standing enemy: sometimes a grenade first
+    if dist < 450 or dist > 900 or not AI.hasNade(b, W_HE) or not AI.chance(0.004 + 0.004 * b.skill) then return end
+    AI.throw(b, W_HE, e.x, e.y, e.jumpZ)
+end
+
+-- ---------- team plans -------------------------------------------------------------------------------------------------------
+function AI.avgMoney(team)
+    local n, m = 0, 0
+    for _, s in ipairs(order) do if s.team == team then n, m = n + 1, m + (s.money or 0) end end
+    return n > 0 and m / n or 0
+end
+
+function AI.newRound()
+    if not (botsOn and BSP) then return end
+    if game.round <= 1 or game.scoreT + game.scoreCT == 0 then AI.hist = {} end
+    AI.team = {}
+    for team = 0, 1 do
+        local list = {}
+        for _, s in ipairs(order) do
+            if s.isBot and s.team == team then
+                AI.init(s)
+                s.ai, s.hear, s.prim = {}, nil, nil
+                list[#list + 1] = s
+            end
+        end
+        AI.shuffle(list)
+        AI.team[team] = { bots = list, born = clock, flags = {}, plan = 'none' }
+    end
+    if game.mode == 'bomb' then AI.planBombT(AI.team[0]) AI.planBombCT(AI.team[1])
+    elseif game.mode == 'hostage' then AI.planHostageT(AI.team[0]) AI.planHostageCT(AI.team[1])
+    else AI.planElim(AI.team[0], 0) AI.planElim(AI.team[1], 1) end
+end
+
+function AI.assign(bots, x, y, z, rmin, rmax, spacing)       -- one distinct hold task per bot around a point
+    local used, out = {}, {}
+    for i, b in ipairs(bots) do
+        local s = AI.pickSpot(x, y, z, rmin, rmax, used, spacing)
+        used[#used + 1] = s
+        out[i] = s
+    end
+    return out, used
+end
+
+-- ----- Terrorists, bomb maps
+function AI.planBombT(tm)
+    local bots = tm.bots
+    if #bots == 0 then return end
+    local h = AI.hist
+    local site = getRandomInt(0, 1) == 0 and 'A' or 'B'
+    if h.tSite and h.tLost and AI.chance(0.6) then site = h.tSite == 'A' and 'B' or 'A' end
+    local other = site == 'A' and 'B' or 'A'
+    local poor = AI.avgMoney(0) < 2000
+    local kinds = poor and { 'rush', 'rush', 'default', 'split' } or { 'rush', 'execute', 'execute', 'execute', 'split', 'default', 'default' }
+    local kind = kinds[getRandomInt(1, #kinds)]
+    tm.plan, tm.site, tm.other = kind, site, other
+    h.tSite, h.tLost = site, false
+    tm.carrier = bots[1]
+    local spots = BSP.siteSpots(site)
+    tm.plant = spots[getRandomInt(1, #spots)]
+    local ref = bots[1]
+    tm.routes = BSP.routes(ref.x, ref.y, ref.jumpZ, tm.plant.x, tm.plant.y, tm.plant.z, 3)
+    local otherGoal = { BSP.siteGoal(other) }
+    tm.routesOther = BSP.routes(ref.x, ref.y, ref.jumpZ, otherGoal[1], otherGoal[2], otherGoal[3], 2)
+    if #tm.routes == 0 then
+        for _, b in ipairs(bots) do AI.setTask(b, { kind = 'goto', x = tm.plant.x, y = tm.plant.y, z = tm.plant.z }) end
+        return
+    end
+    local lurker
+    if #bots >= 4 and (kind == 'execute' or kind == 'default') and AI.chance(0.45) then lurker = bots[#bots] tm.lurker = lurker end
+    local splitters = {}
+    if kind == 'split' and #bots >= 3 then
+        for i = #bots, max(2, #bots - 1), -1 do splitters[bots[i]] = true end
+    end
+    tm.execAt = AI.rnd(28, 52)                                  -- 'default': seconds of map control before going
+    local escorts = {}
+    for i, b in ipairs(bots) do
+        local route = tm.routes[((i - 1) % #tm.routes) + 1]
+        if b == lurker or splitters[b] then
+            local r = (tm.routesOther[((i - 1) % max(1, #tm.routesOther)) + 1]) or route
+            local gx, gy, gz = otherGoal[1], otherGoal[2], otherGoal[3]
+            if b == lurker then
+                local si, sp = AI.stagePoint(r, AI.rnd(700, 1100))
+                local wait = { kind = 'wait', x = sp[1], y = sp[2], z = sp[3], face = 0, max = AI.rnd(20, 40), cond = function() return tm.planted end, crouch = true }
+                wait.nxt = { kind = 'goto', x = tm.plant.x, y = tm.plant.y, z = tm.plant.z, frac = 0.6 }
+                AI.setTask(b, AI.routeTask(r, wait, { sneakRem = 900 }))
+            else                                                -- the other site: rush it, plant there if the carrier did not
+                local sp = AI.pickSpot(gx, gy, gz, 100, 650, {}, 100)
+                AI.setTask(b, AI.routeTask(r, AI.holdTask(sp, 9999, nil, {}), {}))
+            end
+        elseif b == tm.carrier then
+            local plant = { kind = 'plant', x = tm.plant.x, y = tm.plant.y, z = tm.plant.z, face = AI.rnd(-3, 3) }
+            if kind == 'rush' then AI.setTask(b, AI.routeTask(route, plant, {}))
+            else
+                local si, sp = AI.stagePoint(route, AI.rnd(650, 950))
+                local wait = { kind = 'wait', tag = 'stage', x = sp[1], y = sp[2], z = sp[3], face = 0, max = AI.rnd(12, 24), nxt = plant,
+                    cond = function() return tm.released end }
+                AI.setTask(b, AI.routeTask(route, wait, { sneakRem = 1200 }))
+            end
+        else
+            escorts[#escorts + 1] = { b = b, route = route }
+        end
+    end
+    -- escorts: take positions around the plant spot (they will cover the planter), after the execute or immediately
+    local list = {}
+    for _, e in ipairs(escorts) do list[#list + 1] = e.b end
+    local spotsFor = AI.assign(list, tm.plant.x, tm.plant.y, tm.plant.z, 140, 800, 150)
+    tm.escortSpots = {}
+    for i, e in ipairs(escorts) do
+        local spot = spotsFor[i]
+        local home = { x = tm.plant.x, y = tm.plant.y, z = tm.plant.z, rmin = 140, rmax = 800, dur = AI.rnd(20, 50) }
+        local hold = AI.holdTask(spot, 9999, nil, { crouch = AI.chance(0.35) })
+        if kind == 'rush' then
+            AI.setTask(e.b, AI.routeTask(e.route, hold, {}))
+        elseif kind == 'default' then
+            -- map control first: hold on the way for a while, then everybody goes
+            local si, sp = AI.stagePoint(e.route, AI.rnd(1300, 2200))
+            local ctl = { kind = 'wait', x = sp[1], y = sp[2], z = sp[3], face = 0, max = 80, crouch = AI.chance(0.4),
+                cond = function() return AI.timeLeft() < CFG.round - tm.execAt or tm.released end, tag = 'control', nxt = hold }
+            AI.setTask(e.b, AI.routeTask(e.route, ctl, { sneakRem = 1700 }))
+        else
+            local si, sp = AI.stagePoint(e.route, AI.rnd(650, 950))
+            local wait = { kind = 'wait', tag = 'stage', x = sp[1], y = sp[2], z = sp[3], face = 0, max = AI.rnd(12, 24), nxt = hold,
+                cond = function() return tm.released end }
+            AI.setTask(e.b, AI.routeTask(e.route, wait, { sneakRem = 1200 }))
+        end
+    end
+end
+
+-- ----- Counter-Terrorists, bomb maps
+function AI.planBombCT(tm)
+    local bots = tm.bots
+    if #bots == 0 then return end
+    local patterns = { { 2, 2, 1 }, { 3, 1, 1 }, { 1, 3, 1 }, { 2, 2, 1 }, { 2, 1, 2 }, { 1, 2, 2 }, { 3, 2, 0 }, { 2, 3, 0 } }
+    local pat = patterns[getRandomInt(1, #patterns)]
+    tm.plan = string.format('%dA %dB %dmid', pat[1], pat[2], pat[3])
+    local regions = {}
+    for r, n in ipairs(pat) do for _ = 1, n do regions[#regions + 1] = r end end
+    AI.shuffle(regions)
+    while #regions < #bots do regions[#regions + 1] = getRandomInt(1, 2) end
+    local ref = bots[1]
+    local tx, ty, tz = BSP.spawn(0, 1)
+    local mid = BSP.routes(ref.x, ref.y, ref.jumpZ, tx, ty, tz, 1)[1]
+    local used = { A = {}, B = {}, M = {} }
+    tm.region = {}
+    for i, b in ipairs(bots) do
+        local r = regions[i]
+        local home
+        if r == 3 and mid then
+            local _, wp = AI.stagePoint(mid, mid.len * AI.rnd(0.42, 0.6))
+            home = { x = wp[1], y = wp[2], z = wp[3], rmin = 200, rmax = 750, used = used.M, dur = AI.rnd(12, 30) }
+            tm.region[b] = 'M'
+        else
+            local letter = r == 1 and 'A' or 'B'
+            local gx, gy, gz = BSP.siteGoal(letter)
+            local far = b.aggr > 0.7
+            home = { x = gx, y = gy, z = gz, rmin = far and 600 or 180, rmax = far and 1250 or 800, used = used[letter], dur = AI.rnd(15, 45) }
+            tm.region[b] = letter
+        end
+        local s = AI.pickSpot(home.x, home.y, home.z, home.rmin, home.rmax, home.used, 150)
+        home.used[#home.used + 1] = s
+        AI.setTask(b, AI.holdTask(s, home.dur, home))
+    end
+end
+
+-- ----- hostage maps
+function AI.planHostageT(tm)
+    local bots = tm.bots
+    if #bots == 0 or #hosts == 0 then return end
+    local kinds = { 'guard', 'guard', 'ambush', 'ambush', 'zone', 'hunt' }
+    local kind = kinds[getRandomInt(1, #kinds)]
+    tm.plan = kind
+    local gx, gy, gz = BSP.rescueGoal()
+    local used = {}
+    for i, b in ipairs(bots) do
+        local h = hosts[((i - 1) % #hosts) + 1]
+        local role = 'guard'
+        if kind == 'ambush' and i > ceil(#bots / 2) then role = 'zone'
+        elseif kind == 'zone' and i > 1 then role = 'zone'
+        elseif kind == 'hunt' and i == #bots then role = 'hunt' end
+        if role == 'guard' then
+            local s = AI.pickSpot(h.sx, h.sy, h.sz, 80, 650, used, 120)
+            used[#used + 1] = s
+            AI.setTask(b, AI.holdTask(s, 9999, nil, { crouch = AI.chance(0.5) }))
+        elseif role == 'zone' then
+            local s = AI.pickSpot(gx, gy, gz, 300, 1000, used, 150)
+            used[#used + 1] = s
+            local route = AI.routeFor(b, s.x, s.y, s.z, 2)
+            local t = AI.holdTask(s, 9999, nil, { crouch = AI.chance(0.4) })
+            AI.setTask(b, route[1] and AI.routeTask(route[getRandomInt(1, #route)], t, {}) or t)
+        else
+            AI.setTask(b, { kind = 'roam', cx = gx, cy = gy, cz = gz, rmin = 0, rmax = 2500, frac = 0.8 })
+        end
+    end
+end
+
+function AI.planHostageCT(tm)
+    local bots = tm.bots
+    if #bots == 0 or #hosts == 0 then return end
+    local kinds = { 'rush', 'slow', 'slow', 'split' }
+    local kind = kinds[getRandomInt(1, #kinds)]
+    tm.plan = kind
+    tm.rescuer = {}
+    local used = {}
+    for i, b in ipairs(bots) do
+        local hi = ((i - 1) % #hosts) + 1
+        local h = hosts[hi]
+        local routes = AI.routeFor(b, h.x, h.y, h.jumpZ, 3)
+        local route = routes[getRandomInt(1, max(1, #routes))]
+        local isRescuer = i <= #hosts
+        local task
+        if isRescuer then
+            tm.rescuer[hi] = b
+            task = { kind = 'hostage', i = hi }
+        else
+            local s = AI.pickSpot(h.x, h.y, h.jumpZ, 120, 600, used, 130)
+            used[#used + 1] = s
+            task = AI.holdTask(s, 25, nil, { crouch = AI.chance(0.4), nxt = { kind = 'escort', follow = function() return tm.rescuer[hi] and tm.rescuer[hi].alive and tm.rescuer[hi] or (hosts[hi] and hosts[hi].state == 1 and hosts[hi]) end, side = AI.rnd(-1, 1) } })
+        end
+        if route then
+            local opts = { sneakRem = (kind == 'rush') and 0 or 900 }
+            if kind ~= 'rush' and isRescuer then                -- the rescuer waits for the others to clear the room
+                local si, sp = AI.stagePoint(route, AI.rnd(500, 800))
+                local wait = { kind = 'wait', x = sp[1], y = sp[2], z = sp[3], face = 0, max = AI.rnd(6, 14), crouch = true, nxt = task, cond = function() return tm.released end, tag = 'stage' }
+                AI.setTask(b, AI.routeTask(route, wait, opts))
+            else
+                AI.setTask(b, AI.routeTask(route, task, opts))
+            end
+        else
+            AI.setTask(b, task)
+        end
+    end
+end
+
+-- ----- every other mode (assassination, ...): hold, hunt, roam
+function AI.planElim(tm, team)
+    local bots = tm.bots
+    if #bots == 0 then return end
+    tm.plan = team == 0 and 'hunt' or 'hold'
+    local ex, ey, ez = BSP.spawn(1 - team, 1)
+    local mx, my, mz = BSP.spawn(team, 1)
+    for i, b in ipairs(bots) do
+        local hunter = (team == 0 and b.aggr > 0.25) or b.aggr > 0.8
+        if hunter then
+            local routes = AI.routeFor(b, ex, ey, ez, 3)
+            local roam = { kind = 'roam', cx = ex, cy = ey, cz = ez, rmin = 0, rmax = 2200 }
+            AI.setTask(b, routes[1] and AI.routeTask(routes[getRandomInt(1, #routes)], roam, {}) or roam)
+        else
+            local s = AI.pickSpot(mx, my, mz, 300, 1100, {}, 100)
+            AI.setTask(b, AI.holdTask(s, AI.rnd(15, 35), { x = mx, y = my, z = mz, rmin = 300, rmax = 1100, used = {}, dur = AI.rnd(15, 35) }))
+        end
+    end
+end
+
+-- ---------- the team brain: runs a few times a second ----------------------------------------------------------------------
+function AI.tick(dt)
+    if not (botsOn and BSP) or game.phase ~= PH_LIVE then return end
+    AI.clockT = (AI.clockT or 0) - dt
+    if AI.clockT > 0 then return end
+    AI.clockT = 0.25
+    for team = 0, 1 do
+        local tm = AI.team[team]
+        if tm then
+            if game.mode == 'bomb' then (team == 0 and AI.tickBombT or AI.tickBombCT)(tm)
+            elseif game.mode == 'hostage' then (team == 0 and AI.tickHostageT or AI.tickHostageCT)(tm) end
+        end
+    end
+end
+
+function AI.stagedCount(tm, tag)
+    local n, total = 0, 0
+    for _, b in ipairs(tm.bots) do
+        if b.alive then
+            local t = b.ai.task
+            if t and t.tag == tag then
+                total = total + 1
+                if t.arrived then n = n + 1 tm.firstStaged = tm.firstStaged or clock end
+            end
+        end
+    end
+    return n, total
+end
+
+function AI.releaseNades(tm, id, tx, ty, tz)                  -- flashes (or smokes) thrown just as the push starts
+    for _, b in ipairs(tm.bots) do
+        if b.alive and b.inv[id] and AI.chance(0.75) then b.ai.pend = { id = id, x = tx + AI.rnd(-60, 60), y = ty + AI.rnd(-60, 60), z = tz, at = clock + AI.rnd(0.2, 1.4) } end
+    end
+end
+
+function AI.tickBombT(tm)
+    -- the carrier died before planting: the closest living Terrorist takes over
+    if not bomb.planted and tm.plant then
+        if not (tm.carrier and tm.carrier.alive) then
+            local best, bd = nil, 1e9
+            for _, b in ipairs(tm.bots) do
+                if b.alive then
+                    local d = AI.d2(b.x, b.y, tm.plant.x, tm.plant.y)
+                    if d < bd then best, bd = b, d end
+                end
+            end
+            if best then
+                tm.carrier = best
+                AI.setTask(best, { kind = 'plant', x = tm.plant.x, y = tm.plant.y, z = tm.plant.z, face = AI.rnd(-3, 3) })
+            end
+        end
+        -- everybody hurries when the round is running out
+        if not tm.hurry and AI.timeLeft() < 30 then
+            tm.hurry, tm.released = true, true
+            for _, b in ipairs(tm.bots) do
+                local t = b.ai.task
+                if b.alive and t and (t.kind == 'wait') then AI.finish(b) end
+            end
+        end
+        if not tm.released and tm.plan == 'default' then
+            if AI.timeLeft() < CFG.round - tm.execAt then
+                tm.released = true
+                AI.releaseNades(tm, W_FLASH, tm.plant.x, tm.plant.y, tm.plant.z)
+            end
+        elseif not tm.released and tm.plan ~= 'rush' then
+            local n, total = AI.stagedCount(tm, 'stage')
+            local first = tm.firstStaged
+            if total > 0 and ((n >= total) or (first and clock - first > 14)) then
+                tm.released = true
+                if tm.plant then AI.releaseNades(tm, W_FLASH, tm.plant.x, tm.plant.y, tm.plant.z) end
+            end
+        end
+    end
+    -- the bomb went down: hold angles on it
+    if bomb.planted and not tm.planted then
+        tm.planted = true
+        local live = AI.botsAlive(0)
+        local spots = AI.assign(live, bomb.x, bomb.y, bomb.z, 140, 900, 150)
+        for i, b in ipairs(live) do
+            local far = b.aggr < 0.35 and AI.chance(0.5)
+            local s = spots[i]
+            if far then s = AI.pickSpot(bomb.x, bomb.y, bomb.z, 700, 1300, {}, 100) end
+            AI.setTask(b, AI.holdTask(s, 9999, nil, { crouch = AI.chance(0.4) }))
+            b.ai.inv = nil
+        end
+    end
+end
+
+function AI.tickBombCT(tm)
+    -- who is where: rotate when the enemy shows up at one site
+    local c = tm.contact
+    if not bomb.planted and c and clock - c.t < 5 and c.t ~= tm.lastContact then
+        tm.lastContact = c.t
+        local best, bd = nil, 1500
+        for _, letter in ipairs({ 'A', 'B' }) do
+            local gx, gy = BSP.siteGoal(letter)
+            local d = AI.d2(gx, gy, c.x, c.y)
+            if d < bd then best, bd = letter, d end
+        end
+        if best then
+            local there = 0
+            for _, b in ipairs(tm.bots) do if b.alive and tm.region[b] == best then there = there + 1 end end
+            local moved = 0
+            for _, b in ipairs(tm.bots) do
+                if b.alive and tm.region[b] ~= best and not b.ai.vis and moved < 2 and (tm.region[b] == 'M' or AI.chance(b.teamwork * 0.55)) then
+                    local gx, gy, gz = BSP.siteGoal(best)
+                    local home = { x = gx, y = gy, z = gz, rmin = 200, rmax = 850, used = {}, dur = AI.rnd(15, 40) }
+                    local s = AI.pickSpot(gx, gy, gz, 200, 850, {}, 100)
+                    local hold = AI.holdTask(s, home.dur, home)
+                    local t = b.ai.task
+                    if not (t and (t.kind == 'plant' or t.kind == 'defuse')) then
+                        local routes = AI.routeFor(b, s.x, s.y, s.z, 1)
+                        AI.setTask(b, routes[1] and AI.routeTask(routes[1], hold, {}) or hold)
+                        tm.region[b] = best
+                        moved = moved + 1
+                    end
+                end
+            end
+        end
+    end
+    -- the bomb is down: gather, then retake together
+    if bomb.planted and not bomb.defused then
+        if not tm.retake then
+            tm.retake = clock
+            for _, b in ipairs(tm.bots) do
+                if b.alive then
+                    local routes = AI.routeFor(b, bomb.x, bomb.y, bomb.z, 2)
+                    local r = routes[getRandomInt(1, max(1, #routes))]
+                    local after = { kind = 'hold', x = bomb.x, y = bomb.y, z = bomb.z, dur = 9999 }
+                    local stage = nil
+                    if r then
+                        local si, sp = AI.stagePoint(r, AI.rnd(800, 1100))
+                        stage = { kind = 'wait', tag = 'retake', x = sp[1], y = sp[2], z = sp[3], face = 0, max = 18, crouch = AI.chance(0.5), cond = function() return tm.released end,
+                            nxt = { kind = 'defuse' } }
+                        AI.setTask(b, AI.routeTask(r, stage, { sneakRem = 1300 }))
+                    else
+                        AI.setTask(b, { kind = 'defuse' })
+                    end
+                    b.ai.inv = nil
+                end
+            end
+        end
+        if not tm.released then
+            local n, total = AI.stagedCount(tm, 'retake')
+            local aliveCT, aliveT = AI.alive(1), AI.alive(0)
+            local pressure = AI.bombLeft() < 24
+            if total > 0 and (n >= min(total, 3) and (n >= total or clock - (tm.firstStaged or clock) > 4) or pressure or aliveT == 0 or clock - tm.retake > 22) then
+                tm.released = true
+                local defuser, bd = nil, 1e9
+                for _, b in ipairs(tm.bots) do
+                    if b.alive then
+                        local d = AI.d2(b.x, b.y, bomb.x, bomb.y)
+                        if d < bd then defuser, bd = b, d end
+                    end
+                end
+                tm.defuser = defuser
+                local covers = {}
+                for _, b in ipairs(tm.bots) do if b.alive and b ~= defuser then covers[#covers + 1] = b end end
+                local spots = AI.assign(covers, bomb.x, bomb.y, bomb.z, 150, 700, 120)
+                for i, b in ipairs(covers) do
+                    AI.setTask(b, AI.holdTask(spots[i], 9999, nil, { crouch = false }))
+                end
+                if defuser then AI.setTask(defuser, { kind = 'defuse' }) end
+                AI.releaseNades(tm, W_FLASH, bomb.x, bomb.y, bomb.z)
+                for _, b in ipairs(tm.bots) do
+                    if b.alive and b.inv[W_SMOKE] and AI.chance(0.5) then b.ai.pend = { id = W_SMOKE, x = bomb.x, y = bomb.y, z = bomb.z, at = clock + AI.rnd(0.3, 1.2) } end
+                end
+            end
+        elseif tm.defuser and not tm.defuser.alive then       -- the defuser died: the next one steps up
+            local best, bd = nil, 1e9
+            for _, b in ipairs(tm.bots) do
+                if b.alive then
+                    local d = AI.d2(b.x, b.y, bomb.x, bomb.y)
+                    if d < bd then best, bd = b, d end
+                end
+            end
+            tm.defuser = best
+            if best then AI.setTask(best, { kind = 'defuse' }) end
+        end
+    end
+end
+
+function AI.tickHostageT(tm)
+    -- a hostage was taken: the nearest Terrorists go after it, the rest cover the rescue zone
+    for i, h in ipairs(hosts) do
+        if h.state == 1 and not tm['taken' .. i] then
+            tm['taken' .. i] = clock
+            local live = AI.botsAlive(0)
+            table.sort(live, function(p, q) return AI.d2(p.x, p.y, h.x, h.y) < AI.d2(q.x, q.y, h.x, h.y) end)
+            for k, b in ipairs(live) do
+                if k <= 2 then
+                    b.ai.inv = { x = h.x, y = h.y, z = h.jumpZ, t = clock, dur = 10 }
+                    AI.setTask(b, { kind = 'goto', x = h.x, y = h.y, z = h.jumpZ, arrive = 120, nxt = { kind = 'roam', cx = h.x, cy = h.y, cz = h.jumpZ, rmin = 0, rmax = 1500 } })
+                end
+            end
+        elseif h.state == 1 then
+            tm.chase = tm.chase or {}
+            local lead = ships[h.leader]
+            if lead then                                          -- keep the hunters pointed at where the leader is now
+                for _, b in ipairs(tm.bots) do
+                    local t = b.alive and b.ai.task
+                    if t and t.kind == 'goto' and t.arrive == 120 then t.x, t.y, t.z = lead.x, lead.y, lead.jumpZ end
+                end
+            end
+        elseif h.state == 0 then
+            tm['taken' .. i] = nil
+        end
+    end
+end
+
+function AI.tickHostageCT(tm)
+    if not tm.released then
+        local n, total = AI.stagedCount(tm, 'stage')
+        local first = tm.firstStaged
+        local escortsDone = true
+        for _, b in ipairs(tm.bots) do
+            local t = b.alive and b.ai.task
+            if t and t.kind == 'hold' and not t.arrived and b ~= (tm.rescuer and tm.rescuer[1]) then escortsDone = false end
+        end
+        if total > 0 and (n >= total and escortsDone or (first and clock - first > 12)) then tm.released = true
+        elseif total == 0 then tm.released = true end
+    end
+    -- a hostage with nobody on the way: the closest free Counter-Terrorist takes it
+    for i, h in ipairs(hosts) do
+        if h.state == 0 and not (tm.rescuer and tm.rescuer[i] and tm.rescuer[i].alive) then
+            local best, bd = nil, 1e9
+            for _, b in ipairs(tm.bots) do
+                local t = b.alive and b.ai.task
+                if b.alive and not (t and (t.kind == 'lead' or (t.kind == 'hostage'))) then
+                    local d = AI.d2(b.x, b.y, h.x, h.y)
+                    if d < bd then best, bd = b, d end
+                end
+            end
+            if best then
+                tm.rescuer = tm.rescuer or {}
+                tm.rescuer[i] = best
+                AI.setTask(best, { kind = 'hostage', i = i })
+            end
+        end
+    end
+end
+
+-- /bot_info: what is each bot up to
+function AI.describe()
+    local lines = {}
+    for team = 1, 0, -1 do
+        local tm = AI.team[team]
+        if tm then
+            lines[#lines + 1] = (team == 1 and 'CT' or 'T') .. ' plan: ' .. tostring(tm.plan) .. (tm.site and (' site ' .. tm.site) or '')
+            for _, b in ipairs(tm.bots) do
+                local t = b.ai and b.ai.task
+                lines[#lines + 1] = string.format('  %s skill %.2f aggr %.2f %s %s', b.name, b.skill or 0, b.aggr or 0, b.alive and 'alive' or 'dead',
+                    t and t.kind or 'idle')
+            end
+        end
+    end
+    return lines
+end
+
+
+local function updateBot(b, dt)
+    if BSP then AI.update(b, dt) else legacyBot(b, dt) end
 end
 
 -- ===== networking ===========================================================================================================
@@ -1827,7 +2925,7 @@ local function loadMap()
 end
 
 -- The in-game chat: make it exist (also offline), keep it above the game view, and catch our own /commands.
-local COMMANDS = 'help noclip god pos kill restart bot_stop sv_cheats sky mouse glfix cull alpha mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney money give models endmatch'
+local COMMANDS = 'help noclip god pos kill restart bot_stop sv_cheats sky mouse glfix cull alpha bot_difficulty bot_info mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney money give models endmatch'
 local function setupChat()
     addHaxeLibrary('ChatBox', 'online.objects')
     addHaxeLibrary('SideUI', 'online.gui.sidebar')
@@ -1972,6 +3070,15 @@ local function runCommand(text)
         if giveWeapon(me, want) then deploy(want) say('gave ' .. weapons[want].name) else say('cannot carry more') end
     elseif cmd == 'models' then
         if BSP and BSP.models3d then say(BSP.models3d(arg)) else say('3D player models are not available on this map') end
+    elseif cmd == 'bot_difficulty' then
+        local v = tonumber(arg)
+        if v and v >= 0 and v <= 3 then
+            AI.difficulty = floor(v)
+            for _, s in ipairs(order) do if s.isBot then s.skill = nil end end
+            say('bot difficulty ' .. AI.difficulty .. ' (0 easy, 1 normal, 2 hard, 3 expert): applies from the next round')
+        else say('bot_difficulty is ' .. AI.difficulty .. ': use 0, 1, 2 or 3') end
+    elseif cmd == 'bot_info' then
+        for _, l in ipairs(AI.describe()) do say(l) end
     elseif cmd == 'bot_stop' then
         if needCheats() then return end
         CHEATS.botStop = not CHEATS.botStop
@@ -2554,6 +3661,7 @@ local function updateMe(dt, live, frozen)
     if defusing then
         if defuseProg == 0 then playCsSound('cstrike/weapons/c4_disarm') end
         defuseProg = defuseProg + dt
+        aiNoise(bomb.x, bomb.y, bomb.z, 700, 1, 'defuse')
         if defuseProg >= DEFUSE_TIME then
             defuseBomb()
             net('D|1')
@@ -2566,6 +3674,7 @@ end
 
 local function updateWorld(dt)
     if botsOn then
+        if BSP then AI.tick(dt) end
         for _, s in ipairs(order) do
             if s.isBot and not CHEATS.botStop then
                 s.wx, s.wy, s.wspeed, s.wjump, s.wduck = 0, 0, 0, false, false
@@ -2601,6 +3710,7 @@ local function updateWorld(dt)
             if s.stepDistance >= 90 then
                 s.stepDistance = s.stepDistance - 90
                 playAt('cstrike/player/pl_step' .. getRandomInt(1, 4), s.x, s.y, 1100)
+                aiNoise(s.x, s.y, s.jumpZ, 950, s.team, 'step')
             end
         end
     end

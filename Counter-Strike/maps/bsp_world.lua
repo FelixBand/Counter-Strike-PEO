@@ -370,9 +370,10 @@ end
 function W.floorAt(x, y, z) return W.floorUnder(x, y, z + 40) end
 
 local paths = {}
-local function findPath(from, to)                           -- A*
+local badAreas = {}                                         -- areas where bots got stuck (ladders, odd drops): routes avoid them
+local function findPath(from, to, pen)                      -- A*; pen: extra cost per area (used to find alternative routes)
     local key = from.i * 4096 + to.i
-    if paths[key] ~= nil then return paths[key] end
+    if not pen and paths[key] ~= nil then return paths[key] end
     local heap, g, parent, closed = {}, { [from.i] = 0 }, {}, {}
     local function push(f, i)
         heap[#heap + 1] = { f, i }
@@ -409,7 +410,7 @@ local function findPath(from, to)                           -- A*
             local a = areas[i]
             for _, j in ipairs(a.links) do
                 local b = areas[j]
-                local cost = g[i] + sqrt((a.cx - b.cx) ^ 2 + (a.cy - b.cy) ^ 2 + (a.cz - b.cz) ^ 2)
+                local cost = g[i] + sqrt((a.cx - b.cx) ^ 2 + (a.cy - b.cy) ^ 2 + (a.cz - b.cz) ^ 2) + (pen and pen[j] or 0) + (badAreas[j] or 0) * 4000
                 if b.cz - a.cz > 30 then cost = cost + 150 end
                 if not g[j] or cost < g[j] then
                     g[j], parent[j] = cost, i
@@ -427,7 +428,7 @@ local function findPath(from, to)                           -- A*
             table.insert(path, 1, areas[i])
         end
     end
-    paths[key] = path
+    if not pen then paths[key] = path end
     return path
 end
 
@@ -487,6 +488,135 @@ function W.steer(b, gx, gy, gz, clock)
     if not b.onGround and b.jumpVZ > -50 then duck = true end   -- crouch-jump onto ledges
     return dx, dy, jump, duck
 end
+
+-- ===== helpers for the bot AI ================================================================================================
+local function plen(p)
+    local d = 0
+    for i = 2, #p do d = d + sqrt((p[i].cx - p[i - 1].cx) ^ 2 + (p[i].cy - p[i - 1].cy) ^ 2 + (p[i].cz - p[i - 1].cz) ^ 2) end
+    return d
+end
+
+function W.pathDist(x1, y1, z1, x2, y2, z2)                 -- walking distance over the nav mesh (nil when unreachable)
+    local a, b = areaAt(x1, y1, z1), areaAt(x2, y2, z2)
+    if not (a and b) then return nil end
+    if a == b then return sqrt((x1 - x2) ^ 2 + (y1 - y2) ^ 2) end
+    local p = findPath(a, b)
+    return p and plen(p) or nil
+end
+
+-- up to n clearly different routes between two points, each a list of waypoints {x, y, z, remaining distance}
+function W.routes(x1, y1, z1, x2, y2, z2, n)
+    local f, t = areaAt(x1, y1, z1), areaAt(x2, y2, z2)
+    local out = {}
+    if not (f and t) then return out end
+    local pen, used, shortest = {}, {}, nil
+    for attempt = 1, (n or 3) * 3 do
+        local p = findPath(f, t, attempt > 1 and pen or nil)
+        if not p then break end
+        local len = plen(p)
+        shortest = shortest or len
+        local shared = 0
+        for _, a in ipairs(p) do if used[a.i] then shared = shared + 1 end end
+        if len <= shortest * 1.9 and (#out == 0 or shared / #p < 0.72) then
+            local pts, acc = {}, 0
+            for i = 2, #p do
+                acc = acc + sqrt((p[i].cx - p[i - 1].cx) ^ 2 + (p[i].cy - p[i - 1].cy) ^ 2 + (p[i].cz - p[i - 1].cz) ^ 2)
+                if acc >= 320 or i == #p then pts[#pts + 1] = { p[i].cx, p[i].cy, p[i].cz, len - acc } acc = acc + 0 end
+                if acc >= 320 then acc = 0 end
+            end
+            -- remaining distance must be measured from the start, so recompute it from the waypoints
+            local run = 0
+            for i = 1, #pts do
+                local px, py, pz = i == 1 and p[1].cx or pts[i - 1][1], i == 1 and p[1].cy or pts[i - 1][2], i == 1 and p[1].cz or pts[i - 1][3]
+                run = run + sqrt((pts[i][1] - px) ^ 2 + (pts[i][2] - py) ^ 2 + (pts[i][3] - pz) ^ 2)
+                pts[i][4] = max(0, len - run)
+            end
+            out[#out + 1] = { len = len, pts = pts }
+            for _, a in ipairs(p) do used[a.i] = true end
+            if #out >= (n or 3) then break end
+        end
+        for _, a in ipairs(p) do
+            pen[a.i] = (pen[a.i] or 0) + 420
+            for _, j in ipairs(a.links) do pen[j] = (pen[j] or 0) + 110 end
+        end
+    end
+    return out
+end
+
+function W.markBad(b)                                      -- this bot is stuck: avoid the area it is in and the one it is heading for
+    local here = areaAt(b.x, b.y, b.jumpZ)
+    local n = b.nav
+    if n and n.path and n.path[n.at + 1] then
+        local nxt = n.path[n.at + 1]
+        badAreas[nxt.i] = (badAreas[nxt.i] or 0) + 1
+    elseif here then
+        badAreas[here.i] = (badAreas[here.i] or 0) + 1
+    end
+    paths = {}
+    b.nav = nil
+end
+
+local spotCache = {}
+function W.holdSpots(tx, ty, tz, rmin, rmax)                 -- places with a view of (tx, ty, tz): {x, y, z, face, dist}
+    local key = floor(tx / 32) .. ',' .. floor(ty / 32) .. ',' .. rmin .. ',' .. rmax
+    if spotCache[key] then return spotCache[key] end
+    local list = {}
+    for _, a in ipairs(areas) do
+        local d = sqrt((a.cx - tx) ^ 2 + (a.cy - ty) ^ 2)
+        if d >= rmin and d <= rmax and abs(a.cz - tz) < 170 and (a.attr % 2) == 0 then
+            local w, h = a.x1 - a.x0, a.y1 - a.y0
+            for _, off in ipairs({ { 0, 0 }, { -0.3, -0.3 }, { 0.3, 0.3 } }) do
+                local px, py = a.cx + off[1] * w, a.cy + off[2] * h
+                if px > a.x0 + 12 and px < a.x1 - 12 and py > a.y0 + 12 and py < a.y1 - 12 then
+                    local pz = heightIn(a, px, py)
+                    if W.los(px, py, pz + 53, tx, ty, tz + 45) then
+                        list[#list + 1] = { x = px, y = py, z = pz, face = math.atan2(ty - py, tx - px), dist = sqrt((px - tx) ^ 2 + (py - ty) ^ 2), area = a.i }
+                    end
+                end
+            end
+        end
+    end
+    spotCache[key] = list
+    return list
+end
+
+function W.coverSpot(x, y, z, ex, ey, ez, rmax)              -- the nearest place around us that the enemy position cannot see
+    local best, bd = nil, huge
+    for _, a in ipairs(areas) do
+        local d = sqrt((a.cx - x) ^ 2 + (a.cy - y) ^ 2)
+        if d < rmax and d < bd and abs(a.cz - z) < 120 and not W.los(a.cx, a.cy, a.cz + 45, ex, ey, ez + 45) then best, bd = a, d end
+    end
+    if best then return best.cx, best.cy, best.cz end
+end
+
+local siteSpotCache = {}
+function W.siteSpots(letter)                                -- standing places inside a bomb site (for planting)
+    if siteSpotCache[letter] then return siteSpotCache[letter] end
+    local b, list = sites[letter], {}
+    if b then
+        for _, a in ipairs(areas) do
+            if a.cx >= b[1] and a.cx <= b[4] and a.cy >= b[2] and a.cy <= b[5] and a.cz >= b[3] - 40 and a.cz <= b[6] + 40 then
+                list[#list + 1] = { x = a.cx, y = a.cy, z = a.cz }
+            end
+        end
+    end
+    if #list == 0 then local x, y, z = W.siteGoal(letter) list[1] = { x = x, y = y, z = z } end
+    siteSpotCache[letter] = list
+    return list
+end
+
+function W.randomSpot(x, y, z, rmin, rmax)                  -- any standing place in a ring around a point
+    local pick, n = nil, 0
+    for _, a in ipairs(areas) do
+        local d = sqrt((a.cx - x) ^ 2 + (a.cy - y) ^ 2)
+        if d >= rmin and d <= rmax and abs(a.cz - z) < 200 and (a.attr % 2) == 0 then
+            n = n + 1
+            if getRandomInt(1, n) == 1 then pick = a end
+        end
+    end
+    if pick then return pick.cx, pick.cy, pick.cz end
+end
+
 
 -- ===== radar ===================================================================================================================
 W.radarScale = sec.meta[1][3]

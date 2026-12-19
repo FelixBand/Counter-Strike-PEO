@@ -62,3 +62,21 @@ triangles per pose, so ten players cost ~20 draw calls and no skinning.
 Bakes the real hostage model (two skins, so hostages alternate between them) into `models/players3d/h0.txt`, `h1.txt` and
 `images/cstrike/generated/models/h0.png`, `h1.png`: 18 poses (crouching while waiting, standing idle, walking). Hostages are only
 drawn as 3D models; if the files are missing the old player billboard is used. `hostage01-08.mdl` are animation data and not needed.
+
+## Bot AI (data/counter-strike/script.lua, section "bot AI")
+
+Used on every BSP map; the old tile map keeps the simple bot (`legacyBot`). One global table `AI`.
+
+- **Team plans** (`AI.newRound`, rerolled every round): Terrorists on bomb maps rush / execute (stage, then go together, flashes first) /
+  split / default (map control, then execute) with a carrier, escorts and sometimes a lurker; Counter-Terrorists spread over A, B and
+  mid with distinct hold spots, rotate on contact, and retake together (stage, smoke + flash, one defuser, the rest cover).
+  Hostage maps: Terrorists guard / ambush / cover the rescue zone / hunt and chase a taken hostage; Counter-Terrorists rush or sweep,
+  with one rescuer per hostage and escorts. Other modes: hold or hunt.
+- **Tasks** (`AI.runTask`): route, goto, hold, wait, plant, defuse, hostage, lead, escort, roam. Plans only hand out tasks; the team
+  brain (`AI.tick`, 4x a second) releases staged groups, replaces a dead carrier or defuser and reacts to the bomb going down.
+- **Senses**: field of view, `AI.noise` (hooked into gunfire, running footsteps, grenades, plant and defuse), radio sharing.
+- **Combat** (`AI.fight`): reaction time, aim error, burst control, counter-strafing, pistol swap, retreat to cover, all scaled by
+  the bot's skill; `/bot_difficulty 0-3`.
+- **Navigation helpers** in `maps/bsp_world.lua`: `routes` (alternative routes by penalising used areas), `holdSpots` (places with a
+  view of a point), `coverSpot`, `siteSpots`, `randomSpot`, `pathDist`, and `markBad` (a stuck bot makes routes avoid that area).
+- Known limits: no ladders, no VIP logic, bots do not drop or pick up the bomb.
