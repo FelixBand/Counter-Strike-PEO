@@ -248,6 +248,7 @@ local function inRoom()
 end
 
 local function net(payload)
+    if RP.rec then RP.tap(meSid, payload) end
     if online and type(_G.sendArena) == 'function' then sendArena(PREFIX .. payload) end
 end
 
@@ -317,6 +318,7 @@ local function teamColor(team) return team == 1 and COLOR_CT or COLOR_T end
 local function teamName(team) return team == 1 and 'COUNTER-TERRORISTS' or 'TERRORISTS' end
 
 local function shipName(sid)
+    if RP.replay and RP.names[sid] then return RP.names[sid] end
     if type(_G.arenaName) == 'function' then
         local ok, n = pcall(arenaName, sid)
         if ok and n then return tostring(n) end
@@ -1052,7 +1054,7 @@ local function teamMembers(team)
 end
 
 local function sendState()
-    if not (online and me) then return end
+    if not (sends() and me) then return end
     local a = ammo[me.weapon] or { clip = 0, reserve = 0 }
     local anim = V.anim or { action = 'idle', elapsed = 0 }
     -- Keep the original S fields first; the extra fields extend the packet for in-eye spectators.
@@ -1095,6 +1097,7 @@ local function startRound()               -- everyone back to their spawn, full 
         s.blind = 0
     end
     if game.round <= 1 or game.scoreT + game.scoreCT == 0 then game.streak = { [0] = 0, [1] = 0 } end
+    if RP.replay then V.specSid = RP.focus end             -- every round starts on the recorded player again
     if me.alive then resetLocalAmmo(true) end
     V.pitch, V.punchUp, V.punchSide, V.zoom, V.resumeZoom = 0, 0, 0, 0, 0
     me.weapon = ownsWeapon(me, me.weapon) and me.weapon or bestWeapon(me)
@@ -1110,7 +1113,7 @@ local function startRound()               -- everyone back to their spawn, full 
             if s.isBot then botBuy(s) s.clip = weapons[s.weapon].mag end
         end
     end
-    assignBombCarrier()
+    if not RP.replay then assignBombCarrier() end         -- (a replay hears who carries it from the recording)
     AI.newRound()                                         -- plans, roles and routes for this round (changes every round)
     sendState()
 end
@@ -1153,6 +1156,7 @@ local function applyG(phase, round, phaseMs, scoreT, scoreCT, winner, reason, pl
 end
 
 local function authoritySid()
+    if RP.replay then return RP.cur or '' end           -- watching a replay: whoever sent the message at hand
     if not online then return meSid end
     if type(_G.arenaHostSid) == 'function' then            -- the room's owner, as every client sees it in the room state
         local ok, host = pcall(arenaHostSid)
@@ -1167,11 +1171,11 @@ local function authoritySid()
 end
 
 function isBotAuthority()                         -- the host simulates the bots; everybody else only watches them
-    return (not online) or authoritySid() == meSid
+    return (not RP.replay) and ((not online) or authoritySid() == meSid)
 end
 
 function broadcastBots()
-    if not online or not isBotAuthority() then return end
+    if not sends() or not isBotAuthority() then return end
     local records = {}
     for _, s in ipairs(order) do
         if s.isBot then
@@ -1355,7 +1359,7 @@ function die(victim, killerSid, wIdx, headshot)
     victim.deaths = victim.deaths + 1
     local killer = ships[killerSid]
     feedLine(killer, victim, wIdx, headshot)
-    if online and victim.isBot and isBotAuthority() then
+    if sends() and victim.isBot and isBotAuthority() then
         net(string.format('X|%s|%s|%d|%d', victim.sid, tostring(killerSid), wIdx or 0, headshot and 1 or 0))
     end
     if killer and killer ~= victim and (killer.isLocal or (killer.isBot and isBotAuthority()) or not online) then
@@ -1387,6 +1391,7 @@ ST = { hits = 0, shots = 0, wins = 0, counted = -1, dirty = false, nextSync = 0,
 
 -- one of my bullets was fired; zoneName is where it hit a player (nil = it hit nothing)
 function ST.bullet(zoneName)
+    if RP.replay then return end
     ST.shots = ST.shots + 1
     local i = zoneName and ST.index[zoneName]
     if i then
@@ -1404,6 +1409,7 @@ end
 
 -- a round ended (every client sees this exactly once per round)
 function ST.round(round, winner)
+    if RP.replay then return end
     if ST.counted == round then return end
     ST.counted = round
     if me and winner == me.team then
@@ -1416,6 +1422,7 @@ end
 
 -- hand what happened since the last time to PlayState and to the room
 function ST.flush(force)
+    if RP.replay then return end
     if not ST.dirty then return end
     if not force and clock < ST.nextSync then return end
     local p = ST.pend
@@ -1469,12 +1476,300 @@ end
 -- the song is about to end for real. Psych only saves the high score and the points when finishSong() ended it, and a script that
 -- calls endSong() skips that (this is why scores were not saved), so mark it as finished.
 function ST.finish()
+    if RP.replay then return end
+    local ok, err = pcall(RP.save)                           -- the replay goes into Psych's replay file before it is written
+    if not ok then debugPrint('replay: could not save: ' .. tostring(err)) end
     ST.dirty = true
     ST.flush(true)
     local r = runHaxeCode([[
         try { Reflect.setProperty(PlayState.instance, 'finishingSong', true); return 'ok'; } catch (e:Dynamic) { return 'failed: ' + e; }
     ]])
     if r ~= 'ok' then debugPrint('results stats: could not mark the song as finished: ' .. tostring(r)) end
+end
+
+-- ===== replays ==============================================================================================================
+-- Psych Online replays are input based, which a shooter cannot use: the game is not a function of the keys (bots, physics, the
+-- network). So the replay is a recording of the WORLD instead: every CS3 message this client sent or received (positions, shots with
+-- their seeds, kills, nades, the round state, the bots...) with its time. That is exactly what a spectator in the room sees, so
+-- watching it back means feeding the same messages through the same handlers (handleNet) and following the recorded player.
+--   recording : net() and onMessageCharPlay() hand every message to RP.tap(). Alone (no room) the sends are switched on anyway
+--               (sends()), because the bots and the round state are simulated here and never go anywhere otherwise.
+--   saving    : at the end of the match the log is packed (RPZ: LZW + base64, plain Lua) and put into the replay file that Psych
+--               writes and uploads, as "inputs" entries "CSRP:i/n:data" that are far in the future, so Psych's own replay player
+--               never plays them (it ignores ids it does not know anyway). Psych's own fields are not touched.
+--   watching  : RP.load() unpacks them again, the local player becomes an invisible spectator (not in `order`), and RP.step()
+--               feeds the messages whose time has come. The time runs at the replay speed Psych shows (arrow keys).
+-- All of it is global: the script is out of local variables.
+RPZ = {}
+RPZ_B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+RPZ_IDX = {}
+for i = 1, 64 do RPZ_IDX[string.sub(RPZ_B64, i, i)] = i - 1 end
+
+function RPZ.pack(str)
+    local out, n, acc, bits = {}, 0, 0, 0
+    local dict, nextCode, width = {}, 258, 9
+    local function put(code, w)
+        acc = acc + code * 2 ^ bits
+        bits = bits + w
+        while bits >= 6 do
+            local v = acc % 64
+            acc = (acc - v) / 64
+            bits = bits - 6
+            n = n + 1
+            out[n] = string.sub(RPZ_B64, v + 1, v + 1)
+        end
+    end
+    put(256, width)
+    local w = ''
+    for i = 1, #str do
+        local c = string.sub(str, i, i)
+        local wc = w .. c
+        if #wc == 1 or dict[wc] then
+            w = wc
+        else
+            put(#w == 1 and string.byte(w) or dict[w], width)
+            dict[wc] = nextCode
+            nextCode = nextCode + 1
+            if nextCode > 2 ^ width and width < 16 then width = width + 1 end
+            if nextCode >= 65535 then
+                put(256, width)
+                dict, nextCode, width = {}, 258, 9
+            end
+            w = c
+        end
+    end
+    if w ~= '' then put(#w == 1 and string.byte(w) or dict[w], width) end
+    put(257, width)
+    if bits > 0 then put(0, 6 - bits) end
+    return table.concat(out)
+end
+
+function RPZ.unpack(s)
+    local pos, acc, bits = 1, 0, 0
+    local function get(width)
+        while bits < width do
+            local v = RPZ_IDX[string.sub(s, pos, pos)]
+            pos = pos + 1
+            if v == nil then return nil end
+            acc = acc + v * 2 ^ bits
+            bits = bits + 6
+        end
+        local code = acc % 2 ^ width
+        acc = (acc - code) / 2 ^ width
+        bits = bits - width
+        return code
+    end
+    local out, n = {}, 0
+    local dict, nextCode, width, prev = {}, 258, 9, nil
+    while true do
+        local code = get(width)
+        if code == nil or code == 257 then break end
+        if code == 256 then
+            dict, nextCode, width, prev = {}, 258, 9, nil
+        else
+            local entry = code < 256 and string.char(code) or dict[code]
+            if not entry then
+                if code == nextCode and prev then entry = prev .. string.sub(prev, 1, 1) else return nil end
+            end
+            n = n + 1
+            out[n] = entry
+            if prev then
+                dict[nextCode] = prev .. string.sub(entry, 1, 1)
+                nextCode = nextCode + 1
+                if nextCode + 1 > 2 ^ width and width < 16 then width = width + 1 end
+            end
+            prev = entry
+        end
+    end
+    return table.concat(out)
+end
+
+RP = { VER = 1, rec = false, replay = false, stopped = false, saved = false, log = {}, n = 0, bytes = 0, lastT = 0,
+    sids = {}, nsid = 0, lastS = {}, botRec = {}, botSig = '', botFullAt = -99999, names = {},
+    KINDS = { S = true, F = true, N = true, K = true, X = true, Q = true, Y = true, B = true, P = true, D = true, I = true,
+        O = true, H = true, G = true, M = true },
+    MAXBYTES = 9000000, SDT = 100,
+    -- playback
+    cur = nil, evT = {}, evI = {}, evB = {}, cnt = 0, i = 1, t = 0, endT = 0, sidAt = {}, bm = {}, bo = {}, focus = nil, player = '',
+    errors = 0 }
+
+function sends() return online or RP.rec end           -- do the messages have to be produced at all? (a room, or a replay being recorded)
+
+function RP.add(t, idx, body)
+    local dt = t - RP.lastT
+    if dt < 0 then dt = 0 end
+    RP.lastT = RP.lastT + dt
+    local line = dt .. ',' .. idx .. ',' .. body
+    RP.n = RP.n + 1
+    RP.log[RP.n] = line
+    RP.bytes = RP.bytes + #line + 1
+    if RP.bytes > RP.MAXBYTES then
+        RP.stopped = true
+        pushFeed('REPLAY RECORDING IS FULL - the rest of the match will not be in the replay')
+    end
+end
+
+-- bots: only the records that changed since the last message, a complete list ('B', like the real message) now and then
+function RP.packBots(body, t)
+    local stopped, recs = body:match('^B|(%d)|(.*)$')
+    if not stopped then return nil end
+    local list, sig = {}, {}
+    for rec in string.gmatch(recs, '[^;]+') do
+        local bsid = rec:match('^([^,]+)')
+        if bsid then list[#list + 1] = { bsid, rec } sig[#sig + 1] = bsid end
+    end
+    local signature = table.concat(sig, ',')
+    local full = signature ~= RP.botSig or t - RP.botFullAt > 5000
+    local out = {}
+    for _, e in ipairs(list) do
+        if full or RP.botRec[e[1]] ~= e[2] then out[#out + 1] = e[2] end
+        RP.botRec[e[1]] = e[2]
+    end
+    if full then RP.botSig, RP.botFullAt = signature, t end
+    if not full and #out == 0 then return nil end
+    return (full and 'B|' or 'b|') .. stopped .. '|' .. table.concat(out, ';')
+end
+
+function RP.who(sid)
+    local s = ships[sid]
+    local n = (s and s.name) or shipName(sid)
+    return (tostring(n):gsub('[%c|,]', ''))
+end
+
+-- one message that this client sent (sid = me) or received (sid = the sender)
+function RP.tap(sid, body)
+    if not RP.rec or RP.stopped or type(body) ~= 'string' then return end
+    local kind = string.sub(body, 1, 1)
+    if not RP.KINDS[kind] then return end
+    local t = floor(clock * 1000)
+    if kind == 'S' then                                    -- states come 25 times a second: 10 are plenty to watch
+        local alive, weapon = body:match('^S|[^|]*|[^|]*|[^|]*|[^|]*|(%d)|(%d+)')
+        local last = RP.lastS[sid]
+        if last and t - last[1] < RP.SDT and last[2] == alive and last[3] == weapon then return end
+        RP.lastS[sid] = { t, alive, weapon }
+    elseif kind == 'B' then
+        body = RP.packBots(body, t)
+        if not body then return end
+    end
+    local idx = RP.sids[sid]
+    if not idx then
+        RP.nsid = RP.nsid + 1
+        idx = RP.nsid
+        RP.sids[sid] = idx
+        RP.add(t, idx, 'R|' .. sid .. '|' .. RP.who(sid))
+    end
+    RP.add(t, idx, body)
+end
+
+-- the match is over: put the log into the replay file Psych is recording (it saves and uploads it itself right after)
+function RP.save()
+    if not RP.rec or RP.saved or RP.n < 20 then return end
+    RP.saved = true
+    local head = string.format('H|%d|%s|%d|%s|%d', RP.VER, meSid, me and me.team or 1, tostring(_G.songPath or ''), RP.lastT)
+    local packed = RPZ.pack(head .. '\n' .. table.concat(RP.log, '\n'))
+    setVar('csRPdata', packed)
+    runHaxeCode([[
+        var stored = 0;
+        try {
+            var rec = game.replayRecorder;
+            var s:String = game.variables.get('csRPdata');
+            if (rec != null && rec.data != null && s != null) {
+                var size = 50000;
+                var n = Math.ceil(s.length / size);
+                for (i in 0...n) {
+                    rec.data.inputs.push([3000000000.0 + i, 'CSRP:' + i + '/' + n + ':' + s.substr(i * size, size), 0]);
+                }
+                stored = n;
+            }
+        } catch (e:Dynamic) { stored = -1; }
+        game.variables.set('csRPstored', stored);
+        game.variables.remove('csRPdata');
+    ]])
+    local stored = getVar('csRPstored')
+    if not (stored and stored > 0) then debugPrint('replay: Psych is not recording a replay, so the match was not stored in one') end
+end
+
+-- is this a replay being watched (or a match being recorded)? Called first thing in onCreate.
+function RP.init()
+    runHaxeCode([[
+        var blob = '';
+        var who = '';
+        var off = false;
+        try {
+            var d = PlayState.replayData;
+            if (d != null) {
+                who = '' + d.player;
+                for (e in d.inputs) {
+                    var k = '' + e[1];
+                    if (StringTools.startsWith(k, 'CSRP:')) blob += k + '\n';
+                }
+            }
+            off = ClientPrefs.data.disableReplays == true;
+        } catch (e:Dynamic) {}
+        game.variables.set('csRPblob', blob);
+        game.variables.set('csRPplayer', who);
+        game.variables.set('csRPoff', off);
+    ]])
+    local blob = getVar('csRPblob')
+    if type(blob) == 'string' and blob ~= '' then
+        local ok, err = pcall(RP.load, blob, tostring(getVar('csRPplayer') or ''))
+        if not ok or not RP.replay then debugPrint('replay: could not read this replay: ' .. tostring(err)) end
+        if RP.replay then return end
+    end
+    RP.rec = getVar('csRPoff') ~= true
+end
+
+function RP.load(blob, player)
+    local parts, count = {}, 0
+    for line in string.gmatch(blob, '[^\n]+') do
+        local i, n, data = line:match('^CSRP:(%d+)/(%d+):(.*)$')
+        if i then parts[tonumber(i) + 1] = data count = tonumber(n) end
+    end
+    if count == 0 then return end
+    for i = 1, count do if not parts[i] then error('part ' .. i .. ' of ' .. count .. ' is missing') end end
+    local raw = RPZ.unpack(table.concat(parts))
+    if not raw then error('the data is damaged') end
+    local t, n = 0, 0
+    for line in string.gmatch(raw, '[^\n]+') do
+        if string.sub(line, 1, 2) == 'H|' then
+            local ver, sid, team = line:match('^H|(%d+)|([^|]*)|(%d+)')
+            if tonumber(ver) ~= RP.VER then error('this replay was recorded by a newer version') end
+            RP.focus, RP.team = sid, tonumber(team) or 1
+        else
+            local dt, idx, body = line:match('^(%d+),(%d+),(.*)$')
+            if dt then
+                t = t + tonumber(dt)
+                idx = tonumber(idx)
+                if string.sub(body, 1, 2) == 'R|' then
+                    local sid, name = body:match('^R|([^|]*)|(.*)$')
+                    if sid then RP.sidAt[idx] = sid RP.names[sid] = name end
+                else
+                    n = n + 1
+                    RP.evT[n], RP.evI[n], RP.evB[n] = t, idx, body
+                end
+            end
+        end
+    end
+    if not RP.focus or n == 0 then error('nothing in it') end
+    RP.cnt, RP.endT = n, t
+    RP.player = player
+    if player ~= '' then RP.names[RP.focus] = player end
+    RP.replay = true
+end
+
+function RP.rate()
+    local r = getProperty('playbackRate')
+    if type(r) ~= 'number' or r <= 0 then return 1 end
+    return r
+end
+
+-- the invisible spectator (the local player while watching): not a ship, never alive, looks wherever the camera looks
+function RP.begin()
+    removeShip(me)
+    me.alive, me.hp, me.deadAt, me.x, me.y, me.team = false, 0, -100000, -1000, -1000, RP.team or 1
+    V.specSid = RP.focus
+    RP.hintText = 'REPLAY' .. (RP.player ~= '' and (' of ' .. RP.player) or '') ..
+        '     LEFT / RIGHT CLICK: other player     ARROW KEYS: speed     ESC: pause / leave'
 end
 
 function hurt(s, amount, armorMod, zone, killerSid, wIdx)
@@ -1561,7 +1856,7 @@ end
 
 -- every pellet of one shot; the seed makes all clients agree where they went
 local function fireShot(sid, team, wIdx, x, y, eyeZ, ang, pitch, spread, seed)
-    if online and isBotAuthority() and ships[sid] and ships[sid].isBot then
+    if sends() and isBotAuthority() and ships[sid] and ships[sid].isBot then
         net(string.format('Q|%s|%d|%d|%d|%d|%.4f|%d|%.4f|%.4f|%d', sid, team, wIdx, floor(x), floor(y), ang, seed, pitch, spread, floor(eyeZ)))
     end
     aiNoise(x, y, eyeZ - EYE_STAND, wIdx == W_USP and 1100 or 2000, team, 'shot')
@@ -1713,13 +2008,13 @@ end
 function botPlant(b)
     if bomb.planted then return end
     plantBomb(b.x, b.y, b.jumpZ)
-    if online then net(string.format('P|%d|%d|%d|%d', floor(bomb.x), floor(bomb.y), floor(bomb.plantMs), floor(bomb.z))) end
+    net(string.format('P|%d|%d|%d|%d', floor(bomb.x), floor(bomb.y), floor(bomb.plantMs), floor(bomb.z)))
 end
 
 function botDefuse()
     if not bomb.planted or bomb.defused then return end
     defuseBomb()
-    if online then net('D|1') end
+    net('D|1')
 end
 
 -- ===== bots =================================================================================================================
@@ -1769,7 +2064,7 @@ end
 
 local function updateHostages(dt)
     if #hosts == 0 then return end
-    local authority = (not online) or authoritySid() == meSid
+    local authority = (not RP.replay) and ((not online) or authoritySid() == meSid)
     local k = min(1, dt * 10)
     for _, h in ipairs(hosts) do
         if authority then
@@ -2067,7 +2362,7 @@ function AI.throw(b, id, tx, ty, tz)
     if not best or bestErr > max(90, d * 0.18) then return false end
     local vx, vy, vz, fx, fy, fz = nadeVelocity(yaw, best, 0, 0, 0)
     throwNade(id, b.sid, b.team, b.x + fx * 16, b.y + fy * 16, ez + fz * 16, vx, vy, vz)
-    if online then
+    if sends() then
         net(string.format('Y|%s|%d|%d|%d|%d|%d|%d|%d', b.sid, id, floor(b.x + fx * 16), floor(b.y + fy * 16), floor(ez + fz * 16), floor(vx), floor(vy), floor(vz)))
     end
     b.inv[id] = nil
@@ -2493,7 +2788,7 @@ function AI.update(b, dt)
         a.uT = 0
         if (b.wx ~= 0 or b.wy ~= 0) and a.ux and AI.d2(b.x, b.y, a.ux, a.uy) < 36 then
             local kind, id = BSP.use(b.x, b.y, b.jumpZ + EYE_STAND, atan2(b.wy, b.wx), b)
-            if kind and online then net('O|U|' .. kind .. '|' .. id .. '|' .. b.sid) end
+            if kind then net('O|U|' .. kind .. '|' .. id .. '|' .. b.sid) end
         end
         a.ux, a.uy = b.x, b.y
     end
@@ -3207,13 +3502,13 @@ local function handleNet(sid, body)
         fireShot(sid, s.team, wIdx, x, y, eyeZ, ang, pitch, spread, seed)
     elseif kind == 'H' then
         local h = hosts[tonumber(v[1]) or 0]
-        if h and not ((not online) or authoritySid() == meSid) then
+        if h and not ((not RP.replay) and ((not online) or authoritySid() == meSid)) then
             h.tx, h.ty, h.tz, h.ang, h.state = tonumber(v[2]) or h.x, tonumber(v[3]) or h.y, tonumber(v[4]) or h.jumpZ,
                 tonumber(v[5]) or h.ang, tonumber(v[6]) or h.state
             h.leader = (v[7] ~= '-' and v[7]) or ''
         end
     elseif kind == 'U' then
-        if (not online) or authoritySid() == meSid then
+        if (not RP.replay) and ((not online) or authoritySid() == meSid) then
             local h = hosts[tonumber(v[1]) or 0]
             if h and ships[sid] and ships[sid].alive and ships[sid].team == 1 then useHostage(h, sid) end
         end
@@ -3303,7 +3598,11 @@ function onMessageCharPlay(sid, message)
     if type(first) ~= 'string' or string.sub(first, 1, #PREFIX) ~= PREFIX then
         return FUNCTION_CONTINUE
     end
-    if sid ~= meSid then handleNet(sid, string.sub(first, #PREFIX + 1)) end
+    if sid ~= meSid then
+        local body = string.sub(first, #PREFIX + 1)
+        if RP.rec then RP.tap(sid, body) end
+        handleNet(sid, body)
+    end
     return FUNCTION_STOP
 end
 
@@ -3700,7 +3999,8 @@ function onCreatePost()
     setProperty('gf.visible', false)
     runHaxeCode('game.camGame.target = null; game.camGame.followLerp = 0; FlxG.mouse.visible = false;')
     setProperty('camZooming', false)
-    meSid = online and getPlayerSelfSID() or 'me'
+    RP.init()                                               -- watching a replay, or recording this match?
+    meSid = RP.replay and 'viewer' or (online and getPlayerSelfSID() or 'me')
 
     -- the 3D view
     if BSP then
@@ -3786,7 +4086,7 @@ function onCreatePost()
     -- players
     local humans = online and sortedSids() or {}
     local others = online and (#humans - 1) or 0
-    local spawnDefaultBots = (not online) or (others <= 0 and isBotAuthority())
+    local spawnDefaultBots = (not RP.replay) and ((not online) or (others <= 0 and isBotAuthority()))
     local myTeam = 1
     if online then
         myTeam = sideTeam(meSid)
@@ -3808,7 +4108,9 @@ function onCreatePost()
     V.nextAttack = weapons[me.weapon].deploy
     V.anim = { action = 'draw', elapsed = 0, weapon = me.weapon, sound = 1 }
     V.blindUntil, V.blindTotal = 0, 1
-    if spawnDefaultBots then
+    if RP.replay then
+        RP.begin()
+    elseif spawnDefaultBots then
         for team = 0, 1 do
             local have = (team == myTeam) and 1 or 0
             for _ = 1, BOTS_PER_TEAM - have do createBot(team) end
@@ -3843,7 +4145,7 @@ function onCreatePost()
     mkText('csBuyZone', '', 28, VIEW_H - 100, 300, 16, '40E040', 'left')
     setProperty('csBuyBG.visible', false)
     mkText('csTarget', '', 0, VIEW_H / 2 + 60, VIEW_W, 16, 'FFFFFF', 'center')
-    mkText('csHint', 'WASD move  SPACE jump  CTRL crouch  SHIFT walk  B buy  R reload  E plant/defuse/use  1-4 or wheel: weapons  Q last  RMB scope/stab  Z scores  TAB chat',
+    mkText('csHint', RP.hintText or 'WASD move  SPACE jump  CTRL crouch  SHIFT walk  B buy  R reload  E plant/defuse/use  1-4 or wheel: weapons  Q last  RMB scope/stab  Z scores  TAB chat',
         0, VIEW_H - 20, VIEW_W, 13, 'DDDDDD', 'center')
     mkRect('csBarBG', VIEW_W / 2 - 150, 520, 300, 14, '000000', 0.6)
     mkRect('csBar', VIEW_W / 2 - 150, 520, 1, 14, 'FFA000', 1)
@@ -3867,7 +4169,7 @@ end
 local function livingTeammates()
     local list = {}
     for _, s in ipairs(order) do
-        if s ~= me and s.team == me.team and s.alive and s.x > -400 then list[#list + 1] = s end
+        if s ~= me and (RP.replay or s.team == me.team) and s.alive and s.x > -400 then list[#list + 1] = s end
     end
     return list
 end
@@ -3890,7 +4192,18 @@ local function camTarget()
         V.specTarget = nil
         return me
     end
+    if RP.replay then                                       -- stay on the chosen player for a moment after he dies
+        local want = ships[V.specSid or '']
+        if want and want.x > -400 and (want.alive or clock - (want.deadAt or -99) < 3) then
+            V.specTarget = want
+            return want
+        end
+    end
     local list = livingTeammates()
+    if #list == 0 and RP.replay then
+        local any = ships[V.specSid or ''] or ships[RP.focus or '']
+        if any then V.specTarget = any return any end
+    end
     if #list == 0 then
         V.specSid, V.specTarget = nil, nil
         return me
@@ -4522,7 +4835,18 @@ function syncTeams()
 end
 
 local function updateNetwork(dt)
-    if not online then return end
+    if RP.replay then                                       -- watching: nobody to talk to, but people who stop sending have left
+        timers.seen = timers.seen + dt
+        if timers.seen >= 1 then
+            timers.seen = 0
+            for i = #order, 1, -1 do
+                local s = order[i]
+                if not s.isBot and clock - s.lastSeen > 4 then removeShip(s) end
+            end
+        end
+        return
+    end
+    if not sends() then return end
     timers.send = timers.send + dt
     if timers.send >= SEND_DT then timers.send = 0 sendState() end
     if isBotAuthority() then
@@ -4532,12 +4856,13 @@ local function updateNetwork(dt)
             broadcastBots()
         end
     end
-    timers.team = timers.team + dt
-    if timers.team >= 1 then timers.team = 0 syncTeams() end
     if BSP and BSP.doorSnapshot and authoritySid() == meSid then
         timers.doors = (timers.doors or 0) + dt
         if timers.doors >= 2 then timers.doors = 0 net('O|S|' .. BSP.doorSnapshot()) end
     end
+    if not online then return end
+    timers.team = timers.team + dt
+    if timers.team >= 1 then timers.team = 0 syncTeams() end
     timers.seen = timers.seen + dt
     if timers.seen >= 1 then
         timers.seen = 0
@@ -4836,11 +5161,64 @@ function onPause()
     if V.buy ~= nil or clock < (V.suppressPauseUntil or 0) then return FUNCTION_STOP end
 end
 
+
+-- the next recorded message
+function RP.dispatch(idx, body)
+    local sid = RP.sidAt[idx]
+    if not sid then return end
+    local kind = string.sub(body, 1, 1)
+    if kind == 'B' then                                     -- a complete list of the bots
+        RP.bm, RP.bo = {}, {}
+        local _, recs = body:match('^B|(%d)|(.*)$')
+        for rec in string.gmatch(recs or '', '[^;]+') do
+            local bsid = rec:match('^([^,]+)')
+            if bsid then RP.bo[#RP.bo + 1] = bsid RP.bm[bsid] = rec end
+        end
+    elseif kind == 'b' then                                 -- only the ones that changed: the rest stays as it was
+        local stopped, recs = body:match('^b|(%d)|(.*)$')
+        if not stopped then return end
+        for rec in string.gmatch(recs, '[^;]+') do
+            local bsid = rec:match('^([^,]+)')
+            if bsid then
+                if not RP.bm[bsid] then RP.bo[#RP.bo + 1] = bsid end
+                RP.bm[bsid] = rec
+            end
+        end
+        local all = {}
+        for _, bsid in ipairs(RP.bo) do all[#all + 1] = RP.bm[bsid] end
+        body = 'B|' .. stopped .. '|' .. table.concat(all, ';')
+    end
+    RP.cur = sid                                            -- "the authority" is whoever sent this
+    local ok, err = pcall(handleNet, sid, body)
+    if not ok and RP.errors < 5 then
+        RP.errors = RP.errors + 1
+        debugPrint('replay: ' .. tostring(err))
+    end
+end
+
+-- replay: called every frame while one is being watched (dt is already scaled by the replay speed)
+function RP.step(dt)
+    if not RP.fixed then
+        RP.fixed = true                                     -- Psych's own replay player must not press the recorded keys
+        runHaxeCode("var rp = game.replayPlayer; if (rp != null) { try { Reflect.setField(rp, 'events', []); } catch (e:Dynamic) {} }")
+    end
+    RP.t = RP.t + dt * 1000
+    while RP.i <= RP.cnt and RP.evT[RP.i] <= RP.t do
+        local i = RP.i
+        RP.i = i + 1
+        RP.dispatch(RP.evI[i], RP.evB[i])
+    end
+    local tgt = camTarget()                                 -- the invisible spectator stands where the watched player stands
+    if tgt and tgt ~= me then me.x, me.y, me.jumpZ, me.team = tgt.x, tgt.y, tgt.jumpZ, tgt.team end
+end
+
 function onUpdate(elapsed)
     if not me then return end
-    local dt = min(elapsed, 0.05)
+    if RP.replay then elapsed = elapsed * RP.rate() end      -- the replay speed (arrow keys)
+    local dt = min(elapsed, RP.replay and 0.15 or 0.05)
     clock = clock + dt
     CLK.ms = (CLK.ms or getSongPosition()) + elapsed * 1000
+    if RP.replay then RP.step(dt) end
     keepMusicGoing(dt)
     local t = nowMs()
     setProperty('camZooming', false)
@@ -4876,6 +5254,10 @@ function onUpdate(elapsed)
     updateHud(dt, t)
     ST.flush()
 
+    if RP.replay and not endedSong and RP.i > RP.cnt and RP.t > RP.endT + 4000 then      -- the recording has run out
+        endedSong, ENDING = true, true
+        endSong()
+    end
     if game.phase == PH_MATCH and not endedSong and clock - matchOverClock > 8 then
         endedSong, ENDING = true, true
         if online and authoritySid() == meSid and type(_G.arenaEndRoom) == 'function' then pcall(arenaEndRoom) end
