@@ -3452,52 +3452,60 @@ function onCreate()
             FlxSpriteUtil.drawCircle(s, r, r, r, 0xFFFFFFFF);
             s.antialiasing = true;
         });
-        // mouse look: the pointer is pulled back to the window center whenever it strays; we report the movement since last frame
+        // Raw relative mouse look: lock the pointer to the window and consume every OS movement event.
+        // Unlike polling + warpMouse, this cannot run the cursor out of the window during a fast turn.
+        var csLookWindow = FlxG.stage.window;
+        var csLookDX:Float = 0;
+        var csLookDY:Float = 0;
+        var csLookLocked:Bool = false;
+        csLookWindow.onMouseMoveRelative.add(function(dx:Float, dy:Float) {
+            if (game.variables.get('csFree') != true) {
+                csLookDX += dx;
+                csLookDY += dy;
+            }
+        });
         createCallback('csLookX', function() {
-            if (game.variables.get('csFree') == true) { FlxG.mouse.visible = true; return 0.0; }
-            FlxG.mouse.visible = false;
-            var dx:Float = 0;
-            var dy:Float = 0;
+            var free:Bool = game.variables.get('csFree') == true;
             try {
-                var w = FlxG.stage.window;
-                var mx:Float = FlxG.stage.mouseX;
-                var my:Float = FlxG.stage.mouseY;
-                var cx:Float = FlxG.stage.stageWidth / 2;
-                var cy:Float = FlxG.stage.stageHeight / 2;
-                var st = game.variables;
-                var wait:Int = st.exists('csWait') ? st.get('csWait') : 0;
-                if (wait > 0) {
-                    // a warp is in flight: wait until the pointer has landed near the center (or give up after a few frames)
-                    if ((Math.abs(mx - cx) < 60 && Math.abs(my - cy) < 60) || wait > 6) {
-                        st.set('csWait', 0);
-                        st.set('csLX', mx);
-                        st.set('csLY0', my);
-                    } else {
-                        st.set('csWait', wait + 1);
-                    }
-                } else {
-                    if (st.exists('csLX')) {
-                        dx = mx - st.get('csLX');
-                        dy = my - st.get('csLY0');
-                    }
-                    st.set('csLX', mx);
-                    st.set('csLY0', my);
-                    if (Math.abs(mx - cx) > 120 || Math.abs(my - cy) > 90) {
-                        var kx:Float = w.width / FlxG.stage.stageWidth;
-                        var ky:Float = w.height / FlxG.stage.stageHeight;
-                        w.warpMouse(Std.int(cx * kx), Std.int(cy * ky));
-                        st.set('csWait', 1);
-                    }
+                if (free) {
+                    if (csLookLocked) csLookWindow.mouseLock = false;
+                    csLookLocked = false;
+                    FlxG.mouse.visible = true;
+                    csLookDX = 0;
+                    csLookDY = 0;
+                    return 0.0;
                 }
-            } catch (e:Dynamic) {}
-            game.variables.set('csLY', dy);
-            return dx;
+                FlxG.mouse.visible = false;
+                if (!csLookLocked) {
+                    csLookDX = 0;
+                    csLookDY = 0;
+                    csLookWindow.mouseLock = true;
+                    csLookLocked = true;
+                }
+                var dx:Float = csLookDX;
+                var dy:Float = csLookDY;
+                csLookDX = 0;
+                csLookDY = 0;
+                game.variables.set('csLY', dy);
+                return dx;
+            } catch (e:Dynamic) {
+                // Keep the failure visible to the caller rather than silently pretending look input works.
+                game.variables.set('csMouseLockError', Std.string(e));
+                game.variables.set('csLY', 0);
+                return 0.0;
+            }
         });
         createCallback('csLookY', function() {
             var v = game.variables.get('csLY');
             return v == null ? 0 : v;
         });
-        createCallback('csMouseBack', function() { FlxG.mouse.visible = true; });
+        createCallback('csMouseBack', function() {
+            try { csLookWindow.mouseLock = false; } catch (e:Dynamic) {}
+            csLookLocked = false;
+            csLookDX = 0;
+            csLookDY = 0;
+            FlxG.mouse.visible = true;
+        });
         // mouse wheel ticks since the last frame (up is positive)
         createCallback('csWheel', function() { return FlxG.mouse.wheel; });
         // positional sound: pan is -1 (left) .. 1 (right). The CS sounds are mono, so the engine can pan them.
