@@ -28,7 +28,7 @@ local BOMB_MS = 35000
 local PLANT_TIME, DEFUSE_TIME = 3.0, 5.0
 local SITE_RADIUS = 130
 local VIEW_RANGE = 1000
-local SEND_DT = 1 / 15
+local SEND_DT = 1 / 25                                   -- state packets per second: what the others see of you is this fresh
 local MAX_TRACERS = 60
 local BOTS_PER_TEAM = 3
 local MAX_BOTS = 16
@@ -1535,7 +1535,13 @@ local function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage)
     else
         spawnTracer(x + dx * 24, y + dy * 24, eyeZ + 24 * slope - 5, x + dx * hitDistance, y + dy * hitDistance, eyeZ + hitDistance * slope)
     end
-    if hit and canDamage and (hit.isLocal or (hit.isBot and isBotAuthority())) then
+    -- Who decides a hit? In an online match the SHOOTER does, against the players as his own screen shows them (what you see is what
+    -- you hit, whatever the ping). He tells the victim's client, which applies the damage. Everybody else only draws the shot.
+    -- Bots shoot from the host's simulation, so there the victim's client decides as before.
+    local shooter = ships[owner]
+    local claim = online and canDamage and shooter and not shooter.isBot
+    local mine = me and owner == me.sid
+    if hit and canDamage and (claim and mine or not claim and (hit.isLocal or (hit.isBot and isBotAuthority()))) then
         local amount
         if w.sp == 'shotgun' then amount = w.damage * max(0, 1 - hitDistance / w.range)
         else amount = w.damage * w.rangeMod ^ (hitDistance / 500) end
@@ -1544,7 +1550,12 @@ local function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage)
             if abs(angDiff(ang, hit.ang)) < 1.1 then amount = amount * 3 end   -- from behind
             hitZone = { 0, 0, 0, 1.0, 'chest' }
         end
-        hurt(hit, amount * hitZone[4], w.armorMod, hitZone[5], owner, wIdx)
+        amount = amount * hitZone[4]
+        if claim and not (hit.isLocal or (hit.isBot and isBotAuthority())) then
+            net(string.format('T|%s|%d|%.2f|%s', hit.sid, wIdx, amount, hitZone[5]))   -- T: "I hit you" (the target applies it)
+        else
+            hurt(hit, amount, w.armorMod, hitZone[5], owner, wIdx)
+        end
     end
 end
 
@@ -3179,6 +3190,13 @@ local function handleNet(sid, body)
         if action and viewData and viewData.clips[action] then
             s.specAnim = { action = action, elapsed = max(0, elapsed or 0), receivedAt = clock, weapon = s.weapon }
         end
+    elseif kind == 'T' then                               -- the shooter says he hit someone: if that is us (or a bot we run), apply it
+        local victim, wIdx, amount = ships[v[1]], tonumber(v[2]), tonumber(v[3])
+        if victim and victim.alive and weapons[wIdx] and amount and amount > 0 and amount <= 600 and ships[sid]
+                and ships[sid].team ~= victim.team and game.phase == PH_LIVE
+                and (victim.isLocal or (victim.isBot and isBotAuthority())) then
+            hurt(victim, amount, weapons[wIdx].armorMod, v[4] or 'chest', sid, wIdx)
+        end
     elseif kind == 'F' then
         local s = ensureRemote(sid)
         local wIdx, x, y, ang, seed, pitch, spread, eyeZ = tonumber(v[1]), tonumber(v[2]), tonumber(v[3]), tonumber(v[4]),
@@ -3299,7 +3317,7 @@ local function loadMap()
 end
 
 -- The in-game chat: make it exist (also offline), keep it above the game view, and catch our own /commands.
-local COMMANDS = 'help noclip god pos kill restart bot_add bot_kick bot_stop bot_status endround lobby leave sv_cheats sky mouse glfix cull alpha bot_difficulty bot_info mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney money give models endmatch'
+local COMMANDS = 'help noclip god pos kill restart bot_add bot_kick bot_stop bot_status endround lobby leave sv_cheats sky mouse glfix cull alpha lightmap bot_difficulty bot_info mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney money give models endmatch'
 local function setupChat()
     addHaxeLibrary('ChatBox', 'online.objects')
     addHaxeLibrary('SideUI', 'online.gui.sidebar')
@@ -3372,6 +3390,8 @@ local function runCommand(text)
         if arg == '1' then CHEATS.freeMouse = true end
         runHaxeCode("game.variables.set('csFree', " .. (CHEATS.freeMouse and 'true' or 'false') .. "); FlxG.mouse.visible = " .. (CHEATS.freeMouse and 'true' or 'false') .. ";")
         say('mouse capture ' .. (CHEATS.freeMouse and 'OFF (pointer free)' or 'ON'))
+    elseif cmd == 'lightmap' then                           -- debugging: the lightmap layer of the map (on by default)
+        if BSP and BSP.lightmap then BSP.lightmap(arg ~= '0') say('lightmaps ' .. (arg ~= '0' and 'ON' or 'OFF')) end
     elseif cmd == 'cull' then                               -- debugging: frustum culling of the map (off by default)
         if BSP then BSP.cull(arg == '1') say('frustum culling ' .. (arg == '1' and 'ON' or 'OFF')) end
     elseif cmd == 'alpha' then                              -- debugging: alpha test on the map textures (on by default)
@@ -4162,7 +4182,7 @@ local function updateWorld(dt)
         BSP.doorTick(dt, order, function(s) return s == me or (s.isBot and botHost) end)
     end
     if botHost and BSP and not CHEATS.botStop then AI.tick(dt) end
-    local k = min(1, dt * 14)
+    local k = min(1, dt * 24)                                   -- how fast other players' bodies catch up with their last packet
     for _, s in ipairs(order) do
         if s.isBot then
             if botHost then

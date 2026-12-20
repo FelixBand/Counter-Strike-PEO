@@ -14,7 +14,6 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGE = 4096
 SKY_COLOR = (150, 176, 205)
 INVISIBLE = {'aaatrigger', 'clip', 'null', 'origin', 'hint', 'skip', 'bevel'}
 SOLID_ENTS = {'func_wall', 'func_breakable', 'func_door', 'func_door_rotating', 'func_button', 'func_pushable'}
@@ -136,21 +135,32 @@ class Face:
         return np.ceil(self.span * density).astype(int) + 3      # a 1 px border all round, against seams
 
 
-def pack(sizes):
-    """shelf packer; returns (page, x, y) per size and the number of pages"""
+def pack(sizes, side):
+    """shelf packer into pages of side x side; returns (page, x, y) per size and the number of pages (None, 99 if one is too big)"""
     order = sorted(range(len(sizes)), key=lambda i: (-sizes[i][1], -sizes[i][0]))
     out, page, x, y, shelf = [None] * len(sizes), 0, 0, 0, 0
     for i in order:
         w, h = sizes[i]
-        if w > PAGE or h > PAGE:
+        if w > side or h > side:
             return None, 99
-        if x + w > PAGE:
+        if x + w > side:
             x, y, shelf = 0, y + shelf, 0
-        if y + h > PAGE:
+        if y + h > side:
             page, x, y, shelf = page + 1, 0, 0, 0
         out[i] = (page, x, y)
         x, shelf = x + w, max(shelf, h)
     return out, page + 1
+
+
+def best_side(sizes, choices, max_pages):
+    """the page size that holds everything with the fewest pages and pixels"""
+    best = None
+    for side in choices:
+        places, pages = pack(sizes, side)
+        cost = pages * (side * side + 1_000_000)               # a page is also a draw call
+        if places is not None and pages <= max_pages and (best is None or cost < best[0]):
+            best = (cost, side, places, pages)
+    return best
 
 
 def bake_face(bsp, face, density):
@@ -181,7 +191,62 @@ def bake_face(bsp, face, density):
     return np.clip(col, 0, 255).astype(np.uint8)
 
 
+PAD = 2                                                        # texels of wrapped texture around each atlas entry (seams)
+LM_GAMMA, OVERBRIGHT = 0.8, 1.75                               # the game multiplies lit faces by OVERBRIGHT (see w3Init)
+
+
+def has_lightmap(bsp, f):
+    lw, lh = f.lsize
+    return f.lofs >= 0 and f.styles[0] != 255 and f.lofs + lw * lh * 3 <= len(bsp.light)   # some maps ship broken lightmaps
+
+
+def clip_poly(poly, col, value, keep_high):
+    """Sutherland-Hodgman against one s or t line; rows are x y z s t"""
+    out = []
+    n = len(poly)
+    for i in range(n):
+        a, b = poly[i], poly[(i + 1) % n]
+        da, db = (a[col] - value) * (1 if keep_high else -1), (b[col] - value) * (1 if keep_high else -1)
+        if da >= 0:
+            out.append(a)
+        if (da >= 0) != (db >= 0):
+            k = da / (da - db)
+            out.append(a + (b - a) * k)
+    return out
+
+
+def tile_cells(face):
+    """the face cut along its texture's repeat lines: [(kx, ky, polygon rows x y z s t)], each polygon inside one texture repeat"""
+    th, tw = face.tex.shape[:2]
+    poly = np.hstack([face.pts, face.st])
+    smin, tmin = face.st.min(0)
+    smax, tmax = face.st.max(0)
+    kx0, ky0 = int(math.floor(smin / tw + 1e-9)), int(math.floor(tmin / th + 1e-9))
+    kx1, ky1 = max(kx0, int(math.ceil(smax / tw - 1e-9)) - 1), max(ky0, int(math.ceil(tmax / th - 1e-9)) - 1)
+    if kx0 == kx1 and ky0 == ky1:
+        return [(kx0, ky0, list(poly))]
+    cells = []
+    for kx in range(kx0, kx1 + 1):
+        col = clip_poly(list(poly), 3, kx * tw, True) if kx > kx0 else list(poly)
+        col = clip_poly(col, 3, (kx + 1) * tw, False) if kx < kx1 and len(col) > 2 else col
+        for ky in range(ky0, ky1 + 1):
+            if len(col) < 3:
+                break
+            cell = clip_poly(col, 4, ky * th, True) if ky > ky0 else col
+            cell = clip_poly(cell, 4, (ky + 1) * th, False) if ky < ky1 and len(cell) > 2 else cell
+            if len(cell) >= 3:
+                c = np.array(cell)
+                if np.ptp(c[:, 3]) + np.ptp(c[:, 4]) > 1e-3:
+                    cells.append((kx, ky, cell))
+    return cells
+
+
 def build_mesh(bsp, textures, ox, oy, max_pages):
+    """Geometry plus two kinds of images, none of them per-face copies of the textures:
+       * the texture atlas: every texture the map uses once (with a wrapped border), and small baked tiles for the masked
+         (cut-out) textures, which can't take a second layer;
+       * one lightmap page: the map's lightmaps, a texel each, with their gamma applied. The game draws every lit face twice,
+         the texture times OVERBRIGHT and then the lightmap multiplied over it (the same triangles, so the depth matches)."""
     drawn = [(0, 0)]                                           # (model, door id; 0 = part of the static map)
     door_of = {int(e['model'][1:]): n for n, e in door_entities(bsp)}
     for e in bsp.entities:
@@ -202,53 +267,128 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
             faces.append(Face(bsp, f, textures))
             fdoor.append(door)
 
-    density = 1.0
-    while True:
-        sizes = [f.size(density) for f in faces]
-        places, pages = pack(sizes)
-        if pages <= max_pages:
-            break
-        density *= 0.93
-    print(f'  {len(faces)} faces, {pages} atlas page(s), {density:.2f} atlas pixels per texel')
+    masked = [f.tex.shape[2] == 4 and bool(f.tex[..., 3].min() < 255) for f in faces]
+    lit = [has_lightmap(bsp, f) for f in faces]
 
-    atlases = [np.zeros((PAGE, PAGE, 4), np.uint8) for _ in range(pages)]
-    buffers = {}                                               # (page, door) -> [(vertices, indices)] chunks
+    # ---- the texture atlas
+    uniq = {}
+    for f, m in zip(faces, masked):
+        if not m:
+            uniq.setdefault(id(f.tex), f.tex)
+    keys = list(uniq)
+    entries = [(uniq[k].shape[1] + 2 * PAD, uniq[k].shape[0] + 2 * PAD) for k in keys]
+    dens = {}
+    for i, (f, m) in enumerate(zip(faces, masked)):
+        if m:
+            dens[i] = min(1.0, 1000.0 / max(f.span.max(), 1.0))
+            entries.append(tuple(f.size(dens[i])))
+    best = best_side(entries, (1024, 2048, 4096), max_pages)
+    if best is None:
+        sys.exit('the textures do not fit the texture pages; raise --pages')
+    _, side, places, pages = best
+    heights = [0] * pages
+    for (w, h), (pg, x, y) in zip(entries, places):
+        heights[pg] = max(heights[pg], y + h)
+    heights = [min(side, (h + 3) // 4 * 4) for h in heights]
+    atlases = [np.zeros((h, side, 4), np.uint8) for h in heights]
+    where = {}
+    for k, (pg, x, y) in zip(keys, places):
+        t = uniq[k]
+        atlases[pg][y:y + t.shape[0] + 2 * PAD, x:x + t.shape[1] + 2 * PAD] = np.pad(t, ((PAD, PAD), (PAD, PAD), (0, 0)), mode='wrap')
+        where[k] = (pg, x + PAD, y + PAD)
+    baked = {}
+    for (i, d), (pg, x, y) in zip(dens.items(), places[len(keys):]):
+        tile = bake_face(bsp, faces[i], d)
+        atlases[pg][y:y + tile.shape[0], x:x + tile.shape[1]] = tile
+        baked[i] = (pg, x, y, d)
 
-    def add(page, door, verts):                                # verts: list of 13 floats each, a convex polygon fan
-        chunks = buffers.setdefault((page, door), [])
-        if not chunks or len(chunks[-1][0]) // 13 + len(verts) > 20000:
+    # ---- the lightmap page
+    lmx = {}
+    lm_entries = [(f.lsize[0] + 2, f.lsize[1] + 2) for f, l, m in zip(faces, lit, masked) if l and not m]
+    lm_ids = [i for i, (l, m) in enumerate(zip(lit, masked)) if l and not m]
+    lmpage = None
+    if lm_entries:
+        best = best_side(lm_entries, (512, 1024, 2048, 4096), 1)
+        if best is None:
+            sys.exit('the lightmaps do not fit one page')
+        _, lside, lplaces, _ = best
+        lheight = min(lside, (max(y + h for (w, h), (_, x, y) in zip(lm_entries, lplaces)) + 3) // 4 * 4)
+        lmpage = np.zeros((lheight, lside, 3), np.uint8)
+        for i, (w, h), (_, x, y) in zip(lm_ids, lm_entries, lplaces):
+            f = faces[i]
+            lw, lh = f.lsize
+            raw = bsp.light[f.lofs:f.lofs + lw * lh * 3].reshape(lh, lw, 3).astype(float)
+            tile = np.clip(np.power(raw / 255.0, LM_GAMMA) * 255 + 0.5, 0, 255).astype(np.uint8)
+            lmpage[y:y + h, x:x + w] = np.pad(tile, ((1, 1), (1, 1), (0, 0)), mode='edge')
+            lmx[i] = (x, y)
+        lmsize = (lside, lheight)
+
+    buffers = {}                                               # (kind, page, door) -> [(vertices, indices)] chunks
+
+    def add(kind, page, door, verts):                          # verts: x y z u v lu lv, a convex polygon fan
+        chunks = buffers.setdefault((kind, page, door), [])
+        if not chunks or len(chunks[-1][0]) // 7 + len(verts) > 20000:
             chunks.append(([], []))
         v, idx = chunks[-1]
-        base = len(v) // 13
+        base = len(v) // 7
         for row in verts:
             v.extend(row)
         for k in range(1, len(verts) - 1):
             idx.extend((base, base + k, base + k + 1))
 
-    for face, door, (page, x, y) in zip(faces, fdoor, places):
-        tile = bake_face(bsp, face, density)
-        h, w = tile.shape[:2]
-        atlases[page][y:y + h, x:x + w] = tile
-        rows = []
-        for p, st in zip(face.pts, face.st):
-            u = (x + 1 + (st[0] - face.lo[0]) * density) / PAGE
-            v = (y + 1 + (st[1] - face.lo[1]) * density) / PAGE
-            # world space for the renderer: X = port x, Y = up, Z = -port y
-            # a door's vertices are relative to its origin (the game places and turns the mesh, see @doors)
-            sx, sy = (0, 0) if door else (ox, oy)
-            rows.append([round(float(p[0] + sx), 2), round(float(p[2]), 2), round(float(p[1] - sy), 2),
-                         0, 1, 0, 1, 0, 0, round(u, 6), round(v, 6), 0, 0])
-        add(page, door, rows)
+    for i, (face, door) in enumerate(zip(faces, fdoor)):
+        sx, sy = (0, 0) if door else (ox, oy)                  # a door's vertices are relative to its origin (see @doors)
+
+        def pos(p):                                            # world space for the renderer: X = port x, Y = up, Z = -port y
+            return [round(float(p[0] + sx), 2), round(float(p[2]), 2), round(float(p[1] - sy), 2)]
+
+        if i in baked:
+            pg, x, y, d = baked[i]
+            H = atlases[pg].shape[0]
+            rows = []
+            for p, st in zip(face.pts, face.st):
+                u = (x + 1 + (st[0] - face.lo[0]) * d) / side
+                v = (y + 1 + (st[1] - face.lo[1]) * d) / H
+                rows.append(pos(p) + [round(u, 5), round(v, 5), 0, 0])
+            add(0, pg, door, rows)
+            continue
+        pg, x, y = where[id(face.tex)]
+        H = atlases[pg].shape[0]
+        th, tw = face.tex.shape[:2]
+        for kx, ky, poly in tile_cells(face):
+            rows = []
+            for r in poly:
+                u = (x + (r[3] - kx * tw)) / side
+                v = (y + (r[4] - ky * th)) / H
+                if i in lmx:
+                    lx, ly = lmx[i]
+                    lu = (lx + 1 + (r[3] / 16 - face.lmin[0]) + 0.5) / lmsize[0]
+                    lv = (ly + 1 + (r[4] / 16 - face.lmin[1]) + 0.5) / lmsize[1]
+                else:
+                    lu = lv = 0
+                rows.append(pos(r[:3]) + [round(u, 5), round(v, 5), round(lu, 4), round(lv, 4)])
+            add(1 if i in lmx else 0, pg, door, rows)
     sky_chunks = [([], [])]
     for pts in sky:
         v, idx = sky_chunks[-1]
-        base = len(v) // 13
+        base = len(v) // 7
         for p in pts:
-            v.extend([round(float(p[0] + ox), 2), round(float(p[2]), 2), round(float(p[1] - oy), 2),
-                      0, 1, 0, 1, 0, 0, 0, 0, 0, 0])
+            v.extend(pos_row(p, ox, oy) + [0, 0, 0, 0])
         for k in range(1, len(pts) - 1):
             idx.extend((base, base + k, base + k + 1))
-    return atlases, sorted(buffers.items(), key=lambda kv: (kv[0][1], kv[0][0])), sky_chunks
+    chunks = sorted(buffers.items(), key=lambda kv: (kv[0][2], kv[0][0], kv[0][1]))
+    print(f'  {len(faces)} faces, texture page(s) {side}x{heights}, lightmap {"%dx%d" % lmsize if lmpage is not None else "none"}')
+    return atlases, lmpage, chunks, sky_chunks
+
+
+def num(x):
+    """shortest text for a coordinate (mesh.txt is the biggest file of a map)"""
+    t = ('%.6f' % x).rstrip('0').rstrip('.')
+    return '0' if t in ('', '-0') else t
+
+
+def pos_row(p, ox, oy):
+    return [round(float(p[0] + ox), 2), round(float(p[2]), 2), round(float(p[1] - oy), 2)]
 
 
 # ----- navigation mesh ----------------------------------------------------------------------------------------------------
@@ -614,8 +754,8 @@ def main():
     ap.add_argument('--nav', help='nav mesh (default: next to the bsp)')
     ap.add_argument('--name', help='map name (default: the bsp file name)')
     ap.add_argument('--world-only', action='store_true', help='only rewrite maps/<name>/world.txt (collision, nav, ladders...), not the textures')
-    ap.add_argument('--mesh-only', action='store_true', help='rewrite mesh.txt and world.txt but keep the texture atlases, radar and song as they are')
-    ap.add_argument('--pages', type=int, default=3, help='maximum 4096x4096 texture pages (default 3)')
+    ap.add_argument('--graphics-only', action='store_true', help='rewrite only the textures, lightmap and mesh.txt (keeps a hand-edited world.txt)')
+    ap.add_argument('--pages', type=int, default=3, help='maximum texture pages (default 3)')
     args = ap.parse_args()
     name = re.sub(r'[^a-z0-9_]', '_', (args.name or Path(args.bsp).stem).lower())
     nav = Path(args.nav) if args.nav else Path(args.bsp).with_suffix('.nav')
@@ -637,27 +777,32 @@ def main():
     img.mkdir(parents=True, exist_ok=True)
 
     print('geometry and lightmaps')
-    atlases, buffers, sky = build_mesh(bsp, textures, ox, oy, args.pages)
-    meshes = []
+    atlases, lmpage, buffers, sky = build_mesh(bsp, textures, ox, oy, args.pages)
+    for old in img.glob('atlas*.png'):                         # pages of an earlier conversion
+        old.unlink()
     for i, atlas in enumerate(atlases):
-        if not args.mesh_only:
-            save_png(atlas, img / f'atlas{i}.png')
-    for (page, door), chunks in buffers:
-        meshes += [dict(tex=page, door=door, v=v, i=idx) for v, idx in chunks]
-    meshes += [dict(tex=-1, door=0, v=v, i=idx) for v, idx in sky if idx]
-    sky = SKY_COLOR[0] << 16 | SKY_COLOR[1] << 8 | SKY_COLOR[2]
-    out = [f'{sky} {len(atlases)} {len(meshes)}']              # plain text: the game's scripting can't read JSON
-    for m in meshes:
-        out += [f"{m['tex']} {len(m['v']) // 13} {len(m['i'])} {m['door']}", ' '.join(map(str, m['v'])), ' '.join(map(str, m['i']))]
+        save_png(atlas, img / f'atlas{i}.png')
+    (img / 'lightmap.png').unlink(missing_ok=True)
+    if lmpage is not None:
+        Image.fromarray(lmpage).save(img / 'lightmap.png', optimize=True)
+    meshes = []
+    for (kind, page, door), chunks in buffers:
+        meshes += [dict(tex=page, door=door, kind=kind, v=v, i=idx) for v, idx in chunks]
+    meshes += [dict(tex=-1, door=0, kind=0, v=v, i=idx) for v, idx in sky if idx]
+    skyc = SKY_COLOR[0] << 16 | SKY_COLOR[1] << 8 | SKY_COLOR[2]
+    # plain text: the game's scripting can't read JSON. Header: sky colour, texture pages, meshes, lightmap pages (1 = format 2)
+    out = [f'{skyc} {len(atlases)} {len(meshes)} {1 if lmpage is not None else 0}']
+    for m in meshes:                                           # kind 0: plain, 1: lit (texture x overbright, then the lightmap layer)
+        out += [f"{m['tex']} {len(m['v']) // 7} {len(m['i'])} {m['door']} {m['kind']}", ' '.join(num(x) for x in m['v']), ' '.join(map(str, m['i']))]
     (ROOT / 'maps' / name / 'mesh.txt').write_text('\n'.join(out) + '\n')
 
+    if args.graphics_only:
+        print(f'{name}: textures, lightmap and mesh.txt rewritten; world.txt, radar and song left alone')
+        return
     print('collision, spawns, bomb sites, bot navigation')
     w, h = x1 + ox, oy - y0
     scale = 230 / max(w, h)
     sites, mode = write_world(bsp, areas, ox, oy, ROOT / 'maps' / name / 'world.txt', scale)
-    if args.mesh_only:
-        print(f'{name}: mesh.txt and world.txt rewritten ({mode})')
-        return
     draw_radar(areas, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar.png')
     draw_radar(areas, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar_hi.png', 4)
     add_song(name)

@@ -1120,6 +1120,7 @@ function W.createView()
     addHaxeLibrary('IntVector', 'openfl._Vector')
     addHaxeLibrary('Vector3D', 'openfl.geom')
     addHaxeLibrary('BitmapData', 'openfl.display')
+    addHaxeLibrary('ColorTransform', 'openfl.geom')
     addHaxeLibrary('NullBounds', 'away3d.bounds')
     addHaxeLibrary('BoundingSphere', 'away3d.bounds')
     runHaxeCode([==[
@@ -1156,7 +1157,7 @@ function W.createView()
             try {
                 var lines = mapText.split('\n');
                 var head = lines[0].split(' ');
-                var data = { sky: Std.parseInt(head[0]), pages: Std.parseInt(head[1]), meshes: [] };
+                var data = { sky: Std.parseInt(head[0]), pages: Std.parseInt(head[1]), meshes: [], v2: head.length > 3 };
                 var n = Std.parseInt(head[2]);
                 for (k in 0...n) {
                     var h = lines[1 + k * 3].split(' ');
@@ -1164,7 +1165,19 @@ function W.createView()
                     for (f in lines[2 + k * 3].split(' ')) v.push(Std.parseFloat(f));
                     var ix = [];
                     for (f in lines[3 + k * 3].split(' ')) ix.push(Std.parseInt(f));
-                    data.meshes.push({ tex: Std.parseInt(h[0]), v: v, i: ix, door: h.length > 3 ? Std.parseInt(h[3]) : 0 });
+                    data.meshes.push({ tex: Std.parseInt(h[0]), v: v, i: ix, door: h.length > 3 ? Std.parseInt(h[3]) : 0, kind: h.length > 4 ? Std.parseInt(h[4]) : 0 });
+                }
+                // format 2 stores x y z u v lu lv per vertex; the renderer wants 13 floats (normal, tangent and a second uv set as fillers)
+                function expand(v, light) {
+                    var out = [];
+                    for (j in 0...Std.int(v.length / 7)) {
+                        var o = j * 7;
+                        out.push(v[o]); out.push(v[o + 1]); out.push(v[o + 2]);
+                        out.push(0); out.push(1); out.push(0); out.push(1); out.push(0); out.push(0);
+                        out.push(v[o + (light ? 5 : 3)]); out.push(v[o + (light ? 6 : 4)]);
+                        out.push(0); out.push(0);
+                    }
+                    return out;
                 }
                 log += 'parsed ' + n + ' meshes; ';
                 var group = new FlxGroup3D();
@@ -1180,19 +1193,62 @@ function W.createView()
                 W3.view.camera.lens = W3.lens;
 
                 var pages = [];
-                for (i in 0...data.pages) pages.push(textured('maps/' + name + '/atlas' + i, true));
+                var pageTex = [];
+                for (i in 0...data.pages) {
+                    var abmp = BitmapData.fromFile(Paths.modsImages('maps/' + name + '/atlas' + i));
+                    if (abmp == null) throw 'missing image atlas' + i;
+                    var rt = new RectangleBitmapTexture(abmp);
+                    pageTex.push(rt);
+                    var pm = new TextureMaterial(rt, true, false, false);
+                    pm.alphaThreshold = 0.5;
+                    pm.bothSides = true;
+                    pages.push(pm);
+                }
+                // lit faces are drawn twice: the texture times 1.75 (the game's overbright), then the lightmap multiplied over it
+                var litPages = [];
+                var lightMat = null;
+                if (data.v2 && Std.parseInt(head[3]) > 0) {
+                    try {
+                        var lps = [];
+                        for (rt in pageTex) {
+                            var lp = new TextureMaterial(rt, true, false, false);
+                            lp.colorTransform = new ColorTransform(1.75, 1.75, 1.75, 1);
+                            lp.bothSides = true;
+                            lps.push(lp);
+                        }
+                        var lbmp = BitmapData.fromFile(Paths.modsImages('maps/' + name + '/lightmap'));
+                        if (lbmp == null) throw 'missing image lightmap';
+                        var lm2 = new TextureMaterial(new RectangleBitmapTexture(lbmp), true, false, false);
+                        lm2.blendMode = 'multiply';              // openfl's BlendMode is a string underneath
+                        lm2.bothSides = true;
+                        litPages = lps;
+                        lightMat = lm2;
+                    } catch (e:Dynamic) {
+                        log += 'lightmap off (' + Std.string(e) + '); ';   // draw the plain textures rather than nothing
+                    }
+                }
+                W3.lightMeshes = [];
                 var sky = new ColorMaterial(data.sky);
                 sky.bothSides = true;
                 W3.skyMeshes = [];
                 W3.pages = pages;
                 W3.world = [];
                 for (m in data.meshes) {
-                    var made = mesh(m.v, m.i, m.tex < 0 ? sky : pages[Std.int(m.tex)]);
+                    var mat = m.tex < 0 ? sky : (m.kind == 1 && lightMat != null ? litPages[Std.int(m.tex)] : pages[Std.int(m.tex)]);
+                    var made = mesh(data.v2 ? expand(m.v, false) : m.v, m.i, mat);
                     W3.world.push(made.mesh);
+                    var parts = [made.mesh];
+                    if (m.kind == 1 && lightMat != null) {         // the lightmap layer: the same triangles, so the depths are identical
+                        var lm = mesh(expand(m.v, true), m.i, lightMat);
+                        W3.world.push(lm.mesh);
+                        W3.lightMeshes.push(lm.mesh);
+                        parts.push(lm.mesh);
+                        lm.mesh.bounds = new NullBounds(true);
+                    }
                     if (m.door > 0) {                              // a door: its vertices are relative to its origin, w3Door places it
                         var list = W3.doors.get(m.door);
                         if (list == null) { list = []; W3.doors.set(m.door, list); }
-                        list.push(made.mesh);
+                        for (pm in parts) list.push(pm);
                     }
                     made.mesh.bounds = new NullBounds(true);      // never frustum-cull the map (see /cull)
                     if (m.tex < 0) { made.mesh.visible = false; W3.skyMeshes.push(made.mesh); }   // the clear colour is the sky
@@ -1313,6 +1369,9 @@ function W.createView()
                 else m.bounds = new NullBounds(true);
             }
         });
+        createCallback('w3Lightmap', function(on:Bool) {
+            for (m in W3.lightMeshes) m.visible = on;
+        });
         createCallback('w3Alpha', function(on:Bool) {
             for (p in W3.pages) p.alphaThreshold = on ? 0.5 : 0;
         });
@@ -1418,6 +1477,7 @@ end
 function W.sky(on) w3Sky(on) end
 function W.cull(on) w3Cull(on) end
 function W.alpha(on) w3Alpha(on) end
+function W.lightmap(on) if type(w3Lightmap) == 'function' then w3Lightmap(on) end end
 function W.invalidate() w3Invalidate() end
 
 local shown = {}

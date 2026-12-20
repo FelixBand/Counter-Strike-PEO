@@ -124,3 +124,13 @@ Used on every BSP map; the old tile map keeps the simple bot (`legacyBot`). One 
 
 Bakes `w_c4.mdl` (the planted bomb) and `w_backpack.mdl` (the bomb lying on the ground) into `models/players3d/c4.txt`, `pack.txt` and
 `images/cstrike/generated/models/c4.png`, `pack.png`. Without them the old flat boxes are drawn.
+
+## Textures and lightmaps (format 2)
+
+A map's images are no longer baked per face. `images/maps/<map>/atlas*.png` holds every texture the map uses **once** (with a wrapped
+border) plus small baked tiles for cut-out textures (`{` fences and grates), and `lightmap.png` holds the BSP lightmaps, one texel each.
+Faces that repeat a texture are cut along the repeat lines instead, so the texture is not copied. In game every lit face is drawn twice
+with identical triangles: the texture times 1.75 (the overbright), then the lightmap multiplied over it. `/lightmap 0` turns the second
+layer off. `mesh.txt` stores `x y z u v lu lv` per vertex and a per-mesh `kind` (0 plain, 1 lit). Maps converted before this change
+(format 1, 13 floats per vertex) still load. Use `--graphics-only` to redo just the images and `mesh.txt` of a map whose `world.txt`
+you have edited by hand, e.g. `python dev-tools/bsp2port.py de_dust.bsp --wad cs_dust.wad --graphics-only`.
