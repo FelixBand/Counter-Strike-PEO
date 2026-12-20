@@ -98,7 +98,7 @@ local function trace(hull, x1, y1, z1, x2, y2, z2)
     T = hull == 0 and drawTree or clipTree
     for i = 1, #models do
         local r = models[i]
-        if i == 1 or (hix > r[5] - m and lox < r[8] + m and hiy > r[6] - m and loy < r[9] + m and hiz > r[7] - 48
+        if i == 1 or (not r.broken and hix > r[5] - m and lox < r[8] + m and hiy > r[6] - m and loy < r[9] + m and hiz > r[7] - 48
                 and loz < r[10] + 48) then
             head = r[hull + 1]
             tr = { fraction = 1, x = x2, y = y2, z = z2, nx = 0, ny = 0, nz = 0, startsolid = false, allsolid = true }
@@ -106,9 +106,11 @@ local function trace(hull, x1, y1, z1, x2, y2, z2)
             if tr.startsolid then best.startsolid = true end
             if tr.allsolid then
                 best.allsolid, best.fraction, best.x, best.y, best.z = true, 0, x1, y1, z1
+                best.brk = r.brk
             elseif tr.fraction < best.fraction then
                 best.fraction, best.x, best.y, best.z = tr.fraction, tr.x, tr.y, tr.z
                 best.nx, best.ny, best.nz = tr.nx, tr.ny, tr.nz
+                best.brk = r.brk                                -- nil unless this is a breakable (grate, glass, crate...)
             end
         end
     end
@@ -130,6 +132,7 @@ local function trace(hull, x1, y1, z1, x2, y2, z2)
                 local f = tr.fraction
                 best.fraction, best.x, best.y, best.z = f, x1 + (x2 - x1) * f, y1 + (y2 - y1) * f, z1 + (z2 - z1) * f
                 best.nx, best.ny, best.nz = cr * tr.nx - sr * tr.ny, sr * tr.nx + cr * tr.ny, tr.nz
+                best.brk = nil
             end
         end
     end
@@ -422,6 +425,94 @@ W.doors = D
 D.drawAll = D.draw
 W.doorTick, W.use, W.doorReset, W.doorSnapshot, W.doorApply = D.tick, D.use, D.reset, D.snapshot, D.apply
 W.useById = D.useById
+
+-- ===== breakables (func_breakable: vent grates, glass, crates) =====================================================================
+-- A breakable is a solid brush model (one of @models) with health. Bullets, the knife and grenades hurt it; when it breaks it leaves
+-- the collision (the trace skips it) and the screen. Every client runs the same shots, so they break it together, and the host's
+-- snapshot (added to the door snapshot) catches anyone who disagreed. A new round puts them all back.
+local B = { list = {}, byId = {} }
+
+for _, r in ipairs(sec.breakables or {}) do
+    local m = models[r[1]]
+    if m then
+        local b = { id = r[5], m = m, hp0 = r[2], hp = r[2], material = r[3], flags = r[4] }
+        m.brk = b.id
+        B.list[#B.list + 1] = b
+        B.byId[b.id] = b
+    end
+end
+
+function B.show(b, on)
+    if type(_G.w3Show) == 'function' then w3Show(1000 + b.id, on) end
+end
+
+function B.reset()
+    for _, b in ipairs(B.list) do
+        if b.m.broken then b.m.broken = false B.show(b, true) end
+        b.hp = b.hp0
+    end
+end
+
+function B.hurt(id, amount)                                -- true when this broke it
+    local b = B.byId[id]
+    if not b or b.m.broken or not amount or amount <= 0 then return false end
+    b.hp = b.hp - amount
+    if b.hp > 0 then return false end
+    b.m.broken = true
+    B.show(b, false)
+    return true
+end
+
+-- a bullet from (x, y, z): how far it flies before the map stops it. It hurts a breakable it meets (damage) and goes on through it
+-- once that breaks.
+function W.shoot(x, y, z, dx, dy, slope, flat, damage)
+    local used = 0
+    for _ = 1, 4 do
+        local rem = flat - used
+        if rem <= 0 then return flat end
+        local t = trace(0, x, y, z, x + dx * rem, y + dy * rem, z + slope * rem)
+        local dist = used + rem * t.fraction
+        if not t.brk or not damage or damage <= 0 or not B.hurt(t.brk, damage) then return dist end
+        x, y, z, used = t.x, t.y, t.z, dist
+    end
+    return used
+end
+
+function W.blast(x, y, z, radius, damage)                  -- an explosion: everything breakable within reach and in sight
+    for _, b in ipairs(B.list) do
+        local m = b.m
+        if not m.broken then
+            local px, py, pz = max(m[5], min(x, m[8])), max(m[6], min(y, m[9])), max(m[7], min(z, m[10]))
+            local d = sqrt((px - x) ^ 2 + (py - y) ^ 2 + (pz - z) ^ 2)
+            if d < radius then
+                local t = trace(0, x, y, z, px, py, pz)
+                if t.fraction >= 1 or t.brk == b.id then B.hurt(b.id, damage * (1 - d / radius)) end
+            end
+        end
+    end
+end
+
+function B.snapshot()
+    local out = {}
+    for _, b in ipairs(B.list) do if b.m.broken then out[#out + 1] = b.id end end
+    return #out > 0 and table.concat(out, ',') or '-'
+end
+
+function B.apply(str)
+    for id in string.gmatch(str or '', '%d+') do B.hurt(tonumber(id), 1e9) end
+end
+
+W.breakables = B
+do
+    local doorSnapshot, doorApply, doorReset = D.snapshot, D.apply, D.reset
+    function W.doorSnapshot() return doorSnapshot() .. '~' .. B.snapshot() end
+    function W.doorApply(str)
+        local doors, brk = string.match(str or '', '^([^~]*)~?(.*)$')
+        doorApply(doors)
+        B.apply(brk)
+    end
+    function W.doorReset() doorReset() B.reset() end
+end
 
 -- ===== player movement (pm_shared) ===========================================================================================
 local function hullOf(s) if s.hullDuck then return 3, 18 end return 1, 36 end
@@ -1373,7 +1464,8 @@ function W.createView()
             }
         });
         createCallback('w3Lightmap', function(on:Bool) {
-            for (m in W3.lightMeshes) m.visible = on;
+            W3.lightOn = on;
+            for (m in W3.lightMeshes) m.visible = on && !(m.extra != null && m.extra.gone == true);
         });
         createCallback('w3Exposure', function(tex:Float, light:Float) {
             if (W3.lightMat == null || W3.litPages == null) return false;
@@ -1450,6 +1542,15 @@ function W.createView()
             var list = W3.doors.get(id);
             if (list == null) return;
             for (m in list) { m.x = x; m.y = y; m.z = z; m.rotationY = rot; }
+        });
+        createCallback('w3Show', function(id:Int, on:Bool) {          // a breakable breaks (or comes back with the new round)
+            var list = W3.doors.get(id);
+            if (list == null) return;
+            for (m in list) {
+                if (m.extra == null) m.extra = { gone: false };
+                m.extra.gone = !on;
+                m.visible = on && (W3.lightOn != false || W3.lightMeshes.indexOf(m) < 0);
+            }
         });
         createCallback('w3Sky', function(on:Bool) {
             for (m in W3.skyMeshes) m.visible = on;

@@ -134,3 +134,7 @@ with identical triangles: the texture times 1.75 (the overbright), then the ligh
 layer off. `mesh.txt` stores `x y z u v lu lv` per vertex and a per-mesh `kind` (0 plain, 1 lit). Maps converted before this change
 (format 1, 13 floats per vertex) still load. Use `--graphics-only` to redo just the images and `mesh.txt` of a map whose `world.txt`
 you have edited by hand, e.g. `python dev-tools/bsp2port.py de_dust.bsp --wad cs_dust.wad --graphics-only`.
+
+## Breakables (func_breakable)
+
+Vent grates, window glass and crates are `func_breakable` brushes. The converter writes each one that bullets can break (not "unbreakable glass", not "only trigger") into `@breakables` in `world.txt` (model row in `@models`, health, material, flags, id) and tags its mesh faces `1000 + id` in `mesh.txt`. The game damages them with bullets, the knife and HE grenades, hides the mesh and drops the collision when one breaks, and puts them all back each round. `--graphics-only` adds the section to an existing `world.txt` (it refuses if that file's `@models` differ from the BSP).

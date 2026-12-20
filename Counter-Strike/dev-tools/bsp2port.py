@@ -19,6 +19,7 @@ INVISIBLE = {'aaatrigger', 'clip', 'null', 'origin', 'hint', 'skip', 'bevel'}
 SOLID_ENTS = {'func_wall', 'func_breakable', 'func_door', 'func_door_rotating', 'func_button', 'func_pushable'}
 DOOR_ENTS = {'func_door', 'func_door_rotating'}
 DRAWN_ENTS = SOLID_ENTS | {'func_illusionary', 'func_water'}
+BRK_BASE = 1000                                            # mesh tag of breakable n is BRK_BASE + n (doors use 1 .. n)
 FALLBACK = {'black': (0, 0, 0), 'white': (235, 232, 215)}
 
 
@@ -249,6 +250,7 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
          the texture times OVERBRIGHT and then the lightmap multiplied over it (the same triangles, so the depth matches)."""
     drawn = [(0, 0)]                                           # (model, door id; 0 = part of the static map)
     door_of = {int(e['model'][1:]): n for n, e in door_entities(bsp)}
+    door_of.update({int(e['model'][1:]): BRK_BASE + n for n, e in breakable_entities(bsp)})
     for e in bsp.entities:
         m = e.get('model', '')
         if m.startswith('*') and e.get('classname') in DRAWN_ENTS:
@@ -337,7 +339,7 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
             idx.extend((base, base + k, base + k + 1))
 
     for i, (face, door) in enumerate(zip(faces, fdoor)):
-        sx, sy = (0, 0) if door else (ox, oy)                  # a door's vertices are relative to its origin (see @doors)
+        sx, sy = (0, 0) if 0 < door < BRK_BASE else (ox, oy)   # a door's vertices are relative to its origin (see @doors); a breakable's are not
 
         def pos(p):                                            # world space for the renderer: X = port x, Y = up, Z = -port y
             return [round(float(p[0] + sx), 2), round(float(p[2]), 2), round(float(p[1] - sy), 2)]
@@ -509,6 +511,67 @@ def door_entities(bsp):
     return out
 
 
+def breakable_entities(bsp):
+    """[(n, entity)]: every func_breakable a bullet can break (not "unbreakable glass", not "only trigger"); n starts at 1."""
+    out = []
+    for e in bsp.entities:
+        if e.get('classname') == 'func_breakable' and e.get('model', '').startswith('*') and e.get('material') != '7' \
+                and not int(float(e.get('spawnflags', 0) or 0)) & 1:
+            out.append((len(out) + 1, e))
+    return out
+
+
+def solid_rows(bsp, ox, oy):
+    """@models: the world, then every solid brush entity that doesn't move. Returns (rows, model number -> 1-based row)."""
+    def box(m):
+        x0, y0, z0, x1, y1, z1 = bsp.models[m][:6]
+        return (x0 + ox, oy - y1, z0, x1 + ox, oy - y0, z1)
+    rows, rowno = [(*bsp.models[0][9:13], *box(0))], {}
+    for e in bsp.entities:
+        m, cls = e.get('model', ''), e.get('classname', '')
+        if m.startswith('*') and cls in SOLID_ENTS and cls not in DOOR_ENTS:
+            rows.append((*bsp.models[int(m[1:])][9:13], *box(int(m[1:]))))
+            rowno[int(m[1:])] = len(rows)
+    return rows, rowno
+
+
+def breakable_rows(bsp, ox, oy):
+    """@breakables. Row: model row (in @models) health material flags id."""
+    rows, rowno = solid_rows(bsp, ox, oy)
+    out = []
+    for n, e in breakable_entities(bsp):
+        out.append((rowno[int(e['model'][1:])], max(1.0, float(e.get('health', 1) or 1)), int(e.get('material', 0) or 0),
+                    int(float(e.get('spawnflags', 0) or 0)), n))
+    return out
+
+
+def patch_breakables(bsp, ox, oy, path):
+    """Put @breakables into an existing world.txt, leaving everything else in it (hand edits) alone."""
+    if not path.exists():
+        return 'no world.txt to patch'
+    rows, _ = solid_rows(bsp, ox, oy)
+    lines = path.read_text().split('\n')
+    cur, have = None, []
+    for ln in lines:
+        if ln.startswith('@'):
+            cur = ln
+        elif cur == '@models' and ln:
+            have.append(ln)
+    if have != [' '.join(num(v) for v in (h0, h1, h2, h3, *b)) for h0, h1, h2, h3, *b in rows]:
+        return 'world.txt does not match this BSP (the @models differ): breakables NOT patched, run without --graphics-only'
+    out, skip = [], False
+    for ln in lines:
+        if ln.startswith('@'):
+            skip = ln == '@breakables'
+            if ln == '@meta':
+                out.append('@breakables')
+                out.extend(' '.join(num(v) for v in r) for r in breakable_rows(bsp, ox, oy))
+        if not skip:
+            out.append(ln)
+    path.write_text('\n'.join(out))
+    return f'{len(breakable_rows(bsp, ox, oy))} breakables written to world.txt'
+
+
 def vec3(s, default=(0.0, 0.0, 0.0)):
     try:
         v = [float(t) for t in s.split()]
@@ -614,19 +677,18 @@ def write_world(bsp, areas, ox, oy, path, radar_scale):
         x0, y0, z0, x1, y1, z1 = bsp.models[m][:6]
         return (x0 + ox, oy - y1, z0, x1 + ox, oy - y0, z1)
 
-    solid, sites, rescue = [(0, *bsp.models[0][9:13][:4], *box(0))], [], []
+    sites, rescue = [], []
     for e in bsp.entities:
         m, cls = e.get('model', ''), e.get('classname', '')
         if not m.startswith('*'):
             continue
         i = int(m[1:])
-        if cls in SOLID_ENTS and cls not in DOOR_ENTS:             # doors move: see @doors
-            solid.append((i, *bsp.models[i][9:13], *box(i)))
         if cls == 'func_bomb_target':
             sites.append(box(i))
         if cls == 'func_hostage_rescue':
             rescue.append(box(i))
-    section('models', [(h0, h1, h2, h3, *b) for _, h0, h1, h2, h3, *b in solid])
+    solid = solid_rows(bsp, ox, oy)[0]
+    section('models', solid)
 
     spawns = []
     for e in bsp.entities:
@@ -697,6 +759,7 @@ def write_world(bsp, areas, ox, oy, path, radar_scale):
     section('ladders', ladder_rows(bsp, areas, index, ox, oy, box))
     drows = door_rows(bsp, ox, oy)
     section('doors', drows)
+    section('breakables', breakable_rows(bsp, ox, oy))
     section('usables', use_rows(bsp, ox, oy, {e['targetname'] for _, e in door_entities(bsp) if e.get('targetname')}))
     w = bsp.models[0][3] + ox
     h = oy - bsp.models[0][1]
@@ -754,7 +817,7 @@ def main():
     ap.add_argument('--nav', help='nav mesh (default: next to the bsp)')
     ap.add_argument('--name', help='map name (default: the bsp file name)')
     ap.add_argument('--world-only', action='store_true', help='only rewrite maps/<name>/world.txt (collision, nav, ladders...), not the textures')
-    ap.add_argument('--graphics-only', action='store_true', help='rewrite only the textures, lightmap and mesh.txt (keeps a hand-edited world.txt)')
+    ap.add_argument('--graphics-only', action='store_true', help='rewrite only the textures, lightmap and mesh.txt, and add the @breakables section to world.txt (keeps a hand-edited world.txt)')
     ap.add_argument('--pages', type=int, default=3, help='maximum texture pages (default 3)')
     args = ap.parse_args()
     name = re.sub(r'[^a-z0-9_]', '_', (args.name or Path(args.bsp).stem).lower())
@@ -797,7 +860,7 @@ def main():
     (ROOT / 'maps' / name / 'mesh.txt').write_text('\n'.join(out) + '\n')
 
     if args.graphics_only:
-        print(f'{name}: textures, lightmap and mesh.txt rewritten; world.txt, radar and song left alone')
+        print(f'{name}: textures, lightmap and mesh.txt rewritten; {patch_breakables(bsp, ox, oy, ROOT / "maps" / name / "world.txt")}; radar and song left alone')
         return
     print('collision, spawns, bomb sites, bot navigation')
     w, h = x1 + ox, oy - y0

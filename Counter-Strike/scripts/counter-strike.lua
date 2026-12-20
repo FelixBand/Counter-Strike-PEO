@@ -767,6 +767,7 @@ function explodeNade(n)
     if n.kind == W_HE then
         playAt('cstrike/weapons/hegrenade-1', x, y, 6000)
         n.boomUntil = clock + 0.35
+        if BSP and BSP.blast then BSP.blast(x, y, z + 6, 350, 110) end      -- grates, glass and crates in reach break
         for _, t in ipairs(order) do
             if t.alive and t.team ~= n.team and (t.isLocal or (t.isBot and isBotAuthority())) and t.x > -400 then
                 local d = sqrt((t.x - x) ^ 2 + (t.y - y) ^ 2 + (t.jumpZ + 30 - z) ^ 2)
@@ -1795,7 +1796,9 @@ local function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage)
     local flat = w.range * max(cos(pitch), 0.01)
     local wallDistance = flat
     if BSP then
-        wallDistance = BSP.bulletDistance(x, y, eyeZ, dx, dy, slope, flat)
+        -- a breakable (grate, glass, crate) in the way takes the bullet's damage, and the bullet goes on once it breaks
+        wallDistance = BSP.shoot and BSP.shoot(x, y, eyeZ, dx, dy, slope, flat, canDamage and w.damage or 0)
+            or BSP.bulletDistance(x, y, eyeZ, dx, dy, slope, flat)
     else
         for d = 8, flat, 8 do
             local z = eyeZ + d * slope
@@ -3008,6 +3011,7 @@ function AI.planHostageT(tm)
     local kind = kinds[getRandomInt(1, #kinds)]
     tm.plan = kind
     local gx, gy, gz = BSP.rescueGoal()
+    if not gx then kind, tm.plan = 'guard', 'guard' end        -- a map without a rescue zone (cs_assault): there is nowhere to hold
     local used = {}
     for i, b in ipairs(bots) do
         local h = hosts[((i - 1) % #hosts) + 1]
