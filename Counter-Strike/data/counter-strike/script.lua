@@ -1133,6 +1133,7 @@ local function applyG(phase, round, phaseMs, scoreT, scoreCT, winner, reason, pl
         if phase == PH_FREEZE and newRound then startRound() end
         if phase == PH_OVER then
             awardRound(winner, reason)
+            ST.round(round, winner)
             setText('csBanner', (winner == 1 and 'COUNTER-TERRORISTS WIN' or 'TERRORISTS WIN') .. '\n' .. reason)
             setTextColor('csBanner', teamColor(winner))
             if reason == 'The bomb detonated' then explodeBomb() end
@@ -1367,6 +1368,111 @@ function die(victim, killerSid, wIdx, headshot)
     end
 end
 
+-- ===== results screen ======================================================================================================
+-- Psych Online's results screen shows score, misses, accuracy, max combo and the judgements, so we feed it with the match:
+--   score        = rounds your side has won
+--   judgements   = where your bullets landed:  Sick = head, Good = chest, Bad = stomach, Shit = legs
+--   misses       = bullets that hit nothing (knives and grenades do not count; every shotgun pellet is a bullet)
+--   accuracy     = worked out by Psych from those (head 100%, chest 67%, stomach 34%, legs and misses 0%, like Sick/Good/Bad/Shit)
+--   max combo    = most bullets in a row that hit somebody
+-- It is done the way the game itself does it for a note: the same fields, plus the same messages ("addHitJudge", "addMiss",
+-- "addScore") that tell the other players in the room. (A global table, not a local: the script is out of local variables.)
+ST = { hits = 0, shots = 0, wins = 0, counted = -1, dirty = false, nextSync = 0, prints = 0, combo = 0, maxCombo = 0,
+    pend = { 0, 0, 0, 0 }, pendMiss = 0, pendScore = 0,
+    zone = { head = 0, chest = 0, stomach = 0, legs = 0 }, index = { head = 1, chest = 2, stomach = 3, legs = 4 } }
+
+-- one of my bullets was fired; zoneName is where it hit a player (nil = it hit nothing)
+function ST.bullet(zoneName)
+    ST.shots = ST.shots + 1
+    local i = zoneName and ST.index[zoneName]
+    if i then
+        ST.hits = ST.hits + 1
+        ST.zone[zoneName] = ST.zone[zoneName] + 1
+        ST.pend[i] = ST.pend[i] + 1
+        ST.combo = ST.combo + 1
+        if ST.combo > ST.maxCombo then ST.maxCombo = ST.combo end
+    else
+        ST.pendMiss = ST.pendMiss + 1
+        ST.combo = 0
+    end
+    ST.dirty = true
+end
+
+-- a round ended (every client sees this exactly once per round)
+function ST.round(round, winner)
+    if ST.counted == round then return end
+    ST.counted = round
+    if me and winner == me.team then
+        ST.wins = ST.wins + 1
+        ST.pendScore = ST.pendScore + 1
+        ST.dirty = true
+    end
+    ST.flush(true)
+end
+
+-- hand what happened since the last time to PlayState and to the room
+function ST.flush(force)
+    if not ST.dirty then return end
+    if not force and clock < ST.nextSync then return end
+    local p = ST.pend
+    local code = string.format([[
+        var ps = PlayState.instance;
+        var errs = [];
+        var GC = Type.resolveClass('online.GameClient');
+        var send = function(kind:String, msg:Dynamic) {
+            if (GC != null) Reflect.callMethod(GC, Reflect.field(GC, 'send'), [kind, msg]);
+        };
+        var add = function(field:String, v:Float) {
+            try { Reflect.setProperty(ps, field, Reflect.getProperty(ps, field) + v); } catch (e:Dynamic) { errs.push(field); }
+        };
+        try {
+            var names = ['sick', 'good', 'bad', 'shit'];
+            var fields = ['songSicks', 'songGoods', 'songBads', 'songShits'];
+            var n = [%d, %d, %d, %d];
+            for (i in 0...4) {
+                var c = n[i];
+                if (c <= 0) continue;
+                var r = ps.ratingsData[i];
+                r.hits += c;
+                add('totalNotesHit', c * r.ratingMod);
+                add('totalPlayed', c);
+                add('songHits', c);
+                add(fields[i], c);
+                for (k in 0...c) send('addHitJudge', names[i]);
+            }
+            var miss = %d;
+            if (miss > 0) {
+                add('songMisses', miss);
+                add('totalPlayed', miss);
+                for (k in 0...miss) send('addMiss', null);
+            }
+            var dScore = %d;
+            if (dScore != 0) {
+                add('songScore', dScore);
+                send('addScore', dScore);
+            }
+            try { ps.combo = %d; ps.combo = %d; } catch (e:Dynamic) { errs.push('combo'); }   // the first one raises the max combo
+            ps.updateScoreSelf(miss > 0);
+        } catch (e:Dynamic) { errs.push('' + e); }
+        return errs.length == 0 ? 'ok' : 'failed: ' + errs.join(', ');
+    ]], p[1], p[2], p[3], p[4], ST.pendMiss, ST.pendScore, ST.maxCombo, ST.combo)
+    local r = runHaxeCode(code)
+    if r ~= 'ok' and ST.prints < 4 then ST.prints = ST.prints + 1 debugPrint('results stats: ' .. tostring(r)) end
+    ST.pend, ST.pendMiss, ST.pendScore = { 0, 0, 0, 0 }, 0, 0
+    ST.dirty, ST.nextSync = false, clock + 1
+end
+
+-- the song is about to end for real. Psych only saves the high score and the points when finishSong() ended it, and a script that
+-- calls endSong() skips that (this is why scores were not saved), so mark it as finished.
+function ST.finish()
+    ST.dirty = true
+    ST.flush(true)
+    local r = runHaxeCode([[
+        try { Reflect.setProperty(PlayState.instance, 'finishingSong', true); return 'ok'; } catch (e:Dynamic) { return 'failed: ' + e; }
+    ]])
+    if r ~= 'ok' then debugPrint('results stats: could not mark the song as finished: ' .. tostring(r)) end
+end
+
 function hurt(s, amount, armorMod, zone, killerSid, wIdx)
     if s == me and CHEATS.god then return end
     local headshot = zone == 'head'
@@ -1418,6 +1524,7 @@ local function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage)
         end
     end
 
+    if canDamage and w.kind ~= 'knife' and me and owner == me.sid then ST.bullet(hit and hitZone[5] or nil) end
     if w.kind == 'knife' then
         if hit then playAt('cstrike/weapons/knife_hit' .. getRandomInt(1, 4), x, y, 1500)
         elseif wallDistance < w.range then playAt('cstrike/weapons/knife_hitwall1', x, y, 1500) end
@@ -4713,10 +4820,12 @@ function onUpdate(elapsed)
 
     updateRadar()
     updateHud(dt, t)
+    ST.flush()
 
     if game.phase == PH_MATCH and not endedSong and clock - matchOverClock > 8 then
         endedSong, ENDING = true, true
         if online and authoritySid() == meSid and type(_G.arenaEndRoom) == 'function' then pcall(arenaEndRoom) end
+        ST.finish()                                         -- final numbers, and "finished" so the score gets saved
         endSong()
     end
 end
@@ -4724,9 +4833,16 @@ end
 function onGameOver() return FUNCTION_STOP end
 
 -- the song never decides when the match ends: only the rules above do (or the host leaving)
-function onEndSong() if not ENDING then return FUNCTION_STOP end end
+function onEndSong()
+    if not ENDING then return FUNCTION_STOP end
+    ST.dirty = true
+    ST.flush(true)                                          -- the final numbers go in right before Psych reads them for the results screen
+end
 -- the SERVER says the song is over ("Exit to lobby", or everybody finished): that always goes through, for everybody
-function onMessageEndSong() ENDING = true end
+function onMessageEndSong()          -- the room is ending the song (everybody finished, or "Exit to lobby")
+    ENDING = true
+    ST.finish()
+end
 
 function onDestroy()
     if type(_G.csMouseBack) == 'function' then pcall(csMouseBack) end
