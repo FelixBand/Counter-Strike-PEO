@@ -1480,11 +1480,16 @@ function W.createView()
         createCallback('w3ModelsLoad', function(team:Int, text:String, img:String) {
             try {
                 var lines = text.split('\n');
-                var n = Std.parseInt(lines[0].split(' ')[0]);
+                var head = lines[0].split(' ');
+                var n = Std.parseInt(head[0]);
+                var pitchCount = head.length > 3 ? Std.parseInt(head[3]) : 0;
+                var pitchStart = head.length > 4 ? Std.parseInt(head[4]) : 24;
+                var pitchPoseCount = head.length > 5 ? Std.parseInt(head[5]) : 0;
+                var cursor = 1;
                 var geos = [];
                 var idxs = [];
-                for (i in 0...n) {
-                    var f = lines[2 + i * 3].split(' ');
+                function readPose() {
+                    var f = lines[cursor + 1].split(' ');
                     var nv = Std.int(f.length / 5);
                     var v = [];
                     for (k in 0...nv) {
@@ -1493,21 +1498,41 @@ function W.createView()
                         v.push(Std.parseFloat(f[k * 5 + 3])); v.push(Std.parseFloat(f[k * 5 + 4])); v.push(0); v.push(0);
                     }
                     var ii = [];
-                    var il = lines[3 + i * 3];
-                    if (il.charAt(0) == '=') ii = idxs[Std.parseInt(il.substr(1))];       // an in-between pose: same triangles as its keyframe
+                    var il = lines[cursor + 2];
+                    if (il.charAt(0) == '=') ii = idxs[Std.parseInt(il.substr(1))];
                     else for (s in il.split(' ')) if (s != '') ii.push(Std.parseInt(s));
                     idxs.push(ii);
+                    cursor += 3;
                     var g = new Geometry();
                     g.addSubGeometry(subGeometry(v, ii));
-                    geos.push(g);
+                    return g;
                 }
-                if (W3.modelGeo == null) { W3.modelGeo = [null, null, null, null, null, null]; W3.modelMat = [null, null, null, null, null, null]; W3.bodies = new haxe.ds.StringMap(); }
+                for (i in 0...n) geos.push(readPose());
+                var pitchGeos = [];
+                for (p in 0...pitchCount) {
+                    var row = [];
+                    for (j in 0...pitchPoseCount) row.push(readPose());
+                    pitchGeos.push(row);
+                }
+                if (W3.modelGeo == null) {
+                    W3.modelGeo = [null, null, null, null, null, null];
+                    W3.modelMat = [null, null, null, null, null, null];
+                    W3.modelPitchGeo = [null, null, null, null, null, null];
+                    W3.modelPitchCount = [0, 0, 0, 0, 0, 0];
+                    W3.modelPitchStart = [24, 24, 24, 24, 24, 24];
+                    W3.modelPitchPoseCount = [0, 0, 0, 0, 0, 0];
+                    W3.bodies = new haxe.ds.StringMap();
+                }
                 W3.modelGeo[team] = geos;
                 W3.modelMat[team] = textured(img, true);
-                return 'ok ' + n;
+                W3.modelPitchGeo[team] = pitchGeos;
+                W3.modelPitchCount[team] = pitchCount;
+                W3.modelPitchStart[team] = pitchStart;
+                W3.modelPitchPoseCount[team] = pitchPoseCount;
+                return 'ok ' + n + ' poses, ' + pitchCount + ' pitch samples';
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
         });
-        createCallback('w3Body', function(id:String, team:Int, legs:Int, torso:Int, x:Float, y:Float, z:Float, dz:Float, yawLeg:Float, yawTorso:Float) {
+        createCallback('w3Body', function(id:String, team:Int, legs:Int, torso:Int, x:Float, y:Float, z:Float, dz:Float, yawLeg:Float, yawTorso:Float, pitch:Float) {
             var geos = W3.modelGeo[team];
             if (geos == null) return;
             var b = W3.bodies.get(id);
@@ -1518,7 +1543,7 @@ function W.createView()
                     var m = new Mesh(geos[0], W3.modelMat[team]);
                     m.bounds = new NullBounds(true);
                     W3.view.scene.addChild(m);
-                    b.parts.push({ m: m, pose: 0 });
+                    b.parts.push({ m: m, pose: 0, pitchIndex: -1 });
                 }
                 W3.bodies.set(id, b);
             }
@@ -1528,7 +1553,23 @@ function W.createView()
                 var part = b.parts[k];
                 if (poses[k] < 0) { part.m.visible = false; continue; }
                 part.m.visible = true;
-                if (part.pose != poses[k]) { part.m.geometry = geos[poses[k]]; part.pose = poses[k]; }
+                var selected:Dynamic = geos[poses[k]];
+                var pitchIndex = -1;
+                if (k == 1 && W3.modelPitchCount[team] > 0) {
+                    var pitchPose = -1;
+                    if (poses[k] >= W3.modelPitchStart[team] && poses[k] < W3.modelPitchStart[team] + 28) pitchPose = poses[k] - W3.modelPitchStart[team];
+                    else if (poses[k] >= 62 && poses[k] < 66) pitchPose = 28 + poses[k] - 62;
+                    if (pitchPose >= 0 && pitchPose < W3.modelPitchPoseCount[team]) {
+                        var pitchDegrees = Math.max(-15.0, Math.min(15.0, -pitch * 57.29578));
+                        pitchIndex = Std.int(Math.floor((pitchDegrees + 15.0) * (W3.modelPitchCount[team] - 1) / 30.0 + 0.5));
+                        selected = W3.modelPitchGeo[team][pitchIndex][pitchPose];
+                    }
+                }
+                if (part.pose != poses[k] || part.pitchIndex != pitchIndex) {
+                    part.m.geometry = selected;
+                    part.pose = poses[k];
+                    part.pitchIndex = pitchIndex;
+                }
                 part.m.x = x; part.m.y = z + (k == 1 ? dz : 0); part.m.z = -y;
                 part.m.rotationY = yaws[k] * 57.29578;
             }
@@ -1673,11 +1714,11 @@ end
 function W.blends() return MODELS3D and playerBlends end
 function W.hostageBlends() return MODELS3D and hostagesOk and hostageBlends end
 
-function W.soldier(slot, team, legs, torso, aimYaw, legYaw, dz, x, y, z, camX, camY)
+function W.soldier(slot, team, legs, torso, aimYaw, legYaw, dz, x, y, z, camX, camY, pitch)
     if not modelsTried then debugPrint('3D models: ' .. W.models3d('1')) end     -- on by default, billboards if the files are missing
     if MODELS3D then
         hide('L' .. slot) hide('T' .. slot)
-        w3Body('P' .. slot, team, legs, torso, x, y, z, dz, legYaw, aimYaw)
+        w3Body('P' .. slot, team, legs, torso, x, y, z, dz, legYaw, aimYaw, pitch or 0)
         return
     end
     local nx, ny = camX - x, camY - y
@@ -1697,7 +1738,7 @@ end
 function W.hostage(slot, skin, pose, yaw, x, y, z)
     if not modelsTried then debugPrint('3D models: ' .. W.models3d('1')) end
     if not (MODELS3D and hostagesOk) then return false end
-    w3Body('P' .. slot, 2 + skin, -1, pose, x, y, z, 0, yaw, yaw)
+    w3Body('P' .. slot, 2 + skin, -1, pose, x, y, z, 0, yaw, yaw, 0)
     return true
 end
 
@@ -1720,7 +1761,7 @@ function W.bomb(show, x, y, z, blink, dropped)
     if MODELS3D and bombModels == 2 then                    -- the real models: w_c4.mdl planted, w_backpack.mdl on the ground
         hide('c1') hide('c2')
         if not show then hide('c3') w3BodyHide('C4') return end
-        w3Body('C4', dropped and 5 or 4, -1, 0, x, y, z, 0, dropped and 0.6 or 0, 0)
+        w3Body('C4', dropped and 5 or 4, -1, 0, x, y, z, 0, dropped and 0.6 or 0, 0, 0)
         if blink and not dropped then
             quad('c3', 4, { x - 1.2, z + 6.8, -(y - 1.2), x + 1.2, z + 6.8, -(y - 1.2), x - 1.2, z + 6.8, -(y + 1.2), x + 1.2, z + 6.8, -(y + 1.2), 0, 0, 1, 1 })
         else hide('c3') end

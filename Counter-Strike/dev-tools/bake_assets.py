@@ -17,7 +17,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from goldsrc_mdl import Mdl, concat
+from goldsrc_mdl import Mdl, concat, slerp
 from goldsrc_raster import Canvas, mesh_triangles, clip_near
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -143,6 +143,8 @@ DEATH_SCALE = 0.68               # bodies lie flat, so death cells cover a wider
 WEAPONS = ['usp', 'ak47', 'm3', 'awp', 'glock18', 'deagle', 'mp5', 'm4a1', 'knife', 'hegrenade', 'flashbang', 'smokegrenade']
 TORSO_GUNS = ['usp', 'ak47', 'm3', 'awp']       # third-person weapon classes 0-3 (pistol, rifle, shotgun, sniper); 4 = knife, 5 = grenade
 DEATH_FRAMES = 5
+# Set by bake_meshes.py while it pre-bakes the GoldSrc pitch blend at each sample.
+PITCH_BAKE_DEGREES = 0.0
 TEAMS = {
     'ct': dict(model='player', stand='idle1', crouch='crouch_idle', run='run', walk='walk', crouchrun='crouchrun',
                jump='jump', deaths=['death1', 'head'], anim=['onehanded', 'ak47', 'shotgun', 'rifle'], extra=['knife', 'grenade'],
@@ -156,14 +158,36 @@ TEAMS = {
 # pose table (identical for both teams): legs, torso standing, torso crouched, deaths
 LEGS = [('stand', 1), ('crouch', 1), ('jump', 2), ('run', 8), ('crouchrun', 6), ('walk', 6)]
 
-def seq_blend(m, seq, frame):
-    """Level aim: the middle of GoldSrc's pitch blends."""
+def _blend_poses(m, seq, frame, first, second, amount):
+    p0, q0 = m.pose(seq, frame, first)
+    p1, q1 = m.pose(seq, frame, second)
+    t = max(0.0, min(1.0, float(amount)))
+    return p0*(1.0-t) + p1*t, slerp(q0, q1, t)
+
+def seq_blend(m, seq, frame, pitch_degrees=0.0):
+    """GoldSrc/CS player pitch blending, with the torso yaw axis held at centre.
+
+    GoldSrc network pitch is positive down; PEO's gameplay pitch is positive up.
+    CS 9-way MDLs store three yaw columns by three pitch rows. Since PEO applies
+    torso yaw as a separate entity transform, we blend the central column 1/4/7.
+    """
     n = seq['blends']
-    if n == 9: return m.pose(seq, frame, 4)
+    gold_pitch = -float(pitch_degrees)
+    raw_pitch = gold_pitch * 3.0
+    if n == 9:
+        # CS's 9-way player path (CalculatePitchBlend) uses a fixed +/-45
+        # blend range after multiplying entity pitch by three.
+        blend = max(0.0, min(255.0, 255.0 * (45.0 - raw_pitch) / 90.0))
+        if blend <= 127.0:
+            return _blend_poses(m, seq, frame, 1, 4, (blend * 2.0) / 255.0)
+        return _blend_poses(m, seq, frame, 4, 7, ((blend - 127.0) * 2.0) / 255.0)
     if n == 2:
-        a, b = m.pose(seq, frame, 0), m.pose(seq, frame, 1)
-        q = np.where((a[1]*b[1]).sum(1, keepdims=True) < 0, -b[1], b[1]) + a[1]
-        return (a[0] + b[0])/2, q/np.linalg.norm(q, axis=1, keepdims=True)
+        start = float(seq.get('blendstart', (-45.0, 0.0))[0])
+        end = float(seq.get('blendend', (45.0, 0.0))[0])
+        if abs(end - start) < 0.1:
+            start, end = -45.0, 45.0
+        blend = max(0.0, min(255.0, 255.0 * (raw_pitch - start) / (end - start)))
+        return _blend_poses(m, seq, frame, 0, 1, blend / 255.0)
     return m.pose(seq, frame)
 
 def leg_bones(m):
@@ -219,7 +243,7 @@ def bake_team(key, cfg):
     pelvis = next(i for i, b in enumerate(m.bones) if b[0] == 'Bip01 Pelvis')
 
     def bones_for(seqname, frame):
-        return m.world(*seq_blend(m, m.seq(seqname), frame))
+        return m.world(*seq_blend(m, m.seq(seqname), frame, 0.0))
 
     def pelvis_height(bones, origin): return bones[pelvis][2, 3] + origin
 
@@ -243,7 +267,7 @@ def bake_team(key, cfg):
 
     def torso(seqname, frame, weapon, ref, origin):
         """Upper body of `seqname` on the reference pelvis, with the p_ weapon bone-merged into the hands."""
-        pos, q = seq_blend(m, m.seq(seqname), frame)
+        pos, q = seq_blend(m, m.seq(seqname), frame, PITCH_BAKE_DEGREES)
         own = m.world(pos, q)
         # move the whole upper body so its spine root sits where the reference pose has it
         delta = ref[pelvis][:2, 3] - own[pelvis][:2, 3]

@@ -4749,7 +4749,7 @@ function V.drawMap()
                 legYaw = s.legYawS
             end
             s.legYawOn = legs >= 0
-            BSP.soldier(slots, s.team, legs, torso, s.ang, legYaw, dz, s.x, s.y, s.jumpZ, ct.x, ct.y)
+            BSP.soldier(slots, s.team, legs, torso, s.ang, legYaw, dz, s.x, s.y, s.jumpZ, ct.x, ct.y, s.pitch or 0)
             slots = slots + 1
         end
     end

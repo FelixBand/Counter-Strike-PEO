@@ -28,11 +28,15 @@ class Mdl:
             nframes = struct.unpack_from('<i', d, s+56)[0]
             motiontype, motionbone = struct.unpack_from('<2i', d, s+68)
             nblend, animi = struct.unpack_from('<2i', d, s+120)
+            blendtype = struct.unpack_from('<2i', d, s+128)
+            blendstart = struct.unpack_from('<2f', d, s+136)
+            blendend = struct.unpack_from('<2f', d, s+144)
             events = []
             for e in range(nev):
                 frame, ev, typ = struct.unpack_from('<3i', d, evi + e*76)
                 events.append((frame, ev, _s(d[evi+e*76+12:evi+e*76+76])))
             self.seqs.append(dict(name=name, fps=fps, frames=nframes, blends=nblend, anim=animi,
+                                  blendtype=blendtype, blendstart=blendstart, blendend=blendend,
                                   events=sorted(events), motiontype=motiontype, motionbone=motionbone))
         self.textures = []
         for i in range(ntex):
@@ -132,7 +136,7 @@ class Mdl:
         p0, q0 = self.channels(seq, f0, blend)
         if t < 1e-6 or f1 == f0: return p0, q0
         p1, q1 = self.channels(seq, f1, blend)
-        return p0*(1-t) + p1*t, nlerp(q0, q1, t)
+        return p0*(1-t) + p1*t, slerp(q0, q1, t)
 
     def world(self, pos, quat, merge=None):
         """Bone matrices (3x4). merge: {bone name: matrix} overrides, as in StudioMergeBones."""
@@ -154,6 +158,18 @@ def nlerp(a, b, t):
     b = np.where((a*b).sum(-1, keepdims=True) < 0, -b, b)
     q = a*(1-t) + b*t
     return q / np.linalg.norm(q, axis=-1, keepdims=True)
+
+def slerp(a, b, t):
+    """GoldSrc-style shortest-arc quaternion interpolation, vectorized over bones."""
+    dot = (a*b).sum(-1, keepdims=True)
+    b = np.where(dot < 0, -b, b)
+    dot = np.clip(np.abs(dot), 0.0, 1.0)
+    theta = np.arccos(dot)
+    sin_theta = np.sin(theta)
+    den = np.where(np.abs(sin_theta) < 1e-8, 1.0, sin_theta)
+    q = (np.sin((1.0-t)*theta)*a + np.sin(t*theta)*b) / den
+    q = np.where(dot > 0.9995, nlerp(a, b, t), q)
+    return q / np.maximum(np.linalg.norm(q, axis=-1, keepdims=True), 1e-12)
 
 def quat_matrix(q, p):
     x, y, z, w = q
