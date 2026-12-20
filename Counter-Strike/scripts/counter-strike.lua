@@ -21,7 +21,7 @@ local SHIP_R = 16                     -- half width of the CS player hull
 local MAX_HP = 100
 -- match rules. 0 = no limit: the "song" is only a place to run the script in, so a match goes on until a limit is hit or everyone
 -- leaves. The host can change them with /mp_maxrounds /mp_winlimit /mp_timelimit /mp_roundtime /mp_freezetime /mp_startmoney.
-local CFG = { freeze = 5, round = 105, maxRounds = 0, winLimit = 0, timeLimit = 0, startMoney = 800, buyTime = 20 }
+local CFG = { freeze = 5, round = 105, maxRounds = 0, winLimit = 5, timeLimit = 0, startMoney = 800, buyTime = 20 }
 local OVER_MS = 4500
 MAX_MONEY = 16000
 local BOMB_MS = 35000
