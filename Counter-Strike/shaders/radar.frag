@@ -25,6 +25,6 @@ void main() {
     float cone = (1.0 - smoothstep(0.55, 0.85, abs(ang))) * (1.0 - smoothstep(0.1, 0.8, r));
     col.rgb += vec3(0.11) * cone * col.a;
     float rim = smoothstep(0.945, 0.96, r);                                // a light ring around it
-    col = mix(col, vec4(0.78, 0.82, 0.78, 1.0), rim);
+    col = mix(col, vec4(0.20, 0.22, 0.20, 1.0), rim); // dark charcoal minimap border
     gl_FragColor = col * edge;
 }

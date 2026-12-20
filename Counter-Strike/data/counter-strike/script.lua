@@ -3592,7 +3592,6 @@ function onCreatePost()
             tint('csMMme', 'FFFFFF')
             setProperty('csMMme.x', MM_X + V.radarD / 2 - 5)
             setProperty('csMMme.y', MM_Y + V.radarD / 2 - 5)
-            mkText('csMMN', 'N', 0, 0, 16, 13, 'FFFFFF', 'center')
         else
             makeLuaSprite('csRadar', BSP.radarImage, MM_X, MM_Y)
             setObjectCamera('csRadar', 'other')
@@ -4445,8 +4444,6 @@ local function updateRadar()
             end
         end
     end
-    setProperty('csMMN.x', cx - ca * (half - 11) - 8)               -- north, turning round the rim as you turn
-    setProperty('csMMN.y', cy + sa * (half - 11) - 7)
 end
 
 -- CHudAmmo::DrawCrosshair: the gap grows when moving, jumping and firing, and shrinks when crouched
