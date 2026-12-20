@@ -1081,6 +1081,7 @@ local function startRound()               -- everyone back to their spawn, full 
     for _, b in ipairs(tracers) do b.active = false end
     nades, smokes = {}, {}
     resetHostages()
+    if BSP and BSP.doorReset then BSP.doorReset() end
     V.blindUntil, V.nade, V.nadeSpawned, V.buy = 0, nil, false, nil
     -- weapons: everybody starts a match with a pistol and the starting money; the dead lose their gear, survivors keep it
     for _, s in ipairs(order) do
@@ -2365,6 +2366,15 @@ function AI.update(b, dt)
         AI.applyLook(b, dt)
         return
     end
+    a.uT = (a.uT or 0) + dt                                     -- walking but going nowhere: press E on a button / use-only door
+    if BSP and BSP.use and a.uT >= 0.6 then
+        a.uT = 0
+        if (b.wx ~= 0 or b.wy ~= 0) and a.ux and AI.d2(b.x, b.y, a.ux, a.uy) < 36 then
+            local kind, id = BSP.use(b.x, b.y, b.jumpZ + EYE_STAND, atan2(b.wy, b.wx), b)
+            if kind and online then net('O|U|' .. kind .. '|' .. id .. '|' .. b.sid) end
+        end
+        a.ux, a.uy = b.x, b.y
+    end
     a.sT = (a.sT or 0) + dt                                     -- stuck? first avoid the area, then give the step up
     if a.sT >= 2.5 then
         a.sT = 0
@@ -3119,6 +3129,14 @@ local function handleNet(sid, body)
             if tonumber(v[3]) and tonumber(v[4]) and not bomb.carrier then
                 bomb.dropped = { x = tonumber(v[3]), y = tonumber(v[4]), z = tonumber(v[5]) or 0 }
             elseif bomb.carrier then bomb.dropped = nil end
+        end
+    elseif kind == 'O' then                               -- doors: somebody pressed E / the host's snapshot of every door
+        if BSP and BSP.doorApply then
+            if v[1] == 'S' then
+                if sid == authoritySid() then BSP.doorApply(v[2]) end
+            elseif v[1] == 'U' then
+                BSP.useById(v[2], v[3], ships[v[4] or sid] or ships[sid])
+            end
         end
     elseif kind == 'D' then
         defuseBomb()
@@ -3910,6 +3928,10 @@ local function updateMe(dt, live, frozen)
             playCsSound('cstrike/weapons/clipin1')
         end
     end
+    if me.alive and BSP and BSP.use and tapped('E') and not (game.mode == 'hostage' and me.team == 1 and nearestHostage(me.x, me.y, me.jumpZ, 110)) then
+        local kind, id = BSP.use(me.x, me.y, me.jumpZ + (me.duck and EYE_DUCK or EYE_STAND), me.ang, me)      -- doors, buttons
+        if kind then net('O|U|' .. kind .. '|' .. id .. '|' .. me.sid) end
+    end
     local holding = down('E')
     local hasBomb = bomb.carrier == me.sid or not BSP
     if live and me.alive and bomb.carrier == me.sid and tapped('G') then
@@ -4015,6 +4037,9 @@ end
 local function updateWorld(dt)
     updateBombItem()
     local botHost = isBotAuthority()
+    if BSP and BSP.doorTick then                                -- doors, buttons, triggers; we move the bodies we simulate ourselves
+        BSP.doorTick(dt, order, function(s) return s == me or (s.isBot and botHost) end)
+    end
     if botHost and BSP and not CHEATS.botStop then AI.tick(dt) end
     local k = min(1, dt * 14)
     for _, s in ipairs(order) do
@@ -4356,6 +4381,10 @@ local function updateNetwork(dt)
     end
     timers.team = timers.team + dt
     if timers.team >= 1 then timers.team = 0 syncTeams() end
+    if BSP and BSP.doorSnapshot and authoritySid() == meSid then
+        timers.doors = (timers.doors or 0) + dt
+        if timers.doors >= 2 then timers.doors = 0 net('O|S|' .. BSP.doorSnapshot()) end
+    end
     timers.seen = timers.seen + dt
     if timers.seen >= 1 then
         timers.seen = 0

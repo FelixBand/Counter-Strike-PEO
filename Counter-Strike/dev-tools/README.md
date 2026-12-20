@@ -105,6 +105,15 @@ Used on every BSP map; the old tile map keeps the simple bot (`legacyBot`). One 
   regenerates just that file). CS 1.6 nav files carry no ladders, so each ladder is joined to the nav areas at its two ends and
   bots path over it. Players walk into a ladder facing it: W climbs up when you look up and down when you look down, S reverses,
   Space jumps off. Ladders whose top has no standable spot are for players only.
+
+- **Doors, buttons, triggers**: `func_door` (sliding, incl. elevators with angle -1/-2) and `func_door_rotating` (swinging about their
+  `origin`) are no longer baked into the static map. `mesh.txt` tags their geometry with a door id (4th header field, vertices relative to
+  the door's origin) and `world.txt` gets `@doors` (hull heads, pivot, travel, speed, wait, flags, sweep and rest boxes, name/target) and
+  `@usables` (`func_button` and `trigger_multiple/once` that lead to a door). `--mesh-only` rewrites just those two files and keeps the
+  atlases. In game: doors without a name open when touched, `use only` doors and buttons open with E, named doors are opened by their
+  button/trigger, `wait` closes them (-1 stays open), a door that hits somebody reverses, elevators carry whoever stands on them, bots
+  use buttons when they get stuck. Every client simulates the doors itself; E presses go over the network (`O|U|...`) and the host sends a
+  snapshot every 2 s (`O|S|...`) to correct drift. Not done: door sounds, shoot-to-open doors, `multi_manager` chains (de_torn's pillar), pushables.
 - **Bots are the host's**: `/bot_add [n] [ct|t]`, `/bot_kick [ct|t|all]`, `/bot_stop [0|1]`, `/bot_status`, `/bot_difficulty 0-3`,
   `/bot_info`. The room's host simulates them and sends snapshots, shots, grenades and deaths to everybody else.
 - Known limits: no VIP logic, hostages cannot be shot.

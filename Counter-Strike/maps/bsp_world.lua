@@ -86,6 +86,7 @@ local function check(num, f1, f2, x1, y1, z1, x2, y2, z2)
     return false
 end
 
+local D = { list = {}, byName = {}, buttons = {}, pending = {} }       -- doors, buttons, triggers (see ===== doors below)
 local models = sec.models                                  -- world first, then solid brush entities (crates that break...)
 local MARGIN = { [0] = 1, [1] = 40, [3] = 24 }
 
@@ -111,6 +112,27 @@ local function trace(hull, x1, y1, z1, x2, y2, z2)
             end
         end
     end
+    local ds = D.list                                       -- doors: traced in their own space, where the brush model is at rest
+    for i = 1, #ds do
+        local d = ds[i]
+        if not d.passable and hix > d.bx0 - m and lox < d.bx1 + m and hiy > d.by0 - m and loy < d.by1 + m and hiz > d.bz0 - 48
+                and loz < d.bz1 + 48 then
+            local cx, cy, cz, cr, sr, tx, ty = d.cx, d.cy, d.cz, d.cr, d.sr, d.tx, d.ty
+            local ax, ay, bx, by = x1 - cx, y1 - cy, x2 - cx, y2 - cy
+            head = d.h[hull + 1]
+            tr = { fraction = 1, x = x2, y = y2, z = z2, nx = 0, ny = 0, nz = 0, startsolid = false, allsolid = true }
+            check(head, 0, 1, cr * ax + sr * ay + tx, -sr * ax + cr * ay + ty, z1 - cz, cr * bx + sr * by + tx,
+                -sr * bx + cr * by + ty, z2 - cz)
+            if tr.startsolid then best.startsolid = true end
+            if tr.allsolid then
+                best.allsolid, best.fraction, best.x, best.y, best.z = true, 0, x1, y1, z1
+            elseif tr.fraction < best.fraction then
+                local f = tr.fraction
+                best.fraction, best.x, best.y, best.z = f, x1 + (x2 - x1) * f, y1 + (y2 - y1) * f, z1 + (z2 - z1) * f
+                best.nx, best.ny, best.nz = cr * tr.nx - sr * tr.ny, sr * tr.nx + cr * tr.ny, tr.nz
+            end
+        end
+    end
     return best
 end
 W.trace = trace
@@ -128,6 +150,278 @@ function W.floorUnder(x, y, z)                             -- height of the grou
     local t = trace(0, x, y, z + 8, x, y, z - 2000)
     return t.z
 end
+
+-- ===== doors, buttons and trigger volumes (func_door, func_door_rotating, func_button, trigger_multiple / once) =============
+-- Every door is a brush model with its own clip hulls (@doors in world.txt). It is traced in its own space: the point is moved
+-- back by the door's current offset and turned back by its angle, so a swinging or sliding door collides like the real thing.
+-- The game script calls W.doorTick every frame and W.use when a body presses E; the result is the same on every client because
+-- touches come from positions everybody can see, and the host's door snapshot (W.doorSnapshot) corrects any drift.
+local function bit(v, b) return floor(v / b) % 2 == 1 end
+local TOUCH, USE_REACH = 18, 72
+
+function D.place(d)
+    local p = d.p
+    d.cx, d.cy, d.cz = d.px + d.mx * p, d.py + d.my * p, d.pz + d.mz * p
+    d.rot = d.kind == 1 and p * d.phiOpen or 0
+    d.cr, d.sr = cos(d.rot), sin(d.rot)
+    d.moved = true
+end
+
+function D.reset()
+    for _, d in ipairs(D.list) do
+        d.startOpen = bit(d.flags, 1) and d.kind ~= 2
+        d.p, d.state, d.sign, d.timer = d.startOpen and 1 or 0, d.startOpen and 2 or 0, 1, nil
+        d.noTimer = d.startOpen
+        d.phiOpen = -math.rad(d.turn)
+        D.place(d)
+    end
+    for _, b in ipairs(D.buttons) do b.cd, b.fired = 0, false end
+    D.pending = {}
+end
+
+for i, r in ipairs(sec.doors or {}) do
+    local d = { id = i, kind = r[1], h = { r[2], r[3], r[4], r[5] }, px = r[6], py = r[7], pz = r[8], tx = r[9], ty = r[10],
+        mx = r[11], my = r[12], mz = r[13], turn = r[14], speed = max(1, r[15]), wait = r[16], flags = r[17],
+        bx0 = r[18], by0 = r[19], bz0 = r[20], bx1 = r[21], by1 = r[22], bz1 = r[23],
+        rx0 = r[24], ry0 = r[25], rz0 = r[26], rx1 = r[27], ry1 = r[28], rz1 = r[29], name = r[30], target = r[31] }
+    d.passable = bit(d.flags, 8)                                                     -- curtains: you walk straight through
+    d.len = d.kind == 1 and abs(d.turn) or sqrt(d.mx * d.mx + d.my * d.my + d.mz * d.mz)
+    d.radius = (d.bx1 - d.bx0) / 2
+    d.vertical = d.kind == 0 and d.mz ~= 0
+    d.touches = d.kind ~= 2 and d.name == '-' and not bit(d.flags, 256)             -- no name and not "use only": opens when touched
+    d.useOnly = d.kind ~= 2 and bit(d.flags, 256)
+    D.list[i] = d
+    if d.name ~= '-' then D.byName[d.name] = D.byName[d.name] or {}; table.insert(D.byName[d.name], d) end
+end
+for i, r in ipairs(sec.usables or {}) do
+    local b = { id = i, kind = r[1], x0 = r[2], y0 = r[3], z0 = r[4], x1 = r[5], y1 = r[6], z1 = r[7], flags = r[8], wait = r[9],
+        delay = r[10], name = r[11], target = r[12], cd = 0, fired = false }
+    b.touch = b.kind == 2 or bit(b.flags, 256)
+    D.buttons[i] = b
+end
+D.reset()
+
+-- the door's box right now (rest box moved by the open fraction); rotating doors: a circle round the pivot, read by the callers
+local function doorBox(d)
+    local p = d.p
+    return d.rx0 + d.mx * p, d.ry0 + d.my * p, d.rz0 + d.mz * p, d.rx1 + d.mx * p, d.ry1 + d.my * p, d.rz1 + d.mz * p
+end
+
+local function near(d, x, y, z, margin)                    -- is a body (feet at z, 72 tall) touching the door?
+    local x0, y0, z0, x1, y1, z1 = doorBox(d)
+    if z + 72 < z0 - 2 or z > z1 + 2 then return false end
+    if d.kind == 1 then
+        local dx, dy = x - d.px, y - d.py
+        local r = d.radius + margin
+        return dx * dx + dy * dy < r * r
+    end
+    return x > x0 - margin and x < x1 + margin and y > y0 - margin and y < y1 + margin
+end
+
+local function inBox(b, x, y, z, margin)
+    return x > b.x0 - margin and x < b.x1 + margin and y > b.y0 - margin and y < b.y1 + margin and z + 72 > b.z0 and z < b.z1 + 2
+end
+
+function D.open(d, who)                                    -- DoorActivate: open, or extend the wait, or (toggle doors) close
+    if d.kind == 2 then return end
+    if d.state == 1 then return end
+    if d.state == 2 then
+        if d.noTimer or bit(d.flags, 32) then d.state, d.noTimer = 3, false
+        elseif d.wait >= 0 then d.timer = d.wait end
+        return
+    end
+    if d.state == 0 then
+        d.sign = 1
+        if d.kind == 1 and who and not bit(d.flags, 16) then       -- swing away from whoever opened it
+            local vx, vy = who.x - d.px, who.y - d.py
+            local fx, fy = cos(who.ang or 0), sin(who.ang or 0)
+            if vx * fy - vy * fx > 0 then d.sign = -1 end
+        end
+        d.phiOpen = -math.rad(d.turn) * d.sign
+    end
+    d.state = 1                                            -- closed or closing: (re)open
+end
+
+function D.fire(name, who)
+    for _, d in ipairs(D.byName[name] or {}) do D.open(d, who) end
+end
+
+local function push(b, who, delay)
+    if delay > 0 then D.pending[#D.pending + 1] = { t = delay, name = b.target, who = who }
+    else D.fire(b.target, who) end
+end
+
+function D.press(b, who)                                   -- a button or trigger goes off
+    if b.cd > 0 or b.fired then return false end
+    if b.wait < 0 then b.fired = true else b.cd = max(b.wait, 0.05) end
+    push(b, who, b.delay)
+    return true
+end
+
+-- E: the closest button or use-only door in front of you. Returns kind ('B' button, 'D' door) and its id, for the network
+function D.use(x, y, eyeZ, yaw, who)
+    local best, bk, bd = nil, nil, USE_REACH
+    local fx, fy = cos(yaw or 0), sin(yaw or 0)
+    local function consider(kind, id, x0, y0, z0, x1, y1, z1, cx, cy)
+        local dx, dy, dz = max(x0 - x, 0, x - x1), max(y0 - y, 0, y - y1), max(z0 - eyeZ, 0, eyeZ - z1)
+        local dist = sqrt(dx * dx + dy * dy + dz * dz)
+        if dist >= bd then return end
+        local ux, uy = cx - x, cy - y
+        local len = sqrt(ux * ux + uy * uy)
+        if dist > 24 and len > 1 and (ux * fx + uy * fy) / len < 0.3 then return end          -- behind you
+        best, bk, bd = id, kind, dist
+    end
+    for _, b in ipairs(D.buttons) do
+        if b.kind == 1 and not b.touch and b.cd <= 0 and not b.fired then
+            consider('B', b.id, b.x0, b.y0, b.z0, b.x1, b.y1, b.z1, (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2)
+        end
+    end
+    for _, d in ipairs(D.list) do
+        if d.useOnly then
+            if d.kind == 1 then
+                consider('D', d.id, d.px - d.radius, d.py - d.radius, d.rz0, d.px + d.radius, d.py + d.radius, d.rz1, d.px, d.py)
+            else
+                local x0, y0, z0, x1, y1, z1 = doorBox(d)
+                consider('D', d.id, x0, y0, z0, x1, y1, z1, (x0 + x1) / 2, (y0 + y1) / 2)
+            end
+        end
+    end
+    if not best then return nil end
+    D.useById(bk, best, who)
+    return bk, best
+end
+
+function D.useById(kind, id, who)                          -- also the receiving end of another player's E
+    id = tonumber(id)
+    if kind == 'B' then
+        local b = D.buttons[id]
+        if b then D.press(b, who) end
+    elseif kind == 'D' then
+        local d = D.list[id]
+        if d then D.open(d, who) end
+    end
+end
+
+-- does the door's hull contain this body right now?
+local function hits(d, s)
+    if d.passable then return false end
+    local hull, half = 1, 36
+    if s.hullDuck then hull, half = 3, 18 end
+    local qx, qy = s.x - d.cx, s.y - d.cy
+    local px, py, pz = d.cr * qx + d.sr * qy + d.tx, -d.sr * qx + d.cr * qy + d.ty, s.jumpZ + half - d.cz
+    return solidContents(contentsAt(clipTree, d.h[hull + 1], px, py, pz))
+end
+
+function D.tick(dt, bodies, own)
+    if #D.list + #D.buttons == 0 then return end
+    local alive = {}
+    for _, s in ipairs(bodies) do if s.alive then alive[#alive + 1] = s end end
+    -- buttons and trigger volumes
+    for _, b in ipairs(D.buttons) do
+        if b.cd > 0 then b.cd = b.cd - dt end
+        if b.touch and b.cd <= 0 and not b.fired then
+            for _, s in ipairs(alive) do
+                if inBox(b, s.x, s.y, s.jumpZ, b.kind == 1 and 20 or 0) then D.press(b, s) break end
+            end
+        end
+    end
+    for i = #D.pending, 1, -1 do
+        local q = D.pending[i]
+        q.t = q.t - dt
+        if q.t <= 0 then table.remove(D.pending, i) D.fire(q.name, q.who) end
+    end
+    -- doors
+    for _, d in ipairs(D.list) do
+        if d.touches and d.state ~= 1 and (d.state ~= 2 or d.wait >= 0) then
+            for _, s in ipairs(alive) do
+                if near(d, s.x, s.y, s.jumpZ, TOUCH) then D.open(d, s) break end
+            end
+        end
+        local old = d.p
+        if d.state == 2 then
+            if d.timer and not d.noTimer then
+                d.timer = d.timer - dt
+                if d.timer <= 0 then d.state, d.timer = 3, nil end
+            end
+        elseif d.state == 1 or d.state == 3 then
+            local step = d.len > 0 and d.speed * dt / d.len or 1
+            local oldTop = select(6, doorBox(d))
+            local riders = {}
+            if d.vertical then
+                local x0, y0, z0, x1, y1, z1 = doorBox(d)
+                for _, s in ipairs(alive) do
+                    if own(s) and s.onGround and s.jumpZ > z1 - 26 and s.jumpZ < z1 + 6 and s.x > x0 - 8 and s.x < x1 + 8 and s.y > y0 - 8
+                            and s.y < y1 + 8 then riders[#riders + 1] = s end
+                end
+            end
+            d.p = d.state == 1 and min(1, d.p + step) or max(0, d.p - step)
+            D.place(d)
+            local lift = select(6, doorBox(d)) - oldTop
+            for _, s in ipairs(riders) do s.jumpZ = s.jumpZ + lift end
+            local blocked = false
+            for _, s in ipairs(alive) do
+                local rider = false
+                for _, r in ipairs(riders) do if r == s then rider = true end end
+                if not rider and hits(d, s) then blocked = true break end
+            end
+            if blocked then                                -- somebody is in the way: back off and go the other way
+                d.p = old
+                D.place(d)
+                d.state = d.state == 1 and 3 or 1
+            elseif d.p >= 1 then
+                d.p, d.state = 1, 2
+                d.timer = (d.wait >= 0) and d.wait or nil
+                D.place(d)
+            elseif d.p <= 0 then
+                d.p, d.state = 0, 0
+                D.place(d)
+            end
+        end
+    end
+    if type(_G.w3Door) == 'function' then
+        for _, d in ipairs(D.list) do
+            if d.moved then
+                d.moved = false
+                w3Door(d.id, d.cx, d.cz, -d.cy, math.deg(d.rot))
+            end
+        end
+    end
+end
+
+function D.snapshot()
+    local out = {}
+    for _, d in ipairs(D.list) do
+        if d.kind ~= 2 then out[#out + 1] = string.format('%d:%d:%.2f:%d', d.id, d.state, d.p, d.sign) end
+    end
+    return table.concat(out, ',')
+end
+
+function D.apply(str)                                      -- the host's view of every door (sent every 2 s)
+    for item in string.gmatch(str or '', '[^,]+') do
+        local id, st, p, sg = string.match(item, '(%d+):(%d):([%d%.]+):(-?%d)')
+        local d = D.list[tonumber(id or 0)]
+        if d then
+            st, p, sg = tonumber(st), tonumber(p), tonumber(sg)
+            if st ~= d.state or abs(p - d.p) > 0.12 then
+                d.state, d.p, d.sign = st, p, sg
+                d.phiOpen = -math.rad(d.turn) * sg
+                d.noTimer = false
+                if st == 2 and d.wait >= 0 then d.timer = d.wait end
+                D.place(d)
+            end
+        end
+    end
+end
+
+function D.draw()                                          -- put every door mesh where it belongs (after the view exists)
+    if type(_G.w3Door) ~= 'function' then return end
+    for _, d in ipairs(D.list) do d.moved = false w3Door(d.id, d.cx, d.cz, -d.cy, math.deg(d.rot)) end
+end
+
+W.doors = D
+D.drawAll = D.draw
+W.doorTick, W.use, W.doorReset, W.doorSnapshot, W.doorApply = D.tick, D.use, D.reset, D.snapshot, D.apply
+W.useById = D.useById
 
 -- ===== player movement (pm_shared) ===========================================================================================
 local function hullOf(s) if s.hullDuck then return 3, 18 end return 1, 36 end
@@ -829,7 +1123,7 @@ function W.createView()
     addHaxeLibrary('NullBounds', 'away3d.bounds')
     addHaxeLibrary('BoundingSphere', 'away3d.bounds')
     runHaxeCode([==[
-        var W3 = { quads: new haxe.ds.StringMap() };
+        var W3 = { quads: new haxe.ds.StringMap(), doors: new haxe.ds.IntMap() };
         game.variables.set('w3', W3);
 
         function subGeometry(v, idx) {
@@ -870,7 +1164,7 @@ function W.createView()
                     for (f in lines[2 + k * 3].split(' ')) v.push(Std.parseFloat(f));
                     var ix = [];
                     for (f in lines[3 + k * 3].split(' ')) ix.push(Std.parseInt(f));
-                    data.meshes.push({ tex: Std.parseInt(h[0]), v: v, i: ix });
+                    data.meshes.push({ tex: Std.parseInt(h[0]), v: v, i: ix, door: h.length > 3 ? Std.parseInt(h[3]) : 0 });
                 }
                 log += 'parsed ' + n + ' meshes; ';
                 var group = new FlxGroup3D();
@@ -895,6 +1189,11 @@ function W.createView()
                 for (m in data.meshes) {
                     var made = mesh(m.v, m.i, m.tex < 0 ? sky : pages[Std.int(m.tex)]);
                     W3.world.push(made.mesh);
+                    if (m.door > 0) {                              // a door: its vertices are relative to its origin, w3Door places it
+                        var list = W3.doors.get(m.door);
+                        if (list == null) { list = []; W3.doors.set(m.door, list); }
+                        list.push(made.mesh);
+                    }
                     made.mesh.bounds = new NullBounds(true);      // never frustum-cull the map (see /cull)
                     if (m.tex < 0) { made.mesh.visible = false; W3.skyMeshes.push(made.mesh); }   // the clear colour is the sky
                 }
@@ -1079,6 +1378,11 @@ function W.createView()
             var b = W3.bodies.get(id);
             if (b != null) { b.parts[0].m.visible = false; b.parts[1].m.visible = false; }
         });
+        createCallback('w3Door', function(id:Int, x:Float, y:Float, z:Float, rot:Float) {
+            var list = W3.doors.get(id);
+            if (list == null) return;
+            for (m in list) { m.x = x; m.y = y; m.z = z; m.rotationY = rot; }
+        });
         createCallback('w3Sky', function(on:Bool) {
             for (m in W3.skyMeshes) m.visible = on;
         });
@@ -1100,7 +1404,7 @@ function W.createView()
     if type(w3Init) ~= 'function' then return 'the 3D setup script did not run' end
     local result = w3Init(name, meshText)
     debugPrint('3D view: ' .. tostring(result))
-    if type(result) == 'string' and string.sub(result, 1, 2) == 'ok' then return '', result end
+    if type(result) == 'string' and string.sub(result, 1, 2) == 'ok' then W.doors.drawAll() return '', result end
     return tostring(result)
 end
 

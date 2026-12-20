@@ -18,6 +18,7 @@ PAGE = 4096
 SKY_COLOR = (150, 176, 205)
 INVISIBLE = {'aaatrigger', 'clip', 'null', 'origin', 'hint', 'skip', 'bevel'}
 SOLID_ENTS = {'func_wall', 'func_breakable', 'func_door', 'func_door_rotating', 'func_button', 'func_pushable'}
+DOOR_ENTS = {'func_door', 'func_door_rotating'}
 DRAWN_ENTS = SOLID_ENTS | {'func_illusionary', 'func_water'}
 FALLBACK = {'black': (0, 0, 0), 'white': (235, 232, 215)}
 
@@ -181,22 +182,25 @@ def bake_face(bsp, face, density):
 
 
 def build_mesh(bsp, textures, ox, oy, max_pages):
-    drawn = [(0, True)]
+    drawn = [(0, 0)]                                           # (model, door id; 0 = part of the static map)
+    door_of = {int(e['model'][1:]): n for n, e in door_entities(bsp)}
     for e in bsp.entities:
         m = e.get('model', '')
         if m.startswith('*') and e.get('classname') in DRAWN_ENTS:
-            drawn.append((int(m[1:]), False))
-    faces, sky = [], []
-    for model, _ in drawn:
+            drawn.append((int(m[1:]), door_of.get(int(m[1:]), 0)))
+    faces, fdoor, sky = [], [], []
+    for model, door in drawn:
         first, num = bsp.models[model][14], bsp.models[model][15]
         for f in bsp.faces[first:first + num]:
             name = textures[bsp.texinfo[f[4]][8]][0]
             if name in INVISIBLE:
                 continue
             if name == 'sky':
-                sky.append(bsp.face_points(f))
+                if not door:
+                    sky.append(bsp.face_points(f))
                 continue
             faces.append(Face(bsp, f, textures))
+            fdoor.append(door)
 
     density = 1.0
     while True:
@@ -208,10 +212,10 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
     print(f'  {len(faces)} faces, {pages} atlas page(s), {density:.2f} atlas pixels per texel')
 
     atlases = [np.zeros((PAGE, PAGE, 4), np.uint8) for _ in range(pages)]
-    buffers = [[] for _ in range(pages)]                       # (vertices, indices) chunks
+    buffers = {}                                               # (page, door) -> [(vertices, indices)] chunks
 
-    def add(page, verts):                                      # verts: list of 13 floats each, a convex polygon fan
-        chunks = buffers[page]
+    def add(page, door, verts):                                # verts: list of 13 floats each, a convex polygon fan
+        chunks = buffers.setdefault((page, door), [])
         if not chunks or len(chunks[-1][0]) // 13 + len(verts) > 20000:
             chunks.append(([], []))
         v, idx = chunks[-1]
@@ -221,7 +225,7 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
         for k in range(1, len(verts) - 1):
             idx.extend((base, base + k, base + k + 1))
 
-    for face, (page, x, y) in zip(faces, places):
+    for face, door, (page, x, y) in zip(faces, fdoor, places):
         tile = bake_face(bsp, face, density)
         h, w = tile.shape[:2]
         atlases[page][y:y + h, x:x + w] = tile
@@ -230,9 +234,11 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
             u = (x + 1 + (st[0] - face.lo[0]) * density) / PAGE
             v = (y + 1 + (st[1] - face.lo[1]) * density) / PAGE
             # world space for the renderer: X = port x, Y = up, Z = -port y
-            rows.append([round(float(p[0] + ox), 2), round(float(p[2]), 2), round(float(p[1] - oy), 2),
+            # a door's vertices are relative to its origin (the game places and turns the mesh, see @doors)
+            sx, sy = (0, 0) if door else (ox, oy)
+            rows.append([round(float(p[0] + sx), 2), round(float(p[2]), 2), round(float(p[1] - sy), 2),
                          0, 1, 0, 1, 0, 0, round(u, 6), round(v, 6), 0, 0])
-        add(page, rows)
+        add(page, door, rows)
     sky_chunks = [([], [])]
     for pts in sky:
         v, idx = sky_chunks[-1]
@@ -242,7 +248,7 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
                       0, 1, 0, 1, 0, 0, 0, 0, 0, 0])
         for k in range(1, len(pts) - 1):
             idx.extend((base, base + k, base + k + 1))
-    return atlases, buffers, sky_chunks
+    return atlases, sorted(buffers.items(), key=lambda kv: (kv[0][1], kv[0][0])), sky_chunks
 
 
 # ----- navigation mesh ----------------------------------------------------------------------------------------------------
@@ -354,6 +360,103 @@ def ladder_rows(bsp, areas, index, ox, oy, box):
     return rows
 
 
+def door_entities(bsp):
+    """[(door id, entity)]: every func_door / func_door_rotating with a brush model; ids start at 1, in entity order."""
+    out = []
+    for e in bsp.entities:
+        if e.get('classname') in DOOR_ENTS and e.get('model', '').startswith('*'):
+            out.append((len(out) + 1, e))
+    return out
+
+
+def vec3(s, default=(0.0, 0.0, 0.0)):
+    try:
+        v = [float(t) for t in s.split()]
+        return tuple(v) if len(v) == 3 else default
+    except (AttributeError, ValueError):
+        return default
+
+
+def door_rows(bsp, ox, oy):
+    """@doors. kind 0 slides, 1 swings about its origin (yaw), 2 stays put (a rotator about another axis, never triggered here).
+    Row: kind h0 h1 h2 h3 | px py pz (where the model's origin is, port space) | ox oy (the shift planes were given) |
+    mx my mz (displacement when open, slides) | turn (degrees swung, sign from BACKWARDS) | speed wait flags |
+    box x0 y0 z0 x1 y1 z1 (everything the door ever sweeps through, port space) | box again, door closed | name target (n_x, or - for none)."""
+    rows = []
+    for n, e in door_entities(bsp):
+        i = int(e['model'][1:])
+        mdl = bsp.models[i]
+        lx0, ly0, lz0, lx1, ly1, lz1 = mdl[:6]
+        Ob = vec3(e.get('origin'))
+        flags = int(float(e.get('spawnflags', 0) or 0))
+        speed = float(e.get('speed', 100) or 100)
+        wait = float(e.get('wait', 4) or 4) if e.get('wait', '') not in ('', None) else 4.0
+        lip = float(e.get('lip', 0) or 0)
+        px, py, pz = Ob[0] + ox, oy - Ob[1], Ob[2]
+        # sweep box in port space with the door at rest
+        bx0, bx1 = lx0 + Ob[0] + ox, lx1 + Ob[0] + ox
+        by0, by1 = oy - (ly1 + Ob[1]), oy - (ly0 + Ob[1])
+        bz0, bz1 = lz0 + Ob[2], lz1 + Ob[2]
+        rest = (bx0, by0, bz0, bx1, by1, bz1)
+        kind, mv, turn = 0, (0.0, 0.0, 0.0), 0.0
+        if e['classname'] == 'func_door':
+            ang = vec3(e.get('angles')) if e.get('angles') else (0.0, float(e.get('angle', 0) or 0), 0.0)
+            if ang[1] == -1:
+                d = (0.0, 0.0, 1.0)
+            elif ang[1] == -2:
+                d = (0.0, 0.0, -1.0)
+            else:
+                p, y = math.radians(ang[0]), math.radians(ang[1])
+                d = (math.cos(p) * math.cos(y), math.cos(p) * math.sin(y), -math.sin(p))
+            size = (lx1 - lx0 - 2, ly1 - ly0 - 2, lz1 - lz0 - 2)
+            dist = abs(d[0] * size[0]) + abs(d[1] * size[1]) + abs(d[2] * size[2]) - lip
+            dist = max(0.0, min(dist, 4096.0))
+            mv = (d[0] * dist, -d[1] * dist, d[2] * dist)           # port space: y is mirrored
+            bx0, bx1 = min(bx0, bx0 + mv[0]), max(bx1, bx1 + mv[0])
+            by0, by1 = min(by0, by0 + mv[1]), max(by1, by1 + mv[1])
+            bz0, bz1 = min(bz0, bz0 + mv[2]), max(bz1, bz1 + mv[2])
+        else:
+            if flags & (64 | 128):
+                kind = 2                                           # rotates about x or z (de_torn's falling pillar): stays closed
+            else:
+                kind = 1
+                turn = float(e.get('distance', 90) or 90) * (-1 if flags & 2 else 1)
+            r = max(math.hypot(a - px, b - py) for a in (bx0, bx1) for b in (by0, by1))
+            bx0, bx1, by0, by1 = px - r, px + r, py - r, py + r
+        name = e.get('targetname')
+        target = e.get('target')
+        rows.append((kind, *mdl[9:13], round(px, 2), round(py, 2), round(pz, 2), round(ox, 2), round(oy, 2),
+                     *(round(v, 3) for v in mv), round(turn, 3), speed, wait, flags,
+                     round(bx0, 2), round(by0, 2), round(bz0, 2), round(bx1, 2), round(by1, 2), round(bz1, 2),
+                     *(round(v, 2) for v in rest),
+                     'n_' + re.sub(r'\s+', '_', name) if name else '-', 'n_' + re.sub(r'\s+', '_', target) if target else '-'))
+    return rows
+
+
+def use_rows(bsp, ox, oy, door_names):
+    """@usables: things the player or a body can set off. kind 1 = button (use / touch), 2 = trigger volume.
+    Row: kind x0 y0 z0 x1 y1 z1 flags wait delay name target. Only those that lead to a door are kept."""
+    rows = []
+    for e in bsp.entities:
+        cls, m = e.get('classname'), e.get('model', '')
+        if cls not in ('func_button', 'trigger_multiple', 'trigger_once') or not m.startswith('*'):
+            continue
+        tgt = e.get('target')
+        if not tgt or tgt not in door_names:
+            continue
+        x0, y0, z0, x1, y1, z1 = bsp.models[int(m[1:])][:6]
+        flags = int(float(e.get('spawnflags', 0) or 0))
+        wait = float(e.get('wait', 1 if cls == 'func_button' else 0.2) or 0)
+        if cls == 'trigger_once':
+            wait = -1
+        delay = float(e.get('delay', 0) or 0)
+        name = e.get('targetname')
+        rows.append((1 if cls == 'func_button' else 2, round(x0 + ox, 2), round(oy - y1, 2), round(z0, 2),
+                     round(x1 + ox, 2), round(oy - y0, 2), round(z1, 2), flags, wait, delay,
+                     'n_' + re.sub(r'\s+', '_', name) if name else '-', 'n_' + re.sub(r'\s+', '_', tgt)))
+    return rows
+
+
 def write_world(bsp, areas, ox, oy, path, radar_scale):
     out = []
 
@@ -377,7 +480,7 @@ def write_world(bsp, areas, ox, oy, path, radar_scale):
         if not m.startswith('*'):
             continue
         i = int(m[1:])
-        if cls in SOLID_ENTS:
+        if cls in SOLID_ENTS and cls not in DOOR_ENTS:             # doors move: see @doors
             solid.append((i, *bsp.models[i][9:13], *box(i)))
         if cls == 'func_bomb_target':
             sites.append(box(i))
@@ -452,6 +555,9 @@ def write_world(bsp, areas, ox, oy, path, radar_scale):
                     *[index[l] for l in a['links'] if l in index]))
     section('nav', nav)
     section('ladders', ladder_rows(bsp, areas, index, ox, oy, box))
+    drows = door_rows(bsp, ox, oy)
+    section('doors', drows)
+    section('usables', use_rows(bsp, ox, oy, {e['targetname'] for _, e in door_entities(bsp) if e.get('targetname')}))
     w = bsp.models[0][3] + ox
     h = oy - bsp.models[0][1]
     section('meta', [(float(w), float(h), radar_scale)])
@@ -508,6 +614,7 @@ def main():
     ap.add_argument('--nav', help='nav mesh (default: next to the bsp)')
     ap.add_argument('--name', help='map name (default: the bsp file name)')
     ap.add_argument('--world-only', action='store_true', help='only rewrite maps/<name>/world.txt (collision, nav, ladders...), not the textures')
+    ap.add_argument('--mesh-only', action='store_true', help='rewrite mesh.txt and world.txt but keep the texture atlases, radar and song as they are')
     ap.add_argument('--pages', type=int, default=3, help='maximum 4096x4096 texture pages (default 3)')
     args = ap.parse_args()
     name = re.sub(r'[^a-z0-9_]', '_', (args.name or Path(args.bsp).stem).lower())
@@ -532,20 +639,25 @@ def main():
     print('geometry and lightmaps')
     atlases, buffers, sky = build_mesh(bsp, textures, ox, oy, args.pages)
     meshes = []
-    for i, (atlas, chunks) in enumerate(zip(atlases, buffers)):
-        save_png(atlas, img / f'atlas{i}.png')
-        meshes += [dict(tex=i, v=v, i=idx) for v, idx in chunks]
-    meshes += [dict(tex=-1, v=v, i=idx) for v, idx in sky if idx]
+    for i, atlas in enumerate(atlases):
+        if not args.mesh_only:
+            save_png(atlas, img / f'atlas{i}.png')
+    for (page, door), chunks in buffers:
+        meshes += [dict(tex=page, door=door, v=v, i=idx) for v, idx in chunks]
+    meshes += [dict(tex=-1, door=0, v=v, i=idx) for v, idx in sky if idx]
     sky = SKY_COLOR[0] << 16 | SKY_COLOR[1] << 8 | SKY_COLOR[2]
     out = [f'{sky} {len(atlases)} {len(meshes)}']              # plain text: the game's scripting can't read JSON
     for m in meshes:
-        out += [f"{m['tex']} {len(m['v']) // 13} {len(m['i'])}", ' '.join(map(str, m['v'])), ' '.join(map(str, m['i']))]
+        out += [f"{m['tex']} {len(m['v']) // 13} {len(m['i'])} {m['door']}", ' '.join(map(str, m['v'])), ' '.join(map(str, m['i']))]
     (ROOT / 'maps' / name / 'mesh.txt').write_text('\n'.join(out) + '\n')
 
     print('collision, spawns, bomb sites, bot navigation')
     w, h = x1 + ox, oy - y0
     scale = 230 / max(w, h)
     sites, mode = write_world(bsp, areas, ox, oy, ROOT / 'maps' / name / 'world.txt', scale)
+    if args.mesh_only:
+        print(f'{name}: mesh.txt and world.txt rewritten ({mode})')
+        return
     draw_radar(areas, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar.png')
     draw_radar(areas, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar_hi.png', 4)
     add_song(name)
