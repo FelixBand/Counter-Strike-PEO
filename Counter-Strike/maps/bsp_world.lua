@@ -1212,7 +1212,7 @@ function W.createView()
                         var lps = [];
                         for (rt in pageTex) {
                             var lp = new TextureMaterial(rt, true, false, false);
-                            lp.colorTransform = new ColorTransform(1.75, 1.75, 1.75, 1);
+                            // Leave the albedo unmodified. Overbright belongs in the lightmap multiply pass.
                             lp.bothSides = true;
                             lps.push(lp);
                         }
@@ -1220,6 +1220,7 @@ function W.createView()
                         if (lbmp == null) throw 'missing image lightmap';
                         var lm2 = new TextureMaterial(new RectangleBitmapTexture(lbmp), true, false, false);
                         lm2.blendMode = 9;                       // BlendMode.MULTIPLY: on desktop openfl's BlendMode is an Int underneath, a string never matches
+                        lm2.colorTransform = new ColorTransform(1.75, 1.75, 1.75, 1); // GoldSrc overbright, applied with the lightmap rather than to bare textures
                         lm2.bothSides = true;
                         litPages = lps;
                         lightMat = lm2;
@@ -1227,6 +1228,8 @@ function W.createView()
                         log += 'lightmap off (' + Std.string(e) + '); ';   // draw the plain textures rather than nothing
                     }
                 }
+                W3.litPages = litPages;
+                W3.lightMat = lightMat;
                 W3.lightMeshes = [];
                 var sky = new ColorMaterial(data.sky);
                 sky.bothSides = true;
@@ -1372,6 +1375,12 @@ function W.createView()
         createCallback('w3Lightmap', function(on:Bool) {
             for (m in W3.lightMeshes) m.visible = on;
         });
+        createCallback('w3Exposure', function(tex:Float, light:Float) {
+            if (W3.lightMat == null || W3.litPages == null) return false;
+            for (lp in W3.litPages) lp.colorTransform = new ColorTransform(tex, tex, tex, 1);
+            W3.lightMat.colorTransform = new ColorTransform(light, light, light, 1);
+            return true;
+        });
         createCallback('w3Alpha', function(on:Bool) {
             for (p in W3.pages) p.alphaThreshold = on ? 0.5 : 0;
         });
@@ -1478,6 +1487,7 @@ function W.sky(on) w3Sky(on) end
 function W.cull(on) w3Cull(on) end
 function W.alpha(on) w3Alpha(on) end
 function W.lightmap(on) if type(w3Lightmap) == 'function' then w3Lightmap(on) end end
+function W.exposure(tex, light) if type(w3Exposure) == 'function' then return w3Exposure(tex, light) end return false end
 function W.invalidate() w3Invalidate() end
 
 local shown = {}

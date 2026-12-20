@@ -3317,7 +3317,7 @@ local function loadMap()
 end
 
 -- The in-game chat: make it exist (also offline), keep it above the game view, and catch our own /commands.
-local COMMANDS = 'help noclip god pos kill restart bot_add bot_kick bot_stop bot_status endround lobby leave sv_cheats sky mouse glfix cull alpha lightmap bot_difficulty bot_info mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney money give models endmatch'
+local COMMANDS = 'help noclip god pos kill restart bot_add bot_kick bot_stop bot_status endround lobby leave sv_cheats sky mouse glfix cull alpha lightmap exposure bot_difficulty bot_info mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney money give models endmatch'
 local function setupChat()
     addHaxeLibrary('ChatBox', 'online.objects')
     addHaxeLibrary('SideUI', 'online.gui.sidebar')
@@ -3383,6 +3383,7 @@ local function runCommand(text)
         say('bots (host): /bot_add [count] [ct|t]  /bot_kick [ct|t|all]  /bot_stop [0|1]  /bot_status  /bot_difficulty 0-3  /bot_info')
         say('/noclip  /god  /kill  /pos  /restart  /sv_cheats 0|1  /money N  /give <weapon>')
         say('match (host): /mp_maxrounds N  /mp_winlimit N  /mp_timelimit MIN  /mp_roundtime SEC  /mp_freezetime SEC  /mp_startmoney N  /endmatch  (0 = no limit)')
+        say('graphics: /lightmap 0|1  /exposure TEXTURE_GAIN LIGHTMAP_GAIN (default 1.00 1.75)')
     elseif cmd == 'sky' then
         if BSP then BSP.sky(arg == '1') say('sky polygons ' .. (arg == '1' and 'ON' or 'OFF')) end
     elseif cmd == 'mouse' then                              -- debugging: give the pointer back (arrow keys still turn)
@@ -3392,6 +3393,17 @@ local function runCommand(text)
         say('mouse capture ' .. (CHEATS.freeMouse and 'OFF (pointer free)' or 'ON'))
     elseif cmd == 'lightmap' then                           -- debugging: the lightmap layer of the map (on by default)
         if BSP and BSP.lightmap then BSP.lightmap(arg ~= '0') say('lightmaps ' .. (arg ~= '0' and 'ON' or 'OFF')) end
+    elseif cmd == 'exposure' then                          -- independently tune texture and lightmap gains
+        local tex, light = tonumber(words[2]), tonumber(words[3])
+        if not tex or not light or tex < 0 or tex > 4 or light < 0 or light > 4 then
+            say('Usage: /exposure TEXTURE_GAIN LIGHTMAP_GAIN (each 0-4)')
+            return
+        end
+        if BSP and BSP.exposure and BSP.exposure(tex, light) then
+            say(string.format('exposure: texture %.2f, lightmap %.2f', tex, light))
+        else
+            say('This map has no lightmap material')
+        end
     elseif cmd == 'cull' then                               -- debugging: frustum culling of the map (off by default)
         if BSP then BSP.cull(arg == '1') say('frustum culling ' .. (arg == '1' and 'ON' or 'OFF')) end
     elseif cmd == 'alpha' then                              -- debugging: alpha test on the map textures (on by default)
