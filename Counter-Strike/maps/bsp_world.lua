@@ -1219,7 +1219,7 @@ function W.createView()
                         var lbmp = BitmapData.fromFile(Paths.modsImages('maps/' + name + '/lightmap'));
                         if (lbmp == null) throw 'missing image lightmap';
                         var lm2 = new TextureMaterial(new RectangleBitmapTexture(lbmp), true, false, false);
-                        lm2.blendMode = 'multiply';              // openfl's BlendMode is a string underneath
+                        lm2.blendMode = 9;                       // BlendMode.MULTIPLY: on desktop openfl's BlendMode is an Int underneath, a string never matches
                         lm2.bothSides = true;
                         litPages = lps;
                         lightMat = lm2;
