@@ -231,6 +231,7 @@ local V = {
     nextAttack = 0, flashUntil = 0, lastWeapon = 1, shownFrame = -1, shownWeapon = 0, bobTime = 0, trigger = false,
     crossDist = 4, beepUntil = 0, text = {}, hintUntil = 12, shotCount = 0,
     specSid = nil, specTarget = nil, suppressPauseUntil = 0, viewAnimKey = nil,
+    started = false,
 }
 local ammo = {}
 local NPL, NBUL = 12, 20
@@ -1121,6 +1122,7 @@ local function explodeBomb()
 end
 
 local function applyG(phase, round, phaseMs, scoreT, scoreCT, winner, reason, planted, plantMs, bx, by, defused, bz)
+    if not V.started and phase ~= PH_WAIT then return end
     local newRound = round ~= game.round
     game.scoreT, game.scoreCT, game.winner, game.reason = scoreT, scoreCT, winner, reason
     if planted and not bomb.planted then
@@ -1236,6 +1238,7 @@ local function broadcastG()
 end
 
 local function setPhase(phase, round, winner, reason)    -- authority only
+    if not V.started and phase ~= PH_WAIT then return end
     local p = game
     local scoreT, scoreCT = p.scoreT, p.scoreCT
     if phase == PH_OVER then
@@ -1250,6 +1253,7 @@ local function setPhase(phase, round, winner, reason)    -- authority only
 end
 
 local function authorityTick()
+    if not V.started then return end
     local g = game
     local t = nowMs()
     local nT, nCT = #teamMembers(0), #teamMembers(1)
@@ -3564,11 +3568,21 @@ function onCreate()
             createCallback('arenaIsHost', function() {
                 return GameClient.isConnected() && GameClient.isOwner;
             });
+            createCallback('arenaAllReady', function() {
+                if (!GameClient.isConnected() || GameClient.room == null || GameClient.room.state == null) return false;
+                var playerCount = 0;
+                for (sid => player in GameClient.room.state.players) {
+                    playerCount++;
+                    if (player == null || !player.hasLoaded) return false;
+                }
+                return playerCount > 0;
+            });
             createCallback('arenaLeave', function() {
                 GameClient.leaveRoom();
             });
         ]])
     end
+    V.started = not online
     runHaxeCode([[
         createCallback('arenaCircle', function(tag:String, r:Int) {
             var s = game.modchartSprites.get(tag);
@@ -4769,10 +4783,14 @@ local function updateHud(dt, t)
     end
     setText('csPlayers', table.concat(lines, '\n'))
     if game.phase == PH_WAIT and online then                -- say what we're actually waiting for
-        local nT, nCT = #teamMembers(0), #teamMembers(1)
-        local why = #order < 2 and 'No game data from the other player yet.' or
-            (nT == 0 and 'Everyone is on the Counter-Terrorists (BF side).' or 'Everyone is on the Terrorists (Opponent side).')
-        setText('csBanner', string.format('WAITING FOR PLAYERS ON BOTH SIDES\nCT %d  -  T %d\n%s', nCT, nT, why))
+        if not V.started then
+            setText('csBanner', '')
+        else
+            local nT, nCT = #teamMembers(0), #teamMembers(1)
+            local why = #order < 2 and 'No game data from the other player yet.' or
+                (nT == 0 and 'Everyone is on the Counter-Terrorists (BF side).' or 'Everyone is on the Terrorists (Opponent side).')
+            setText('csBanner', string.format('WAITING FOR PLAYERS ON BOTH SIDES\nCT %d  -  T %d\n%s', nCT, nT, why))
+        end
     end
     for i = #feed, 1, -1 do if feed[i].untilT < clock then table.remove(feed, i) end end
     local fl = {}
@@ -4796,6 +4814,10 @@ function onUpdate(elapsed)
     setProperty('camZooming', false)
 
     updateChat()
+    if online and not V.started and type(_G.arenaAllReady) == 'function' then
+        local ok, ready = pcall(arenaAllReady)
+        if ok and ready == true then V.started = true end
+    end
     local live = game.phase == PH_LIVE
     local frozen = game.phase == PH_FREEZE or game.phase == PH_WAIT
 
