@@ -1,1 +1,0 @@
-{"scale": 1.0, "clips": {"idle": {"first": 0, "count": 1, "dur": 0.333, "events": [], "muzzle": null}, "draw": {"first": 1, "count": 17, "dur": 0.667, "events": [], "muzzle": null}, "pullpin": {"first": 18, "count": 24, "dur": 0.976, "events": [[0.659, "pinpull"]], "muzzle": null}, "throw": {"first": 42, "count": 19, "dur": 0.767, "events": [], "muzzle": null}}}

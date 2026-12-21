@@ -1,6 +1,6 @@
 -- This is a Counter-Strike clone made in Psych Online as a cool experiment as to what Psych Online can do.
--- Silent 4 minute "song" = lobby + shared clock; everything FNF is hidden. The world (tile map + animated soldiers) is one
--- fragment shader (shaders/cs3d_v3.frag). First-person weapons are sprites baked from the GoldSrc v_ models.
+-- Silent 4 minute "song" = lobby + shared clock; everything FNF is hidden. The world (BSP map, soldiers, weapons) is drawn by the
+-- Away3D view of maps/bsp_world.lua; the models are baked from the GoldSrc ones (dev-tools/README.md).
 --   BF side = Counter-Terrorists (blue), Opponent side = Terrorists (orange). Alone in a room you get bots.
 --
 -- Units: 1 tile = 40 px = 40 GoldSrc units, so speeds, ranges and heights below are the real CS numbers.
@@ -15,9 +15,7 @@
 -- The authority is the player with the lowest session id; it decides when rounds start/end and repeats G every 2 s.
 
 -- ===== tuning ==============================================================================================================
-local TS = 40
 local VIEW_W, VIEW_H = 1280, 720
-local SHIP_R = 16                     -- half width of the CS player hull
 local MAX_HP = 100
 -- match rules. 0 = no limit: the "song" is only a place to run the script in, so a match goes on until a limit is hit or everyone
 -- leaves. The host can change them with /mp_maxrounds /mp_winlimit /mp_timelimit /mp_roundtime /mp_freezetime /mp_startmoney.
@@ -26,8 +24,6 @@ local OVER_MS = 4500
 MAX_MONEY = 16000
 local BOMB_MS = 35000
 local PLANT_TIME, DEFUSE_TIME = 3.0, 5.0
-local SITE_RADIUS = 130
-local VIEW_RANGE = 1000
 local SEND_DT = 1 / 25                                   -- state packets per second: what the others see of you is this fresh
 local MAX_TRACERS = 60
 local BOTS_PER_TEAM = 3
@@ -103,109 +99,22 @@ local weapons = {
       speed = 250, armorMod = 1.7, deploy = 0.75, reload = 0, auto = false, mag = 1, reserve = 0, pellets = 1,
       accuracy = 0, cross = { 0, 0 }, flash = 0, slot = 0, cls = 4, price = 0, sp = 'none', kind = 'knife', fat = 8, hidden = true },
 }
-NUM_VIEW = 12                                     -- weapons that have a first-person model (the stab reuses the knife's)
 local ZOOM = { [0] = 1.0, [1] = 0.36397, [2] = 0.08749 }      -- tan(fov / 2) for fov 90 / 40 / 10
 
 -- BEGIN GENERATED (dev-tools/bake_assets.py)
-local VIEW_DATA = { { scale = 0.9, clips = { idle = { first = 0, count = 1, dur = 1.875, events = {  }, muzzle = nil }, shoot = { first = 1, count = 31, dur = 1.0, events = {  }, muzzle = { 782, 471 } }, shootlast = { first = 32, count = 23, dur = 0.938, events = {  }, muzzle = { 782, 471 } }, reload = { first = 55, count = 60, dur = 2.703, events = { { 0.459, 'usp_clipout' }, { 1.081, 'usp_clipin' }, { 2.216, 'usp_sliderelease' } }, muzzle = nil }, draw = { first = 115, count = 25, dur = 1.0, events = { { 0.021, 'de_deploy' }, { 0.542, 'usp_slideback' } }, muzzle = nil } } }, { scale = 1.0, clips = { idle = { first = 0, count = 1, dur = 0.533, events = {  }, muzzle = nil }, shoot = { first = 1, count = 25, dur = 0.8, events = {  }, muzzle = { 801, 477 } }, reload = { first = 26, count = 55, dur = 2.432, events = { { 0.351, 'ak47_clipout' }, { 1.541, 'ak47_clipin' } }, muzzle = nil }, draw = { first = 81, count = 25, dur = 1.0, events = { { 0.367, 'ak47_boltpull' } }, muzzle = nil } } }, { scale = 0.72, clips = { idle = { first = 0, count = 1, dur = 0.833, events = {  }, muzzle = nil }, shoot = { first = 1, count = 29, dur = 1.156, events = {  }, muzzle = { 796, 476 } }, draw = { first = 30, count = 25, dur = 1.0, events = { { 0.367, 'm3_pump' } }, muzzle = nil }, reloadStart = { first = 55, count = 13, dur = 0.5, events = {  }, muzzle = nil }, reloadInsert = { first = 68, count = 11, dur = 0.415, events = { { 0.0, 'm3_insertshell' } }, muzzle = nil }, reloadEnd = { first = 79, count = 20, dur = 0.868, events = { { 0.0, 'm3_pump' } }, muzzle = nil } } }, { scale = 0.8, clips = { idle = { first = 0, count = 1, dur = 0.5, events = {  }, muzzle = nil }, shoot = { first = 1, count = 29, dur = 1.171, events = { { 0.429, 'boltup' }, { 0.543, 'boltpull1' }, { 0.914, 'boltdown' } }, muzzle = { 778, 441 } }, reload = { first = 30, count = 59, dur = 2.9, events = { { 0.867, 'awp_clipout' }, { 1.767, 'awp_clipin' } }, muzzle = nil }, draw = { first = 89, count = 25, dur = 1.0, events = {  }, muzzle = nil } } }, { scale = 1.0, clips = { idle = { first = 0, count = 1, dur = 0.625, events = {  }, muzzle = nil }, shoot = { first = 1, count = 23, dur = 0.75, events = {  }, muzzle = { 809, 501 } }, shootlast = { first = 24, count = 15, dur = 0.571, events = {  }, muzzle = { 807, 502 } }, reload = { first = 39, count = 48, dur = 2.143, events = { { 0.457, 'clipout1' }, { 1.371, 'clipin1' }, { 1.771, 'sliderelease1' } }, muzzle = nil }, draw = { first = 87, count = 27, dur = 1.089, events = { { 0.378, 'slideback1' } }, muzzle = nil } } }, { scale = 1.0, clips = { idle = { first = 0, count = 1, dur = 0.062, events = {  }, muzzle = nil }, shoot = { first = 1, count = 18, dur = 0.575, events = {  }, muzzle = { 843, 495 } }, shootlast = { first = 19, count = 15, dur = 0.575, events = {  }, muzzle = { 843, 495 } }, reload = { first = 34, count = 49, dur = 2.167, events = { { 0.467, 'de_clipout' }, { 1.133, 'de_clipin' } }, muzzle = nil }, draw = { first = 83, count = 25, dur = 1.0, events = { { 0.033, 'de_deploy' } }, muzzle = nil } } }, { scale = 1.0, clips = { idle = { first = 0, count = 1, dur = 0.667, events = {  }, muzzle = nil }, shoot = { first = 1, count = 21, dur = 0.667, events = {  }, muzzle = { 814, 504 } }, reload = { first = 22, count = 59, dur = 2.632, events = { { 0.395, 'mp5_clipout' }, { 1.211, 'mp5_clipin' }, { 2.026, 'mp5_slideback' } }, muzzle = nil }, draw = { first = 81, count = 22, dur = 0.857, events = { { 0.371, 'mp5_slideback' } }, muzzle = nil } } }, { scale = 0.56, clips = { idle = { first = 0, count = 1, dur = 0.5, events = {  }, muzzle = nil }, shoot = { first = 1, count = 37, dur = 1.5, events = {  }, muzzle = { 776, 464 } }, reload = { first = 38, count = 68, dur = 3.054, events = { { 0.676, 'm4a1_clipout' }, { 1.432, 'm4a1_clipin' }, { 2.378, 'm4a1_boltpull' } }, muzzle = nil }, draw = { first = 106, count = 25, dur = 1.0, events = { { 0.025, 'm4a1_deploy' }, { 0.425, 'm4a1_boltpull' } }, muzzle = nil } } }, { scale = 0.64, clips = { idle = { first = 0, count = 1, dur = 12.5, events = {  }, muzzle = nil }, draw = { first = 1, count = 25, dur = 1.0, events = {  }, muzzle = nil }, shoot = { first = 26, count = 29, dur = 1.182, events = {  }, muzzle = nil }, shoot2 = { first = 55, count = 29, dur = 1.182, events = {  }, muzzle = nil }, stab = { first = 84, count = 33, dur = 1.314, events = {  }, muzzle = nil } } }, { scale = 1.0, clips = { idle = { first = 0, count = 1, dur = 0.333, events = {  }, muzzle = nil }, draw = { first = 1, count = 17, dur = 0.667, events = {  }, muzzle = nil }, pullpin = { first = 18, count = 24, dur = 0.976, events = { { 0.659, 'pinpull' } }, muzzle = nil }, throw = { first = 42, count = 19, dur = 0.767, events = {  }, muzzle = nil } } }, { scale = 1.0, clips = { idle = { first = 0, count = 1, dur = 0.333, events = {  }, muzzle = nil }, draw = { first = 1, count = 17, dur = 0.667, events = {  }, muzzle = nil }, pullpin = { first = 18, count = 24, dur = 0.976, events = { { 0.659, 'pinpull' } }, muzzle = nil }, throw = { first = 42, count = 19, dur = 0.767, events = {  }, muzzle = nil } } }, { scale = 1.0, clips = { idle = { first = 0, count = 1, dur = 0.333, events = {  }, muzzle = nil }, draw = { first = 1, count = 17, dur = 0.667, events = {  }, muzzle = nil }, pullpin = { first = 18, count = 24, dur = 0.976, events = { { 0.659, 'pinpull' } }, muzzle = nil }, throw = { first = 42, count = 19, dur = 0.767, events = {  }, muzzle = nil } } } }
+local VIEW_DATA = { { clips = { idle = { first = 0, count = 1, dur = 1.875, events = {  }, muzzle = nil }, shoot = { first = 1, count = 31, dur = 1.0, events = {  }, muzzle = { 782, 471 } }, shootlast = { first = 32, count = 23, dur = 0.938, events = {  }, muzzle = { 782, 471 } }, reload = { first = 55, count = 60, dur = 2.703, events = { { 0.459, 'usp_clipout' }, { 1.081, 'usp_clipin' }, { 2.216, 'usp_sliderelease' } }, muzzle = nil }, draw = { first = 115, count = 25, dur = 1.0, events = { { 0.021, 'de_deploy' }, { 0.542, 'usp_slideback' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.533, events = {  }, muzzle = nil }, shoot = { first = 1, count = 25, dur = 0.8, events = {  }, muzzle = { 801, 477 } }, reload = { first = 26, count = 55, dur = 2.432, events = { { 0.351, 'ak47_clipout' }, { 1.541, 'ak47_clipin' } }, muzzle = nil }, draw = { first = 81, count = 25, dur = 1.0, events = { { 0.367, 'ak47_boltpull' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.833, events = {  }, muzzle = nil }, shoot = { first = 1, count = 29, dur = 1.156, events = {  }, muzzle = { 796, 476 } }, draw = { first = 30, count = 25, dur = 1.0, events = { { 0.367, 'm3_pump' } }, muzzle = nil }, reloadStart = { first = 55, count = 13, dur = 0.5, events = {  }, muzzle = nil }, reloadInsert = { first = 68, count = 11, dur = 0.415, events = { { 0.0, 'm3_insertshell' } }, muzzle = nil }, reloadEnd = { first = 79, count = 20, dur = 0.868, events = { { 0.0, 'm3_pump' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.5, events = {  }, muzzle = nil }, shoot = { first = 1, count = 29, dur = 1.171, events = { { 0.429, 'boltup' }, { 0.543, 'boltpull1' }, { 0.914, 'boltdown' } }, muzzle = { 778, 441 } }, reload = { first = 30, count = 59, dur = 2.9, events = { { 0.867, 'awp_clipout' }, { 1.767, 'awp_clipin' } }, muzzle = nil }, draw = { first = 89, count = 25, dur = 1.0, events = {  }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.625, events = {  }, muzzle = nil }, shoot = { first = 1, count = 23, dur = 0.75, events = {  }, muzzle = { 809, 501 } }, shootlast = { first = 24, count = 15, dur = 0.571, events = {  }, muzzle = { 807, 502 } }, reload = { first = 39, count = 48, dur = 2.143, events = { { 0.457, 'clipout1' }, { 1.371, 'clipin1' }, { 1.771, 'sliderelease1' } }, muzzle = nil }, draw = { first = 87, count = 27, dur = 1.089, events = { { 0.378, 'slideback1' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.062, events = {  }, muzzle = nil }, shoot = { first = 1, count = 18, dur = 0.575, events = {  }, muzzle = { 843, 495 } }, shootlast = { first = 19, count = 15, dur = 0.575, events = {  }, muzzle = { 843, 495 } }, reload = { first = 34, count = 49, dur = 2.167, events = { { 0.467, 'de_clipout' }, { 1.133, 'de_clipin' } }, muzzle = nil }, draw = { first = 83, count = 25, dur = 1.0, events = { { 0.033, 'de_deploy' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.667, events = {  }, muzzle = nil }, shoot = { first = 1, count = 21, dur = 0.667, events = {  }, muzzle = { 814, 504 } }, reload = { first = 22, count = 59, dur = 2.632, events = { { 0.395, 'mp5_clipout' }, { 1.211, 'mp5_clipin' }, { 2.026, 'mp5_slideback' } }, muzzle = nil }, draw = { first = 81, count = 22, dur = 0.857, events = { { 0.371, 'mp5_slideback' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.5, events = {  }, muzzle = nil }, shoot = { first = 1, count = 37, dur = 1.5, events = {  }, muzzle = { 776, 464 } }, reload = { first = 38, count = 68, dur = 3.054, events = { { 0.676, 'm4a1_clipout' }, { 1.432, 'm4a1_clipin' }, { 2.378, 'm4a1_boltpull' } }, muzzle = nil }, draw = { first = 106, count = 25, dur = 1.0, events = { { 0.025, 'm4a1_deploy' }, { 0.425, 'm4a1_boltpull' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 12.5, events = {  }, muzzle = nil }, draw = { first = 1, count = 25, dur = 1.0, events = {  }, muzzle = nil }, shoot = { first = 26, count = 29, dur = 1.182, events = {  }, muzzle = nil }, shoot2 = { first = 55, count = 29, dur = 1.182, events = {  }, muzzle = nil }, stab = { first = 84, count = 33, dur = 1.314, events = {  }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.333, events = {  }, muzzle = nil }, draw = { first = 1, count = 17, dur = 0.667, events = {  }, muzzle = nil }, pullpin = { first = 18, count = 24, dur = 0.976, events = { { 0.659, 'pinpull' } }, muzzle = nil }, throw = { first = 42, count = 19, dur = 0.767, events = {  }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.333, events = {  }, muzzle = nil }, draw = { first = 1, count = 17, dur = 0.667, events = {  }, muzzle = nil }, pullpin = { first = 18, count = 24, dur = 0.976, events = { { 0.659, 'pinpull' } }, muzzle = nil }, throw = { first = 42, count = 19, dur = 0.767, events = {  }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.333, events = {  }, muzzle = nil }, draw = { first = 1, count = 17, dur = 0.667, events = {  }, muzzle = nil }, pullpin = { first = 18, count = 24, dur = 0.976, events = { { 0.659, 'pinpull' } }, muzzle = nil }, throw = { first = 42, count = 19, dur = 0.767, events = {  }, muzzle = nil } } } }
 local LEG_DZ = { [0] = { 0.0, 0.0, 31.2, -0.6, 3.4, 11.3, 14.0, 11.9, 3.6, 11.3, 14.5, 12.5, 4.8, 9.2, 9.9, 5.5, 7.3, 9.0, -3.6, 2.5, 1.8, -3.4, 2.0, 2.6 }, [1] = { 0.0, 0.0, -4.5, -3.0, -2.3, -0.9, -0.4, -1.4, -2.3, -0.6, -0.6, -1.6, 3.9, 5.3, 4.9, 4.3, 4.8, 4.5, -2.2, -0.9, -1.4, -1.5, -0.9, -1.4 } }
 -- END GENERATED
-
-local MAP_ROWS = {
-    "########################################################################################",
-    "########################################################################################",
-    "########################################################################################",
-    "########################################################################################",
-    "##################################....................##################################",
-    "######......................######....................######.......................#####",
-    "######......................######..p..............p..######.......................#####",
-    "######......................######....................######.......................#####",
-    "######............cc....................cc................................cc.......#####",
-    "######....kkkk....cc....................cc........................kkkk....cc.......#####",
-    "######....kkkk................................cc..................kkkk.............#####",
-    "######........................................cc...................................#####",
-    "######..............cc.............................................................#####",
-    "######..............cc......######....................######..................kk...#####",
-    "######......................##########............##########..................kk...#####",
-    "######................cc....##########............##########..........cc......kk...#####",
-    "######...cc...kk......cc....##########............##########...cc.....cc......kk...#####",
-    "######...cc...kk............##########............##########...cc..................#####",
-    "######........kk............##########............##########................cc.....#####",
-    "######........kk...............#######............#######...................cc.....#####",
-    "######.........................#######............#######..........................#####",
-    "######.........................#######............#######..........................#####",
-    "########..........######........................................####.........###########",
-    "########..........######........................................####.........###########",
-    "########..........######...................pp...................####.........###########",
-    "########......kk..######.......p........................p.......####.........###########",
-    "########......kk..########....................................#....................#####",
-    "########......kk..########....................................#....................#####",
-    "########...cc.....########....................................#....................#####",
-    "########...cc.....########............############............#...kkkk.......cc....#####",
-    "########..........########............############............#...kkkk.......cc....#####",
-    "########..........########............############............#....................#####",
-    "########..............................############...cc.......#....................#####",
-    "########..............................############...cc............................#####",
-    "########...cc....................cc...############.................................#####",
-    "########...cc....................cc...############......................kk.........#####",
-    "########..............................############...............kk.....kk.........#####",
-    "########..............................############...............kk.....kk.........#####",
-    "########.....cc.......................############......................kk.........#####",
-    "########.....cc...########.........................................................#####",
-    "########..........########..........................cc.............................#####",
-    "########..........########..........................cc........#....................#####",
-    "########..........########.....p........................p.....#....cc..............#####",
-    "########..........########.................pp.................#....cc..............#####",
-    "########.cc.......########....................................#................cc..#####",
-    "########.cc.......########....................................#................cc..#####",
-    "########..........#####################..........##############....................#####",
-    "########..........#####################..........##############....................#####",
-    "########..........#####################..........##############....................#####",
-    "########..........#####################..........###################.............#######",
-    "########..........#####################..........###################.............#######",
-    "########..........##########................................########.............#######",
-    "########....................................................########.............#######",
-    "########............................................cc...........................#######",
-    "########..............cc.........cc.................cc.......................###########",
-    "########..............cc.........cc.....................................cc...###########",
-    "########....................................kkkk..............kkk.......cc...###########",
-    "########....................................kkkk..............kkk............###########",
-    "########................................................cc...................###########",
-    "############################..........cc................cc...................###########",
-    "############################..........cc....................############################",
-    "############################................................############################",
-    "############################................................############################",
-    "########################################################################################"
-}
-local FLOOR_RECTS = {{34,4,20,2},{6,5,22,3},{60,5,23,3},{34,6,2,8},{37,6,14,2},{52,6,2,8},{36,7,1,7},{51,7,1,7},{6,8,12,1},{20,8,14,4},{37,8,3,6},{42,8,9,2},{54,8,20,1},{76,8,7,5},{6,9,4,7},{14,9,4,7},{54,9,12,4},{70,9,4,6},{18,10,2,12},{40,10,6,14},{48,10,3,4},{74,10,2,50},{10,11,4,5},{66,11,4,11},{22,12,12,1},{46,12,2,17},{22,13,6,2},{60,13,6,3},{76,13,2,5},{80,13,3,9},{20,14,2,8},{38,14,2,15},{48,14,2,15},{24,15,4,11},{72,15,2,20},{6,16,3,6},{11,16,3,12},{16,16,2,43},{60,16,3,10},{65,16,1,6},{22,17,2,5},{70,17,2,43},{78,17,2,5},{9,18,2,26},{63,18,2,4},{28,19,3,27},{57,19,3,27},{14,20,2,5},{76,20,2,2},{8,22,1,37},{31,22,7,3},{50,22,7,3},{63,22,1,27},{68,22,2,7},{76,22,1,38},{40,24,3,5},{45,24,1,5},{32,25,6,9},{43,25,2,4},{50,25,6,7},{26,26,2,20},{31,26,1,16},{56,26,1,16},{60,26,2,20},{64,26,4,3},{77,26,6,3},{13,28,3,10},{64,29,2,7},{79,29,4,15},{11,30,2,4},{66,31,4,5},{77,31,2,23},{18,32,8,7},{50,32,3,8},{55,32,1,14},{62,33,1,8},{32,34,1,12},{35,34,3,12},{53,34,2,6},{11,36,2,23},{33,36,2,10},{64,36,1,13},{67,36,3,6},{15,38,1,21},{65,38,2,11},{38,39,12,4},{72,39,2,16},{13,40,2,19},{50,40,2,6},{54,40,1,6},{52,42,2,4},{69,42,1,18},{31,43,1,3},{38,43,5,3},{45,43,5,3},{56,43,1,3},{43,44,2,12},{67,44,2,5},{81,44,2,5},{9,46,2,13},{39,46,4,13},{45,46,4,10},{79,46,2,8},{68,49,1,11},{28,51,11,3},{49,51,11,2},{18,52,10,2},{49,53,3,10},{54,53,14,3},{18,54,4,5},{24,54,9,5},{35,54,4,5},{52,55,2,8},{22,56,2,3},{33,56,2,7},{43,56,1,7},{48,56,1,7},{54,56,8,2},{65,56,3,4},{72,57,2,3},{44,58,4,5},{54,58,2,5},{58,58,7,2},{28,59,5,4},{35,59,3,4},{40,59,3,4},{56,60,4,3},{38,61,2,2}}
-local SPAWN_T = {{31,54},{31,59},{35,58},{40,55},{42,60},{46,58},{50,55},{34,53},{48,53},{44,53}}
-local SPAWN_CT = {{38,6},{42,6},{46,6},{50,10},{36,10},{40,11},{48,12},{42,9},{44,12},{52,6}}
-local SITES = { A = {16,12}, B = {71,12} }
-
-
 
 local atan2 = math.atan2 or function(y, x) return math.atan(y, x) end
 local sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs = math.sqrt, math.cos, math.sin, math.tan, math.atan, math.floor,
     math.ceil, math.max, math.min, math.abs
 local PI = math.pi
 
-local MW, MH = #MAP_ROWS[1], #MAP_ROWS
-local MAP_W, MAP_H = MW * TS, MH * TS
-local MMS = 220 / MAP_W                                   -- radar scale
+local MMS = 1                                            -- radar scale (set from the map's radar picture)
 local MM_X, MM_Y = 16, 16
 -- the circular minimap (GTA III style): a window onto the big radar picture that follows you and turns with your view
 -- (settings live in V.radarD, V.radarStill and V.radarMove, set where the radar is built: the script is out of local variables)
-local HEIGHTS = { ['#'] = 144, c = 80, k = 104, p = 120 } -- matches the red channel of bl_map.png
-local solid, height = {}, {}
-for y = 0, MH - 1 do
-    local row = MAP_ROWS[y + 1]
-    for x = 0, MW - 1 do
-        local ch = string.sub(row, x + 1, x + 1)
-        solid[y * MW + x + 1] = ch ~= '.'
-        height[y * MW + x + 1] = HEIGHTS[ch] or 0
-    end
-end
-
 -- phases
 local PH_WAIT, PH_FREEZE, PH_LIVE, PH_OVER, PH_MATCH = 0, 1, 2, 3, 4
 
@@ -228,14 +137,13 @@ local endedSong = false
 local V = {
     pitch = 0, punchUp = 0, punchSide = 0, punchDir = 1, zoom = 0, resumeZoom = 0, dmg = 0, lastSlots = 12,
     lookOK = true, shader = false, anim = { action = 'draw', elapsed = 0, weapon = 2, sound = 1 },
-    nextAttack = 0, flashUntil = 0, lastWeapon = 1, shownFrame = -1, shownWeapon = 0, bobTime = 0, trigger = false,
+    nextAttack = 0, flashUntil = 0, lastWeapon = 1, bobTime = 0, trigger = false,
     crossDist = 4, beepUntil = 0, text = {}, hintUntil = 12, shotCount = 0,
-    specSid = nil, specTarget = nil, suppressPauseUntil = 0, viewAnimKey = nil,
+    specSid = nil, specTarget = nil, suppressPauseUntil = 0,
     started = false,
 }
 local ammo = {}
-local NPL, NBUL = 12, 20
-local distCache = {}
+local NPL = 12
 
 local game = { phase = PH_WAIT, round = 0, phaseMs = 0, scoreT = 0, scoreCT = 0, winner = -1, reason = '', t0 = 0, mode = 'bomb' }
 local bomb = { carrier = nil, dropped = nil, planted = false, defused = false, x = 0, y = 0, z = 0, plantMs = 0, nextBeep = 0, exploded = false, blasted = false }
@@ -338,53 +246,6 @@ local function sideTeam(sid)             -- BF side = CT (1), opponent side = T 
     return knownSide(sid) or 1
 end
 
-local function solidAt(tx, ty)
-    if tx < 0 or ty < 0 or tx >= MW or ty >= MH then return true end
-    return solid[ty * MW + tx + 1]
-end
-
-local function heightAt(x, y)
-    local tx, ty = floor(x / TS), floor(y / TS)
-    if tx < 0 or ty < 0 or tx >= MW or ty >= MH then return 1000 end
-    return height[ty * MW + tx + 1]
-end
-
-local function circleRectHit(cx, cy, r, rx, ry, rw, rh)
-    local nx, ny = max(rx, min(cx, rx + rw)), max(ry, min(cy, ry + rh))
-    local dx, dy = cx - nx, cy - ny
-    return dx * dx + dy * dy < r * r
-end
-
-local function blocked(x, y, r)
-    local x0, x1 = floor((x - r) / TS), floor((x + r) / TS)
-    local y0, y1 = floor((y - r) / TS), floor((y + r) / TS)
-    for ty = y0, y1 do
-        for tx = x0, x1 do
-            if solidAt(tx, ty) and circleRectHit(x, y, r, tx * TS, ty * TS, TS, TS) then return true end
-        end
-    end
-    return false
-end
-
-local function moveShip(s, dx, dy)       -- returns which axes were stopped by a wall
-    local hitX, hitY = blocked(s.x + dx, s.y, SHIP_R), false
-    if not hitX then s.x = s.x + dx end
-    hitY = blocked(s.x, s.y + dy, SHIP_R)
-    if not hitY then s.y = s.y + dy end
-    return hitX, hitY
-end
-
-local function hasLOS(x1, y1, x2, y2)
-    local dx, dy = x2 - x1, y2 - y1
-    local d = sqrt(dx * dx + dy * dy)
-    local steps = max(1, ceil(d / 14))
-    for i = 1, steps - 1 do
-        local t = i / steps
-        if solidAt(floor((x1 + dx * t) / TS), floor((y1 + dy * t) / TS)) then return false end
-    end
-    return true
-end
-
 -- can soldier a see soldier b?
 function smokeBlocks(x1, y1, x2, y2)             -- a smoke cloud (radius ~120) on the line between the two
     for _, sm in ipairs(smokes) do
@@ -402,10 +263,7 @@ end
 local function sees(a, b)
     if a.blind and a.blind > clock then return false end
     if #smokes > 0 and smokeBlocks(a.x, a.y, b.x, b.y) then return false end
-    if BSP then
-        return BSP.los(a.x, a.y, a.jumpZ + (a.duck and 30 or 53), b.x, b.y, b.jumpZ + (b.duck and 24 or 45))
-    end
-    return hasLOS(a.x, a.y, b.x, b.y)
+    return BSP.los(a.x, a.y, a.jumpZ + (a.duck and 30 or 53), b.x, b.y, b.jumpZ + (b.duck and 24 or 45))
 end
 
 local function angDiff(a, b)
@@ -433,68 +291,7 @@ local function seededRand(seed, i)
     return v / 1073741823 - 1       -- -1 .. 1
 end
 
--- walking distance (in tiles) from every tile to a goal tile; bots just follow the numbers downhill
-local function distMap(tx, ty)
-    local key = tx .. ',' .. ty
-    if distCache[key] then return distCache[key] end
-    local m = {}
-    for i = 1, MW * MH do m[i] = -1 end
-    local q, qh, qt = { ty * MW + tx }, 1, 1
-    m[ty * MW + tx + 1] = 0
-    local dirs = { {1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1} }
-    while qh <= qt do
-        local idx = q[qh]; qh = qh + 1
-        local x = idx % MW
-        local y = (idx - x) / MW
-        local d = m[idx + 1]
-        for _, dd in ipairs(dirs) do
-            local nx, ny = x + dd[1], y + dd[2]
-            if not solidAt(nx, ny) and m[ny * MW + nx + 1] < 0 then
-                local diagOk = dd[1] == 0 or dd[2] == 0 or (not solidAt(x + dd[1], y) and not solidAt(x, y + dd[2]))
-                if diagOk then
-                    m[ny * MW + nx + 1] = d + 1
-                    qt = qt + 1; q[qt] = ny * MW + nx
-                end
-            end
-        end
-    end
-    distCache[key] = m
-    return m
-end
-
-local function nextStep(x, y, m)          -- world position of the next tile center on the way down the distance map
-    local tx, ty = floor(x / TS), floor(y / TS)
-    local best, bx, by = m[ty * MW + tx + 1], nil, nil
-    if best == nil or best < 0 then return nil end
-    for dx = -1, 1 do
-        for dy = -1, 1 do
-            if dx ~= 0 or dy ~= 0 then
-                local nx, ny = tx + dx, ty + dy
-                if not solidAt(nx, ny) then
-                    local d = m[ny * MW + nx + 1]
-                    local diagOk = dx == 0 or dy == 0 or (not solidAt(tx + dx, ty) and not solidAt(tx, ty + dy))
-                    if d >= 0 and d < best and diagOk then best, bx, by = d, nx, ny end
-                end
-            end
-        end
-    end
-    if bx then return bx * TS + TS / 2, by * TS + TS / 2, best end
-    return nil
-end
-
-local function siteCenter(name) return SITES[name][1] * TS + TS / 2, SITES[name][2] * TS + TS / 2 end
-local function inSite(x, y)
-    for name, _ in pairs(SITES) do
-        local sx, sy = siteCenter(name)
-        if (x - sx) ^ 2 + (y - sy) ^ 2 < SITE_RADIUS ^ 2 then return name end
-    end
-    return nil
-end
-
-local function siteAt(s)
-    if BSP then return BSP.inSite(s.x, s.y, s.jumpZ) end
-    return inSite(s.x, s.y)
-end
+local function siteAt(s) return BSP.inSite(s.x, s.y, s.jumpZ) end
 
 -- ===== soldiers ==============================================================================================================
 local function resetBody(s)
@@ -807,15 +604,10 @@ local function nadeMove(n, dt)
     n.vz = n.vz - g * dt
     local nx, ny, nz = n.x + n.vx * dt, n.y + n.vy * dt, n.z + (vz0 + n.vz) * 0.5 * dt      -- the average of the speeds over the tick
     local hit, hx, hy, hz, nxn, nyn, nzn = false, nx, ny, nz, 0, 0, 1
-    if BSP then
-        local t = BSP.trace(0, n.x, n.y, n.z, nx, ny, nz)
-        if t.fraction < 1 or t.startsolid then
-            hit, hx, hy, hz, nxn, nyn, nzn = true, t.x, t.y, t.z, t.nx, t.ny, t.nz
-            if t.startsolid then hx, hy, hz, nxn, nyn, nzn = n.x, n.y, n.z, 0, 0, 1 end
-        end
-    else                                                       -- the old tile map: walls from the tile grid, floor at 0
-        if blocked(nx, ny, 3) then hit, hx, hy, hz, nxn, nyn, nzn = true, n.x, n.y, nz, (n.vx > 0 and -1 or 1), 0, 0
-        elseif nz < 0 then hit, hx, hy, hz = true, nx, ny, 0 end
+    local t = BSP.trace(0, n.x, n.y, n.z, nx, ny, nz)
+    if t.fraction < 1 or t.startsolid then
+        hit, hx, hy, hz, nxn, nyn, nzn = true, t.x, t.y, t.z, t.nx, t.ny, t.nz
+        if t.startsolid then hx, hy, hz, nxn, nyn, nzn = n.x, n.y, n.z, 0, 0, 1 end
     end
     if not hit then n.x, n.y, n.z = nx, ny, nz return end
     n.x, n.y, n.z = hx + nxn * 2, hy + nyn * 2, hz + nzn * 2      -- half the 4 unit box off the surface
@@ -957,18 +749,7 @@ local function updateWeaponAnimation(dt)
     end
 end
 
-local function createViewSprites()
-    for i = 1, NUM_VIEW do
-        local w = weapons[i]
-        local tag = 'csVM' .. i
-        makeAnimatedLuaSprite(tag, 'cstrike/generated/view/v_' .. w.key, 0, 0)
-        setObjectCamera(tag, 'other')
-        setProperty(tag .. '.antialiasing', true)
-        setProperty(tag .. '.origin.x', 0)
-        setProperty(tag .. '.origin.y', 0)
-        setProperty(tag .. '.visible', false)
-        addLuaSprite(tag, true)
-    end
+local function createMuzzleFlash()              -- the first-person weapon is a 3D model (BSP.vm); only the muzzle flash is a sprite
     makeLuaSprite('csFlash', 'cstrike/generated/fx/muzzle', 0, 0)
     setObjectCamera('csFlash', 'other')
     setBlendMode('csFlash', 'add')
@@ -976,21 +757,15 @@ local function createViewSprites()
     addLuaSprite('csFlash', true)
 end
 
-local function updateViewSprites(dt)
+local function updateViewModel(dt)
     local spec = (not me.alive and clock - me.deadAt >= 2.0 and V.specTarget and V.specTarget.alive) and V.specTarget or nil
     local slot = spec and spec.weapon or me.weapon
     if slot == W_STAB then slot = W_KNIFE end
     local zoom = spec and (spec.zoom or 0) or V.zoom
     local show = (me.alive or spec ~= nil) and zoom == 0 and V.shader and not V.buyOpenHide
-    -- the real 3D view model (models/weapons3d, dev-tools/bake_weapons.py) when it is there; /vm 2d goes back to the baked sprites
-    local d3 = show and V.vm3d ~= false and BSP and BSP.vmLoad and BSP.vmLoad(slot) or false
-    local sprite = show and not d3
-    if V.shownWeapon ~= (sprite and slot or 0) then
-        for i = 1, NUM_VIEW do setProperty('csVM' .. i .. '.visible', sprite and i == slot) end
-        V.shownWeapon, V.shownFrame = sprite and slot or 0, -1
-    end
-    if not d3 and BSP and BSP.vmHide then BSP.vmHide() end
-    if not show then
+    -- the 3D view model (models/weapons3d, dev-tools/bake_weapons.py)
+    if not (show and BSP.vmLoad(slot)) then
+        BSP.vmHide()
         setProperty('csFlash.visible', false)
         return
     end
@@ -1012,16 +787,9 @@ local function updateViewSprites(dt)
     end
     local clip = data.clips[action]
     if not clip then action, elapsed, clip = 'idle', 0, data.clips.idle end
-    local animKey = tostring(spec and spec.sid or 'local') .. ':' .. slot .. ':' .. tostring(action)
-    if V.viewAnimKey ~= animKey then V.viewAnimKey, V.shownFrame = animKey, -1 end
     local k = 0
     if clip.count > 1 then k = min(clip.count - 1, max(0, floor(elapsed / clip.dur * (clip.count - 1) + 0.5))) end
     local frame = clip.first + k
-    local tag = 'csVM' .. slot
-    if not d3 and frame ~= V.shownFrame then
-        setProperty(tag .. '.animation.frameIndex', frame)
-        V.shownFrame = frame
-    end
 
     -- V_CalcBob: in-eye spectators inherit the target's movement bob as well.
     local speed = spec and (spec.speed or 0) or (me.onGround and sqrt(me.vx * me.vx + me.vy * me.vy) or 0)
@@ -1030,14 +798,7 @@ local function updateViewSprites(dt)
     bob = max(0, min(4, bob))
     local s = 1.035 - bob * 0.012
     local ox, oy = VIEW_W / 2 * (1 - s), VIEW_H / 2 * (1 - s) + 13 + bob * 3
-    if d3 then
-        BSP.vm(slot, frame, s, 13 + bob * 3)
-    else
-        setProperty(tag .. '.x', ox)
-        setProperty(tag .. '.y', oy)
-        setProperty(tag .. '.scale.x', s / data.scale)
-        setProperty(tag .. '.scale.y', s / data.scale)
-    end
+    BSP.vm(slot, frame, s, 13 + bob * 3)
 
     local weapon = weapons[slot] or weapons[W_KNIFE]
     local flash = spec and (clock - (spec.shotAt or -10) < 0.06 and weapon.flash > 0) or
@@ -1076,14 +837,7 @@ end
 
 function spawnShip(s, index)                      -- put one ship on its team's spawn number `index`
     resetBody(s)
-    if BSP then
-        s.x, s.y, s.jumpZ, s.ang = BSP.spawn(s.team, index)
-    else
-        local spawns = s.team == 1 and SPAWN_CT or SPAWN_T
-        local p = spawns[((index - 1) % #spawns) + 1]
-        s.x, s.y = p[1] * TS + TS / 2, p[2] * TS + TS / 2
-        s.ang = s.team == 1 and PI / 2 or -PI / 2      -- CTs face down the map, Ts face up
-    end
+    s.x, s.y, s.jumpZ, s.ang = BSP.spawn(s.team, index)
     s.tx, s.ty, s.px, s.py, s.tAng, s.targetZ = s.x, s.y, s.x, s.y, s.ang, s.jumpZ
     s.clip = weapons[s.weapon].mag
     s.goalSite = (getRandomInt(0, 1) == 0) and 'A' or 'B'
@@ -1115,7 +869,6 @@ local function startRound()               -- everyone back to their spawn, full 
     CHEATS.noclip = false
     bomb.planted, bomb.defused, bomb.exploded = false, false, false
     plantProg, defuseProg = 0, 0
-    distCache = {}
     for team = 0, 1 do
         for i, s in ipairs(teamMembers(team)) do
             spawnShip(s, i)
@@ -1324,7 +1077,7 @@ end
 function markDead(s, headshot)
     s.alive, s.hp = false, 0
     s.deadAt, s.headshot = clock, headshot
-    s.jumpZ = BSP and BSP.floorUnder(s.x, s.y, s.jumpZ + 4) or 0
+    s.jumpZ = BSP.floorUnder(s.x, s.y, s.jumpZ + 4)
     s.jumpVZ, s.onGround, s.vx, s.vy = 0, true, 0, 0
     if bomb.carrier == s.sid then dropBomb(s) end
 end
@@ -1803,17 +1556,9 @@ local function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage)
     local dx, dy, slope = cos(ang), sin(ang), tan(pitch)
     local flat = w.range * max(cos(pitch), 0.01)
     local wallDistance = flat
-    if BSP then
-        -- a breakable (grate, glass, crate) in the way takes the bullet's damage, and the bullet goes on once it breaks
-        wallDistance = BSP.shoot and BSP.shoot(x, y, eyeZ, dx, dy, slope, flat, canDamage and w.damage or 0)
-            or BSP.bulletDistance(x, y, eyeZ, dx, dy, slope, flat)
-    else
-        for d = 8, flat, 8 do
-            local z = eyeZ + d * slope
-            if z < 0 then wallDistance = d break end
-            if z < heightAt(x + dx * d, y + dy * d) then wallDistance = d - 8 break end
-        end
-    end
+    -- a breakable (grate, glass, crate) in the way takes the bullet's damage, and the bullet goes on once it breaks
+    wallDistance = BSP.shoot and BSP.shoot(x, y, eyeZ, dx, dy, slope, flat, canDamage and w.damage or 0)
+        or BSP.bulletDistance(x, y, eyeZ, dx, dy, slope, flat)
 
     local hit, hitDistance, hitZone = nil, wallDistance, nil
     for _, target in ipairs(order) do
@@ -2151,87 +1896,12 @@ local function botFire(b, target, dist)
     end
 end
 
-local function legacyBot(b, dt)                            -- the simple bot of the old tile map (no BSP)
-    if not b.alive or game.phase ~= PH_LIVE then return end
-    local w = weapons[b.weapon]
-    local speed = w.speed * 0.72
-    local target, dist = enemyInSight(b, BSP and 2400 or 900)
-    b.fireT = b.fireT - dt
-    if target then
-        b.seenFor = b.seenFor + dt
-        local want = atan2(target.y - b.y, target.x - b.x)
-        local d = angDiff(b.ang, want + b.aimErr)
-        local eyeZ = b.jumpZ + (b.duck and EYE_DUCK or EYE_STAND)
-        local aimZ = target.jumpZ + (target.duck and 30 or 42)
-        b.pitch = atan((aimZ - eyeZ) / max(dist, 1))
-        b.ang = b.ang + max(-6 * dt, min(6 * dt, d))
-        b.thinkT = b.thinkT - dt
-        if b.thinkT <= 0 then
-            b.thinkT = getRandomFloat(0.5, 1.2)
-            b.strafe = getRandomInt(-1, 1)
-            b.aimErr = getRandomFloat(-0.07, 0.07)
-        end
-        local mx, my = cos(want + 1.5708) * b.strafe * 0.7, sin(want + 1.5708) * b.strafe * 0.7
-        if dist > 560 then mx, my = mx + cos(want), my + sin(want) end
-        local len = sqrt(mx * mx + my * my)
-        if len > 0 then
-            if BSP then b.wx, b.wy, b.wspeed = mx / len, my / len, speed * 0.6
-            else moveShip(b, mx / len * speed * 0.6 * dt, my / len * speed * 0.6 * dt) end
-        end
-        if b.fireT <= 0 and b.seenFor > 0.45 and abs(d) < 0.12 then botFire(b, target, dist) end
-        return
-    end
-    b.seenFor = 0
-
-    -- no enemy in sight: walk to the objective
-    local gx, gy, gz, m
-    if b.team == 1 and bomb.planted and not bomb.defused then
-        gx, gy, gz = bomb.x, bomb.y, bomb.z
-    else
-        if BSP then gx, gy, gz = BSP.siteGoal(b.goalSite) else gx, gy, gz = siteCenter(b.goalSite) end
-        if b.team == 0 and bomb.planted then gx, gy, gz = bomb.x, bomb.y, bomb.z end          -- guard the bomb
-    end
-    local dGoal = sqrt((gx - b.x) ^ 2 + (gy - b.y) ^ 2)
-    local atHeight = not BSP or abs(b.jumpZ - (gz or 0)) < 64
-    local onSite = BSP and siteAt(b) == b.goalSite and dGoal < 160 or (not BSP and dGoal < SITE_RADIUS * 0.6)
-
-    if b.team == 0 and not bomb.planted and onSite then
-        b.botPlant = b.botPlant + dt
-        if b.botPlant >= PLANT_TIME then botPlant(b) end
-        return
-    end
-    if b.team == 1 and bomb.planted and not bomb.defused and dGoal < 45 and atHeight then
-        b.botDefuse = b.botDefuse + dt
-        if b.botDefuse >= DEFUSE_TIME then botDefuse() end
-        return
-    end
-    b.botPlant, b.botDefuse = 0, 0
-    if dGoal < 70 and atHeight and not (b.team == 0 and not bomb.planted) then return end
-    if BSP then
-        local dx, dy, jump, duck = BSP.steer(b, gx, gy, gz, clock)
-        if dx ~= 0 or dy ~= 0 then
-            b.wx, b.wy, b.wspeed, b.wjump, b.wduck = dx, dy, speed, jump, duck
-            b.ang = b.ang + max(-5 * dt, min(5 * dt, angDiff(b.ang, atan2(dy, dx))))
-        end
-        return
-    end
-    m = distMap(floor(gx / TS), floor(gy / TS))
-    local nx, ny = nextStep(b.x, b.y, m)
-    if nx then
-        local want = atan2(ny - b.y, nx - b.x)
-        local dx, dy = nx - b.x, ny - b.y
-        local len = sqrt(dx * dx + dy * dy)
-        if len > 1 then moveShip(b, dx / len * speed * dt, dy / len * speed * dt) end
-        b.ang = b.ang + max(-5 * dt, min(5 * dt, angDiff(b.ang, want)))
-    end
-end
-
 -- ===== bot AI ================================================================================================================
 -- Modelled on the way the CS: Source bots play: every round each team rolls a plan (rush, execute, split, default, ...), hands out
 -- roles (bomb carrier, escorts, lurker, rotators, hostage rescuer ...) and routes, and the bots then act on their own senses:
 -- they see in a field of view, hear footsteps and gunfire, share what they see over "radio", investigate noises, camp angles,
 -- rotate between sites, retake a planted bomb together, use grenades and fight with a skill that decides reaction time, aim and
--- burst control. Only used on BSP maps (the old tile map keeps the simple legacy bot).
+-- burst control.
 AI = { team = {}, difficulty = 2, hist = {}, version = 2 }
 local SKILL = { [0] = 0.22, 0.48, 0.72, 0.92 }
 
@@ -3371,7 +3041,7 @@ end
 
 
 local function updateBot(b, dt)
-    if BSP then AI.update(b, dt) else legacyBot(b, dt) end
+    AI.update(b, dt)
 end
 
 -- ===== networking ===========================================================================================================
@@ -3479,7 +3149,7 @@ local function handleNet(sid, body)
         s.hp, s.alive, s.weapon = tonumber(v[4]) or s.hp, alive, tonumber(v[6]) or s.weapon
         if team and s.team ~= team then s.team = team tint(s.dot, teamColor(team)) end
         s.kills, s.deaths = tonumber(v[8]) or s.kills, tonumber(v[9]) or s.deaths
-        s.targetZ = BSP and z or max(0, z)
+        s.targetZ = z
         s.duck = v[11] == '1'
         if v[12] == '1' then s.reloadUntil = clock + 0.2 end
         -- Optional observer fields. Older clients simply omit these trailing values.
@@ -3628,7 +3298,7 @@ local function loadMap()
 end
 
 -- The in-game chat: make it exist (also offline), keep it above the game view, and catch our own /commands.
-local COMMANDS = 'help noclip god pos kill restart bot_add bot_kick bot_stop bot_status endround lobby leave sv_cheats sky mouse glfix cull alpha lightmap exposure bot_difficulty bot_info mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney money give models endmatch'
+local COMMANDS = 'help noclip god pos kill restart bot_add bot_kick bot_stop bot_status endround lobby leave sv_cheats sky mouse lightmap exposure bot_difficulty bot_info mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney money give endmatch'
 local function setupChat()
     addHaxeLibrary('ChatBox', 'online.objects')
     addHaxeLibrary('SideUI', 'online.gui.sidebar')
@@ -3715,13 +3385,6 @@ local function runCommand(text)
         else
             say('This map has no lightmap material')
         end
-    elseif cmd == 'cull' then                               -- debugging: frustum culling of the map (off by default)
-        if BSP then BSP.cull(arg == '1') say('frustum culling ' .. (arg == '1' and 'ON' or 'OFF')) end
-    elseif cmd == 'alpha' then                              -- debugging: alpha test on the map textures (on by default)
-        if BSP then BSP.alpha(arg ~= '0') say('alpha test ' .. (arg ~= '0' and 'ON' or 'OFF')) end
-    elseif cmd == 'glfix' then                              -- debugging: the per-frame graphics-state reset (on by default)
-        CHEATS.noGlFix = arg == '0'
-        say('glfix ' .. (CHEATS.noGlFix and 'OFF' or 'ON'))
     elseif cmd == 'pos' then
         say(string.format('position %d %d %d   facing %d', floor(me.x), floor(me.y), floor(me.jumpZ), floor(math.deg(me.ang))))
     elseif cmd == 'kill' then
@@ -3790,11 +3453,6 @@ local function runCommand(text)
         for id, w in ipairs(weapons) do if not w.hidden and (w.key == arg or string.lower(w.name) == arg) then want = id end end
         if not want then say('weapons: usp glock18 deagle ak47 m4a1 mp5 m3 awp knife hegrenade flashbang smokegrenade') return end
         if giveWeapon(me, want) then deploy(want) say('gave ' .. weapons[want].name) else say('cannot carry more') end
-    elseif cmd == 'vm' then                                 -- first-person weapons: 3d (real models, default) or 2d (baked sprites)
-        V.vm3d = arg ~= '2d' and arg ~= '0'
-        say('first-person weapons: ' .. (V.vm3d and '3D models' or '2D sprites'))
-    elseif cmd == 'models' then
-        if BSP and BSP.models3d then say(BSP.models3d(arg)) else say('3D player models are not available on this map') end
     elseif cmd == 'bot_add' then
         if not needBotAuthority() then return end
         local count, teamArg = 1, words[2]
@@ -3885,6 +3543,7 @@ end
 
 function onCreate()
     loadMap()
+    if not BSP then return end                              -- not a converted map: onCreatePost says so
     addHaxeLibrary('FlxSpriteUtil', 'flixel.util')
     if inRoom() then
         online = true
@@ -4006,7 +3665,14 @@ end
 
 -- ===== setup (after the engine objects exist) ===================================================================================
 function onCreatePost()
-    -- hide everything FNF; the 3D view is a full screen sprite with the raycaster shader on it
+    if not BSP then
+        debugPrint('Counter-Strike: no converted map for the song "' .. tostring(_G.songPath) .. '" (maps/<song>/world.txt is missing)')
+        makeLuaText('csNoMap', 'There is no converted map for this song.\nmaps/' .. tostring(_G.songPath) .. '/world.txt is missing.', 1000, 140, 300)
+        setTextSize('csNoMap', 32)
+        addLuaText('csNoMap')
+        return
+    end
+    -- hide everything FNF; the game is drawn by the 3D view of maps/bsp_world.lua
     setProperty('camHUD.visible', false)
     setProperty('camGame.visible', false)
     setProperty('boyfriend.visible', false)
@@ -4017,85 +3683,53 @@ function onCreatePost()
     RP.init()                                               -- watching a replay, or recording this match?
     meSid = RP.replay and 'viewer' or (online and getPlayerSelfSID() or 'me')
 
-    -- the 3D view
-    if BSP then
-        local ok, err, info = pcall(BSP.createView)
-        V.shader = ok and err == ''
-        V.viewError = not V.shader and tostring(err) or nil
-        V.viewInfo = info
-        makeLuaSprite('csShade', '', 0, 0)
-        makeGraphic('csShade', VIEW_W, VIEW_H, 'FFFFFF')
-        setObjectCamera('csShade', 'other')
-        setProperty('csShade.alpha', 0)
-        addLuaSprite('csShade', true)
-        makeLuaSprite('csScope', 'cstrike/generated/fx/scope', 0, 0)
-        setObjectCamera('csScope', 'other')
-        setProperty('csScope.visible', false)
-        addLuaSprite('csScope', true)
-    else
-        makeLuaSprite('csView', '', 0, 0)
-        makeGraphic('csView', VIEW_W, VIEW_H, 'FFFFFF')
-        setObjectCamera('csView', 'other')
-        addLuaSprite('csView', true)
-        V.shader = (initLuaShader and initLuaShader('cs3d_v3')) and true or false
-        if V.shader then
-            setSpriteShader('csView', 'cs3d_v3')
-            setShaderSampler2D('csView', 'mapTex', 'bl_map')
-            setShaderSampler2D('csView', 'ctTex', 'cstrike/generated/players/ct')
-            setShaderSampler2D('csView', 'tTex', 'cstrike/generated/players/t')
-            for i = 0, NPL - 1 do
-                setShaderFloatArray('csView', 'uP' .. i .. 'a', { 0, 0, 0, 0 })
-                setShaderFloatArray('csView', 'uP' .. i .. 'b', { -1, 0, 0, 0 })
-                setShaderFloatArray('csView', 'uP' .. i .. 'c', { 0, 0, 0, 0 })
-            end
-            for i = 0, NBUL - 1 do setShaderFloatArray('csView', 'uB' .. i, { 0, 0, 0, 0 }) end
-            setShaderFloatArray('csView', 'uSite', { SITES.A[1], SITES.A[2], SITES.B[1], SITES.B[2] })
-        end
-    end
-    createViewSprites()
+    -- the 3D view (maps/bsp_world.lua)
+    local ok, err, info = pcall(BSP.createView)
+    V.shader = ok and err == ''
+    V.viewError = not V.shader and tostring(err) or nil
+    V.viewInfo = info
+    makeLuaSprite('csShade', '', 0, 0)
+    makeGraphic('csShade', VIEW_W, VIEW_H, 'FFFFFF')
+    setObjectCamera('csShade', 'other')
+    setProperty('csShade.alpha', 0)
+    addLuaSprite('csShade', true)
+    makeLuaSprite('csScope', 'cstrike/generated/fx/scope', 0, 0)
+    setObjectCamera('csScope', 'other')
+    setProperty('csScope.visible', false)
+    addLuaSprite('csScope', true)
+    createMuzzleFlash()
 
     for i = 1, MAX_TRACERS do tracers[i] = { active = false, x = 0, y = 0, z = 0, endX = 0, endY = 0, endZ = 0, life = 0 } end
 
     -- crosshair (CS green), drawn under the HUD
     for i = 1, 4 do mkRect('csX' .. i, -20, -20, 2, 2, '32FA32', 0.9) end
 
-    -- radar (top left): a circle that scrolls and turns with you; the old fixed picture when the big radar or the shader is missing
-    if BSP then
-        MMS = BSP.radarScale
-        V.radarD = 210                                      -- diameter on screen, pixels
-        V.radarStill, V.radarMove = 850, 1500               -- map units from the middle to the rim standing still / running
-        if BSP.radarHi and initLuaShader and initLuaShader('radar') then
-            makeLuaSprite('csRadar', '', MM_X, MM_Y)
-            makeGraphic('csRadar', V.radarD, V.radarD, 'FFFFFF')
-            setObjectCamera('csRadar', 'other')
-            addLuaSprite('csRadar', true)
-            setSpriteShader('csRadar', 'radar')
-            setShaderSampler2D('csRadar', 'radarTex', BSP.radarHi)
-            setShaderFloatArray('csRadar', 'uA', { 0.5, 0.5, 0.1, 0.1 })
-            setShaderFloatArray('csRadar', 'uB', { 1, 0, 0, 0 })
-            V.radar = { zoom = 0, t = nil }
-            mkCircle('csMMme', 5)                           -- you, in the middle
-            tint('csMMme', 'FFFFFF')
-            setProperty('csMMme.x', MM_X + V.radarD / 2 - 5)
-            setProperty('csMMme.y', MM_Y + V.radarD / 2 - 5)
-        else
-            makeLuaSprite('csRadar', BSP.radarImage, MM_X, MM_Y)
-            setObjectCamera('csRadar', 'other')
-            addLuaSprite('csRadar', true)
-        end
-        for _, name in ipairs(BSP.mode == 'bomb' and { 'A', 'B' } or {}) do
-            local sx, sy = BSP.siteGoal(name)
-            mkText('csMMT' .. name, name, MM_X + sx * MMS - 10, MM_Y + sy * MMS - 8, 20, 14, 'FFD060', 'center')
-        end
+    -- radar (top left): a circle that scrolls and turns with you; a fixed picture when the big radar or its shader is missing
+    MMS = BSP.radarScale
+    V.radarD = 210                                      -- diameter on screen, pixels
+    V.radarStill, V.radarMove = 850, 1500               -- map units from the middle to the rim standing still / running
+    if BSP.radarHi and initLuaShader and initLuaShader('radar') then
+        makeLuaSprite('csRadar', '', MM_X, MM_Y)
+        makeGraphic('csRadar', V.radarD, V.radarD, 'FFFFFF')
+        setObjectCamera('csRadar', 'other')
+        addLuaSprite('csRadar', true)
+        setSpriteShader('csRadar', 'radar')
+        setShaderSampler2D('csRadar', 'radarTex', BSP.radarHi)
+        setShaderFloatArray('csRadar', 'uA', { 0.5, 0.5, 0.1, 0.1 })
+        setShaderFloatArray('csRadar', 'uB', { 1, 0, 0, 0 })
+        V.radar = { zoom = 0, t = nil }
+        mkCircle('csMMme', 5)                           -- you, in the middle
+        tint('csMMme', 'FFFFFF')
+        setProperty('csMMme.x', MM_X + V.radarD / 2 - 5)
+        setProperty('csMMme.y', MM_Y + V.radarD / 2 - 5)
     else
-        mkRect('csMMbg', MM_X - 3, MM_Y - 3, MAP_W * MMS + 6, MAP_H * MMS + 6, '0A2A0A', 0.6)
-        for i, r in ipairs(FLOOR_RECTS) do
-            mkRect('csMM' .. i, MM_X + r[1] * TS * MMS, MM_Y + r[2] * TS * MMS, r[3] * TS * MMS, r[4] * TS * MMS, '2F6B2F', 0.7)
-        end
-        for name, _ in pairs(SITES) do
-            local sx, sy = siteCenter(name)
-            mkText('csMMT' .. name, name, MM_X + sx * MMS - 10, MM_Y + sy * MMS - 8, 20, 14, 'FFD060', 'center')
-        end
+        makeLuaSprite('csRadar', BSP.radarImage, MM_X, MM_Y)
+        setObjectCamera('csRadar', 'other')
+        addLuaSprite('csRadar', true)
+    end
+    for _, name in ipairs(BSP.mode == 'bomb' and { 'A', 'B' } or {}) do
+        local sx, sy = BSP.siteGoal(name)
+        mkText('csMMT' .. name, name, MM_X + sx * MMS - 10, MM_Y + sy * MMS - 8, 20, 14, 'FFD060', 'center')
     end
 
     -- players
@@ -4112,13 +3746,7 @@ function onCreatePost()
     me = createShip(meSid, online and shipName(meSid) or 'YOU', true, false, myTeam)
     resetLocalAmmo()
     giveKit(me)
-    if BSP then                                             -- look around the map while waiting for the round
-        me.x, me.y, me.jumpZ, me.ang = BSP.spawn(myTeam, 1)
-    else
-        local spawn = (myTeam == 1 and SPAWN_CT or SPAWN_T)[1]
-        me.x, me.y = spawn[1] * TS + TS / 2, spawn[2] * TS + TS / 2
-        me.ang = myTeam == 1 and PI / 2 or -PI / 2
-    end
+    me.x, me.y, me.jumpZ, me.ang = BSP.spawn(myTeam, 1)    -- look around the map while waiting for the round
     me.alive = true
     V.nextAttack = weapons[me.weapon].deploy
     V.anim = { action = 'draw', elapsed = 0, weapon = me.weapon, sound = 1 }
@@ -4168,10 +3796,8 @@ function onCreatePost()
     setProperty('csBarBG.visible', false)
     setProperty('csBar.visible', false)
 
-    if BSP and not V.shader then
+    if not V.shader then
         setText('csBanner', '3D VIEW FAILED TO START - please send this message:\n' .. tostring(V.viewError))
-    elseif not V.shader then
-        setText('csBanner', 'SHADERS ARE OFF - turn on "Shaders" in the options (the 3D view is a shader)')
     elseif online and others > 0 then
         setText('csBanner', 'WAITING FOR PLAYERS ON BOTH SIDES\n(BF side = Counter-Terrorists, Opponent side = Terrorists)')
     end
@@ -4236,28 +3862,6 @@ local function camTarget()
 end
 
 function camTargetAng() return camTarget().ang end
-
--- PM_Friction + PM_Accelerate / PM_AirAccelerate
-local function walk(s, dt, wishX, wishY, wishSpeed)
-    if s.onGround then
-        local speed = sqrt(s.vx * s.vx + s.vy * s.vy)
-        if speed > 0 then
-            local keep = max(0, speed - max(speed, PHYS.stopSpeed) * PHYS.friction * dt) / speed
-            s.vx, s.vy = s.vx * keep, s.vy * keep
-        end
-    end
-    if wishSpeed > 0 then
-        local capped = s.onGround and wishSpeed or min(wishSpeed, PHYS.airCap)
-        local add = capped - (s.vx * wishX + s.vy * wishY)
-        if add > 0 then
-            local push = min(add, (s.onGround and PHYS.accel or PHYS.airAccel) * wishSpeed * dt)
-            s.vx, s.vy = s.vx + push * wishX, s.vy + push * wishY
-        end
-    end
-    local hitX, hitY = moveShip(s, s.vx * dt, s.vy * dt)
-    if hitX then s.vx = 0 end
-    if hitY then s.vy = 0 end
-end
 
 local function down(key) return not CHEATS.typing and keyboardPressed(key) and true or false end
 local function tapped(key) return not CHEATS.typing and keyboardJustPressed(key) and true or false end
@@ -4349,7 +3953,7 @@ local function updateMe(dt, live, frozen)
         end
     end
     local inTime = (game.phase == PH_FREEZE) or (game.phase == PH_LIVE and nowMs() < game.phaseMs + CFG.buyTime * 1000)
-    local inZone = me.alive and (not BSP or BSP.inBuyZone(me.x, me.y, me.jumpZ, me.team))
+    local inZone = me.alive and BSP.inBuyZone(me.x, me.y, me.jumpZ, me.team)
     local canBuyNow = inTime and inZone
     V.inBuyZone, V.canBuy = inZone, canBuyNow
     if tapped('B') then
@@ -4409,23 +4013,22 @@ local function updateMe(dt, live, frozen)
             playCsSound('cstrike/weapons/clipin1')
         end
     end
-    if me.alive and BSP and BSP.use and tapped('E') and not (game.mode == 'hostage' and me.team == 1 and nearestHostage(me.x, me.y, me.jumpZ, 110)) then
+    if me.alive and BSP.use and tapped('E') and not (game.mode == 'hostage' and me.team == 1 and nearestHostage(me.x, me.y, me.jumpZ, 110)) then
         local kind, id = BSP.use(me.x, me.y, me.jumpZ + (me.duck and EYE_DUCK or EYE_STAND), me.ang, me)      -- doors, buttons
         if kind then net('O|U|' .. kind .. '|' .. id .. '|' .. me.sid) end
     end
     local holding = down('E')
-    local hasBomb = bomb.carrier == me.sid or not BSP
+    local hasBomb = bomb.carrier == me.sid
     if live and me.alive and bomb.carrier == me.sid and tapped('G') then
         dropBomb(me)
         net(string.format('I|0|%d|%d|%d|%s', floor(me.x), floor(me.y), floor(me.jumpZ), me.sid))
     end
     local planting = live and me.onGround and me.team == 0 and not bomb.planted and site ~= nil and holding and hasBomb
     local defusing = live and me.onGround and me.team == 1 and bomb.planted and not bomb.defused and holding and
-        ((me.x - bomb.x) ^ 2 + (me.y - bomb.y) ^ 2) < 64 ^ 2 and (not BSP or abs(me.jumpZ - bomb.z) < 64)
+        ((me.x - bomb.x) ^ 2 + (me.y - bomb.y) ^ 2) < 64 ^ 2 and abs(me.jumpZ - bomb.z) < 64
 
     local jump = live and (me.onGround or me.ladder) and not holding and tapped('SPACE') and not CHEATS.noclip
     if jump then
-        if not BSP then me.jumpVZ, me.onGround = PHYS.jump, false end
         playCsSound('cstrike/player/pl_jump' .. getRandomInt(1, 2))
     end
 
@@ -4433,10 +4036,7 @@ local function updateMe(dt, live, frozen)
     local st = (down('D') and 1 or 0) - (down('A') and 1 or 0)
     local len = sqrt(fw * fw + st * st)
     local maxSpeed = (w.scope and V.zoom > 0) and 150 or w.speed
-    -- BSP applies stance speed after the collision-approved hull check.
-    if not BSP then
-        if me.duck then maxSpeed = maxSpeed * PHYS.duckScale elseif me.walking then maxSpeed = maxSpeed * PHYS.walkScale end
-    end
+    -- BSP.move applies the stance speed after the collision-approved hull check.
     local wx, wy = 0, 0
     if len > 0 then
         local ca, sa = cos(me.ang), sin(me.ang)
@@ -4452,17 +4052,8 @@ local function updateMe(dt, live, frozen)
     else
         local still = frozen or planting or defusing
         if still then me.vx, me.vy = 0, 0 end
-        if BSP then
-            me.ladderIn = { fw = still and 0 or fw, st = st, pitch = V.pitch, yaw = me.ang }
-            BSP.move(me, dt, wx, wy, (len > 0 and not still) and maxSpeed or 0, me.duck, jump, PHYS.duckScale, me.walking, PHYS.walkScale)
-        else
-            if not still then walk(me, dt, wx, wy, len > 0 and maxSpeed or 0) end
-            if not me.onGround then
-                me.jumpZ = me.jumpZ + me.jumpVZ * dt - PHYS.gravity * dt * dt / 2
-                me.jumpVZ = me.jumpVZ - PHYS.gravity * dt
-                if me.jumpZ <= 0 then me.jumpZ, me.jumpVZ, me.onGround = 0, 0, true end
-            end
-        end
+        me.ladderIn = { fw = still and 0 or fw, st = st, pitch = V.pitch, yaw = me.ang }
+        BSP.move(me, dt, wx, wy, (len > 0 and not still) and maxSpeed or 0, me.duck, jump, PHYS.duckScale, me.walking, PHYS.walkScale)
     end
 
     -- Keep eye height in sync with the collision solver's accepted stance.
@@ -4587,7 +4178,7 @@ local function updateSpotting(dt)
             for _, f in ipairs(order) do
                 if f.team == me.team and f.alive and f.x > -400 and e.x > -400 then
                     local dx, dy = e.x - f.x, e.y - f.y
-                    if dx * dx + dy * dy < (BSP and 2400 or VIEW_RANGE) ^ 2 and sees(f, e) then
+                    if dx * dx + dy * dy < 2400 ^ 2 and sees(f, e) then
                         e.spotUntil = clock + 0.35
                         break
                     end
@@ -4596,8 +4187,6 @@ local function updateSpotting(dt)
         end
     end
 end
-
-local function setU(name, a, b, c, d) setShaderFloatArray('csView', name, { a, b, c, d }) end
 
 -- In-between poses (dev-tools/bake_blends.py): the 3D models only have 6-8 keyframes per stride, so the baker appends blended poses
 -- after the keyframes and we pick the nearest one for the exact phase of the cycle. The layout must match that script:
@@ -4695,43 +4284,7 @@ local function updateCamera(dt)
         V.punchUp, V.punchSide = V.punchUp * keep, V.punchSide * keep
     end
     if not V.shader then return end
-    if BSP then return V.drawMap() end
-    local ct = camTarget()
-    local mine = (ct == me)
-    local yaw = ct.ang + (mine and math.rad(V.punchSide) or 0)
-    local pitch = mine and max(-1.55, min(1.55, V.pitch + math.rad(V.punchUp))) or (ct.pitch or 0)
-    local eye = ct.eye or (ct.duck and EYE_DUCK or EYE_STAND)
-    if not ct.alive then eye = max(10, eye - (clock - ct.deadAt) * 90) end
-    local zoom = mine and V.zoom or (ct.zoom or 0)
-    local pulse = 0
-    if bomb.planted and not bomb.defused then pulse = (clock < V.beepUntil) and 1 or 0 end
-
-    setU('uCam', ct.x / TS, ct.y / TS, yaw, pitch)
-    setU('uSt', clock, (ct.jumpZ + eye) / TS, ZOOM[zoom], zoom > 0 and 1 or 0)
-    setU('uBomb', bomb.x / TS, bomb.y / TS, (bomb.planted and not bomb.defused and not bomb.exploded) and 1 or 0, 0)
-
-    local slots = 0
-    for _, s in ipairs(order) do
-        local visible = s.alive or s.deadAt > 0             -- bodies stay until the next round
-        if not (s == ct and (s.alive or clock - s.deadAt < 2.0)) and visible and s.x > -400 and slots < NPL then
-            local legs, torso, legYaw, dz = posesFor(s)
-            setU('uP' .. slots .. 'a', s.x / TS, s.y / TS, s.ang, s.jumpZ / TS)
-            setU('uP' .. slots .. 'b', s.team, legs, torso, legYaw)
-            setU('uP' .. slots .. 'c', dz, 0, 0, 0)
-            slots = slots + 1
-        end
-    end
-    for i = slots, V.lastSlots - 1 do setU('uP' .. i .. 'b', -1, 0, 0, 0) end
-    V.lastSlots = slots
-
-    local nb = 0
-    for _, b in ipairs(tracers) do
-        if b.active and nb < NBUL then
-            setU('uB' .. nb, b.x / TS, b.y / TS, b.endX / TS, b.endY / TS)
-            nb = nb + 1
-        end
-    end
-    setU('uFx', mine and V.dmg or 0, nb, ct.alive and 0 or 1, pulse)
+    V.drawMap()
 end
 
 function V.drawMap()
@@ -4743,7 +4296,7 @@ function V.drawMap()
     if not ct.alive then eye = max(10, eye - (clock - ct.deadAt) * 90) end
     local zoom = mine and V.zoom or (ct.zoom or 0)
     local ez = ct.jumpZ + eye
-    if not CHEATS.noGlFix then BSP.invalidate() end
+    BSP.invalidate()                                        -- put the graphics state back after the 2D draws (HUD, chat), see w3Invalidate
     BSP.camera(ct.x, ct.y, ez, yaw, pitch, ZOOM[zoom])
 
     local slots = 0
@@ -4903,7 +4456,7 @@ local function updateBomb(t)
     if bomb.exploded and not bomb.blasted then
         bomb.blasted = true
         for _, s in ipairs(order) do
-            local d = sqrt((s.x - bomb.x) ^ 2 + (s.y - bomb.y) ^ 2 + (BSP and (s.jumpZ - bomb.z) ^ 2 or 0))
+            local d = sqrt((s.x - bomb.x) ^ 2 + (s.y - bomb.y) ^ 2 + (s.jumpZ - bomb.z) ^ 2)
             if s.alive and (s.isLocal or (s.isBot and isBotAuthority())) and d < 875 then hurt(s, 500 * (1 - d / 875), 1.0, 'chest', s.sid, 0) end
         end
     end
@@ -5123,7 +4676,7 @@ local function updateHud(dt, t)
     setProperty('csBar.visible', prog > 0)
     if prog > 0 then setGraphicSize('csBar', max(1, floor(300 * prog)), 14) updateHitbox('csBar') end
     if me.alive and game.phase == PH_LIVE and me.team == 0 and not bomb.planted and plantProg == 0 and siteAt(me) then
-        label = (bomb.carrier == me.sid or not BSP) and 'HOLD E TO PLANT THE BOMB' or ''
+        label = bomb.carrier == me.sid and 'HOLD E TO PLANT THE BOMB' or ''
     end
     if label == '' and me.alive and game.phase == PH_LIVE and me.team == 0 and not bomb.planted and BSP then
         if bomb.carrier == me.sid then label = 'YOU HAVE THE BOMB   (G: drop)'
@@ -5229,6 +4782,7 @@ function RP.step(dt)
 end
 
 function onUpdate(elapsed)
+    if not BSP then return end
     if not me then return end
     if RP.replay then elapsed = elapsed * RP.rate() end      -- the replay speed (arrow keys)
     local dt = min(elapsed, RP.replay and 0.15 or 0.05)
@@ -5255,7 +4809,7 @@ function onUpdate(elapsed)
     updateSpotting(dt)
     updateBomb(t)
     updateCamera(dt)
-    updateViewSprites(dt)
+    updateViewModel(dt)
     updateCrosshair(dt)
     updateNetwork(dt)
 

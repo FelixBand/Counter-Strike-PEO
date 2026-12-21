@@ -1345,23 +1345,20 @@ function W.createView()
                         if (list == null) { list = []; W3.doors.set(m.door, list); }
                         for (pm in parts) list.push(pm);
                     }
-                    made.mesh.bounds = new NullBounds(true);      // never frustum-cull the map (see /cull)
+                    made.mesh.bounds = new NullBounds(true);      // never frustum-cull the map
                     if (m.tex < 0) { made.mesh.visible = false; W3.skyMeshes.push(made.mesh); }   // the clear colour is the sky
                 }
 
                 W3.mats = [
-                    textured('cstrike/generated/players/t', true),
-                    textured('cstrike/generated/players/ct', true),
-                    new ColorMaterial(0xFFD27A),
-                    new ColorMaterial(0x3D4433),
-                    new ColorMaterial(0xFF2010),
-                    new ColorMaterial(0xB4B8B8, 0.9),
+                    new ColorMaterial(0xFFD27A),                   // 0 tracer
+                    new ColorMaterial(0xFF2010),                   // 1 the bomb's light
+                    new ColorMaterial(0xB4B8B8, 0.9),              // 2 smoke
                     new ColorMaterial(0x4A5A3A),
                     new ColorMaterial(0xFFA030, 0.7),
                     new ColorMaterial(0xFFFFFF, 0.8)
                 ];
                 for (m in W3.mats) m.bothSides = true;
-                for (i in 5...9) { var cm:ColorMaterial = cast W3.mats[i]; cm.alphaBlending = (i != 6); }
+                for (i in 2...6) { var cm:ColorMaterial = cast W3.mats[i]; cm.alphaBlending = (i != 3); }
                 log += 'built; stage ' + FlxG.stage.stageWidth + 'x' + FlxG.stage.stageHeight;
                 return 'ok: ' + log;
             } catch (e:Dynamic) {
@@ -1458,12 +1455,6 @@ function W.createView()
                 }
             } catch (e:Dynamic) {}
         });
-        createCallback('w3Cull', function(on:Bool) {
-            for (m in W3.world) {
-                if (on) { m.bounds = new BoundingSphere(); m.bounds.fromGeometry(m.geometry); }
-                else m.bounds = new NullBounds(true);
-            }
-        });
         createCallback('w3Lightmap', function(on:Bool) {
             W3.lightOn = on;
             for (m in W3.lightMeshes) m.visible = on && !(m.extra != null && m.extra.gone == true);
@@ -1473,9 +1464,6 @@ function W.createView()
             for (lp in W3.litPages) lp.colorTransform = new ColorTransform(tex, tex, tex, 1);
             W3.lightMat.colorTransform = new ColorTransform(light, light, light, 1);
             return true;
-        });
-        createCallback('w3Alpha', function(on:Bool) {
-            for (p in W3.pages) p.alphaThreshold = on ? 0.5 : 0;
         });
         // ---- real 3D players (dev-tools/bake_meshes.py): one shared geometry per pose, swapped on the soldier's two meshes
         createCallback('w3ModelsLoad', function(team:Int, text:String, img:String) {
@@ -1795,8 +1783,6 @@ function W.vmHide()
 end
 
 function W.sky(on) w3Sky(on) end
-function W.cull(on) w3Cull(on) end
-function W.alpha(on) w3Alpha(on) end
 function W.lightmap(on) if type(w3Lightmap) == 'function' then w3Lightmap(on) end end
 function W.exposure(tex, light) if type(w3Exposure) == 'function' then return w3Exposure(tex, light) end return false end
 function W.invalidate() w3Invalidate() end
@@ -1806,51 +1792,29 @@ local function quad(id, mat, p) shown[id] = true w3Quad(id, mat, p) end
 local function hide(id) if shown[id] then shown[id] = false w3Hide(id) end end
 W.hide = hide
 
--- billboards from the player atlas (see dev-tools/bake_assets.py)
-local ACW, ACH, ACOLS, ATLAS, PXU, DEATH_POSE, DEATH_SCALE = 160, 128, 25, 4096, 5 / 3, 52, 0.68
-
-local function viewDir(tox, toy, yaw)
-    local fx, fy = cos(yaw), sin(yaw)
-    local phi = math.atan2(tox * -fy + toy * fx, tox * fx + toy * fy)
-    return floor(phi / (math.pi / 6) + 0.5) % 12
-end
-
--- one layer of a soldier. dz lifts the layer (torso follows the pelvis), forward pulls it toward the camera
-local function layer(id, team, pose, dir, x, y, z, nx, ny, dz, forward)
-    local scale = (pose >= DEATH_POSE and pose < DEATH_POSE + 10) and DEATH_SCALE or 1
-    local index = pose * 12 + dir
-    local cx, cy = (index % ACOLS) * ACW, floor(index / ACOLS) * ACH
-    local half = (ACW / 2 - 1) / (PXU * scale)
-    local top = z + dz + (ACH - 1 - 4 * PXU) / (PXU * scale)
-    local bottom = z + dz + (1 - 4 * PXU) / (PXU * scale)
-    local rx, ry = ny, -nx                                  -- texture "right" as seen from the camera
-    x, y = x + nx * forward, y + ny * forward
-    quad(id, team, {
-        x - rx * half, top, -(y - ry * half), x + rx * half, top, -(y + ry * half),
-        x - rx * half, bottom, -(y - ry * half), x + rx * half, bottom, -(y + ry * half),
-        (cx + 1) / ATLAS, (cy + 1) / ATLAS, (cx + ACW - 1) / ATLAS, (cy + ACH - 1) / ATLAS })
-end
-
-local MODELS3D, modelsLoaded, modelsTried = false, false, false
+local modelsLoaded = false
 local weaponsOk = false                                     -- the p_ weapon models (models/weapons3d) are loaded
 local hostagesLoaded, hostagesOk = false, false
 local bombLoaded, bombModels = false, 0
 local PLAYER_POSES, HOSTAGE_POSES = 66, 18            -- keyframes; dev-tools/bake_blends.py appends in-between poses after them
 local playerBlends, hostageBlends = true, true
-function W.models3d(arg)                                    -- real 3D players (default on); /models 0 goes back to billboards
-    modelsTried = true
-    if arg == '0' then MODELS3D = false return 'billboard players' end
+-- loads the 3D players, hostages, bomb and weapons once; returns an error text when the player models are missing
+local modelsError = nil
+local function loadModels()
+    if modelsLoaded then return modelsError end
+    modelsLoaded = true
     if not (checkFileExists('models/players3d/t.txt') and checkFileExists('models/players3d/ct.txt')) then
-        return 'no 3D models: run  python dev-tools/bake_meshes.py  first'
+        modelsError = 'no 3D player models: run  python dev-tools/bake_meshes.py  first'
+        debugPrint(modelsError)
+        return modelsError
     end
-    if not modelsLoaded then
+    do
         for team, key in pairs({ [0] = 't', [1] = 'ct' }) do
             local r = w3ModelsLoad(team, getTextFromFile('models/players3d/' .. key .. '.txt'), 'cstrike/generated/models/' .. key)
             debugPrint('3D models ' .. key .. ': ' .. tostring(r))
-            if type(r) ~= 'string' or string.sub(r, 1, 2) ~= 'ok' then return 'could not load 3D models: ' .. tostring(r) end
+            if type(r) ~= 'string' or string.sub(r, 1, 2) ~= 'ok' then modelsError = 'could not load 3D models: ' .. tostring(r) return modelsError end
             if (tonumber(string.match(r, 'ok (%d+)')) or 0) < PLAYER_POSES + 1 then playerBlends = false end    -- no in-between poses baked
         end
-        modelsLoaded = true
         if checkFileExists('models/weapons3d/p_weapons.txt') and checkFileExists('models/weapons3d/hands_t.txt') and checkFileExists('models/weapons3d/hands_ct.txt') then
             local r = w3WeaponsLoad(getTextFromFile('models/weapons3d/p_weapons.txt'), 'cstrike/generated/models/p_weapons',
                                     getTextFromFile('models/weapons3d/hands_t.txt'), getTextFromFile('models/weapons3d/hands_ct.txt'))
@@ -1882,44 +1846,27 @@ function W.models3d(arg)                                    -- real 3D players (
             end
         end
     end
-    MODELS3D = true
-    return '3D player models ON'
+    return nil
 end
 
 -- true when the in-between poses are in the model files (script.lua then asks for them)
-function W.blends() return MODELS3D and playerBlends end
-function W.hostageBlends() return MODELS3D and hostagesOk and hostageBlends end
+function W.blends() return not loadModels() and playerBlends end
+function W.hostageBlends() return not loadModels() and hostagesOk and hostageBlends end
 
 -- weapon: 0 usp, 1 ak47, 2 m3, 3 awp, 4 glock18, 5 deagle, 6 mp5, 7 m4a1, 8 knife, 9 hegrenade, 10 flashbang, 11 smokegrenade (the order of the weapons table - 1)
 function W.soldier(slot, team, legs, torso, aimYaw, legYaw, dz, x, y, z, camX, camY, pitch, weapon)
-    if not modelsTried then debugPrint('3D models: ' .. W.models3d('1')) end     -- on by default, billboards if the files are missing
-    if MODELS3D then
-        hide('L' .. slot) hide('T' .. slot)
-        w3Body('P' .. slot, team, legs, torso, x, y, z, dz, legYaw, aimYaw, pitch or 0, (weaponsOk and weapon) or -1)
-        return
-    end
-    local nx, ny = camX - x, camY - y
-    local d = sqrt(nx * nx + ny * ny)
-    if d < 1 then W.hideSoldier(slot) return end
-    nx, ny = nx / d, ny / d
-    if legs >= 0 then
-        layer('L' .. slot, team, legs, viewDir(nx, ny, legYaw), x, y, z, nx, ny, 0, 0)
-        layer('T' .. slot, team, torso, viewDir(nx, ny, aimYaw), x, y, z, nx, ny, dz, 0.6)
-    else
-        hide('L' .. slot)
-        layer('T' .. slot, team, torso, viewDir(nx, ny, aimYaw), x, y, z, nx, ny, 0, 0)
-    end
+    if loadModels() then return end
+    w3Body('P' .. slot, team, legs, torso, x, y, z, dz, legYaw, aimYaw, pitch or 0, (weaponsOk and weapon) or -1)
 end
 
 -- a hostage is only ever a 3D model (poses 0-5 crouching, 6-9 standing, 10-17 walking). Returns false when the models are not there.
 function W.hostage(slot, skin, pose, yaw, x, y, z)
-    if not modelsTried then debugPrint('3D models: ' .. W.models3d('1')) end
-    if not (MODELS3D and hostagesOk) then return false end
+    if loadModels() or not hostagesOk then return false end
     w3Body('P' .. slot, 2 + skin, -1, pose, x, y, z, 0, yaw, yaw, 0, -1)
     return true
 end
 
-function W.hideSoldier(slot) hide('L' .. slot) hide('T' .. slot) if MODELS3D then w3BodyHide('P' .. slot) end end
+function W.hideSoldier(slot) if modelsLoaded then w3BodyHide('P' .. slot) end end
 function W.hideSlots(a, b) for i = a, b do W.hideSoldier(i) end end
 
 function W.tracer(slot, x1, y1, z1, x2, y2, z2, camX, camY, camZ)
@@ -1929,29 +1876,17 @@ function W.tracer(slot, x1, y1, z1, x2, y2, z2, camX, camY, camZ)
     local l = sqrt(sx * sx + sy * sy + sz * sz)
     if l < 1e-3 then hide('B' .. slot) return end
     sx, sy, sz = sx / l * 0.5, sy / l * 0.5, sz / l * 0.5
-    quad('B' .. slot, 2, { x1 + sx, z1 + sz, -(y1 + sy), x2 + sx, z2 + sz, -(y2 + sy),
+    quad('B' .. slot, 0, { x1 + sx, z1 + sz, -(y1 + sy), x2 + sx, z2 + sz, -(y2 + sy),
         x1 - sx, z1 - sz, -(y1 - sy), x2 - sx, z2 - sz, -(y2 - sy), 0, 0, 1, 1 })
 end
 
-function W.bomb(show, x, y, z, blink, dropped)
-    if not modelsTried then debugPrint('3D models: ' .. W.models3d('1')) end
-    if MODELS3D and bombModels == 2 then                    -- the real models: w_c4.mdl planted, w_backpack.mdl on the ground
-        hide('c1') hide('c2')
-        if not show then hide('c3') w3BodyHide('C4') return end
-        w3Body('C4', dropped and 5 or 4, -1, 0, x, y, z, 0, dropped and 0.6 or 0, 0, 0, -1)
-        if blink and not dropped then
-            quad('c3', 4, { x - 1.2, z + 6.8, -(y - 1.2), x + 1.2, z + 6.8, -(y - 1.2), x - 1.2, z + 6.8, -(y + 1.2), x + 1.2, z + 6.8, -(y + 1.2), 0, 0, 1, 1 })
-        else hide('c3') end
-        return
-    end
-    if not show then hide('c1') hide('c2') hide('c3') return end
-    local function face(id, mat, ax, ay, az, bx, by, bz, cx, cy, cz, ex, ey, ez)
-        quad(id, mat, { x + ax, z + az, -(y + ay), x + bx, z + bz, -(y + by),
-            x + cx, z + cz, -(y + cy), x + ex, z + ez, -(y + ey), 0, 0, 1, 1 })
-    end
-    face('c1', 3, -7, -5, 6, 7, -5, 6, -7, 5, 6, 7, 5, 6)
-    face('c2', 3, -7, 5, 6, 7, 5, 6, -7, 5, 0, 7, 5, 0)
-    if blink then face('c3', 4, -2, -2, 6.2, 2, -2, 6.2, -2, 2, 6.2, 2, 2, 6.2) else hide('c3') end
+function W.bomb(show, x, y, z, blink, dropped)         -- w_c4.mdl planted, w_backpack.mdl on the ground, with a blinking light on the C4
+    if loadModels() or bombModels < 2 then return end
+    if not show then hide('c3') w3BodyHide('C4') return end
+    w3Body('C4', dropped and 5 or 4, -1, 0, x, y, z, 0, dropped and 0.6 or 0, 0, 0, -1)
+    if blink and not dropped then
+        quad('c3', 1, { x - 1.2, z + 6.8, -(y - 1.2), x + 1.2, z + 6.8, -(y - 1.2), x - 1.2, z + 6.8, -(y + 1.2), x + 1.2, z + 6.8, -(y + 1.2), 0, 0, 1, 1 })
+    else hide('c3') end
 end
 
 -- a camera facing square (grenades, smoke, explosions)
@@ -1966,17 +1901,17 @@ local function puff(id, mat, x, y, z, half, camX, camY, up)
 end
 
 function W.nade(slot, kind, x, y, z, camX, camY)          -- kind: 10 HE, 11 flash, 12 smoke
-    puff('N' .. slot, 6, x, y, z + 2, 2.6, camX, camY)
+    puff('N' .. slot, 3, x, y, z + 2, 2.6, camX, camY)
 end
 function W.hideNade(slot) hide('N' .. slot) end
 function W.blast(slot, kind, x, y, z, r, camX, camY)
-    puff('E' .. slot, kind == 10 and 7 or 8, x, y, z + r * 0.4, r, camX, camY)
+    puff('E' .. slot, kind == 10 and 4 or 5, x, y, z + r * 0.4, r, camX, camY)
 end
 function W.hideBlast(slot) hide('E' .. slot) end
 function W.smoke(slot, x, y, z, r, camX, camY)             -- a cloud is a few overlapping puffs
     local o = r * 0.55
     local spots = { { 0, 0, r * 0.7 }, { o, 0, r * 0.45 }, { -o, 0, r * 0.45 }, { 0, o, r * 0.45 }, { 0, -o, r * 0.45 } }
-    for i, p in ipairs(spots) do puff('S' .. slot .. '_' .. i, 5, x + p[1], y + p[2], z + p[3], r * 0.62, camX, camY) end
+    for i, p in ipairs(spots) do puff('S' .. slot .. '_' .. i, 2, x + p[1], y + p[2], z + p[3], r * 0.62, camX, camY) end
 end
 function W.hideSmoke(slot) for i = 1, 5 do hide('S' .. slot .. '_' .. i) end end
 
