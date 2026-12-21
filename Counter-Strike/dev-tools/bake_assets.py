@@ -145,6 +145,8 @@ TORSO_GUNS = ['usp', 'ak47', 'm3', 'awp']       # third-person weapon classes 0-
 DEATH_FRAMES = 5
 # Set by bake_meshes.py while it pre-bakes the GoldSrc pitch blend at each sample.
 PITCH_BAKE_DEGREES = 0.0
+# False: leave the class guns out of the torso geometry (bake_meshes.py; the guns are separate meshes, see bake_weapons.py)
+BAKE_GUNS = True
 TEAMS = {
     'ct': dict(model='player', stand='idle1', crouch='crouch_idle', run='run', walk='walk', crouchrun='crouchrun',
                jump='jump', deaths=['death1', 'head'], anim=['onehanded', 'ak47', 'shotgun', 'rifle'], extra=['knife', 'grenade'],
@@ -278,7 +280,7 @@ def bake_team(key, cfg):
         merged = {name: bones[i] for i, (name, *_) in enumerate(m.bones)}
         gun_bones = gun.world(*gun.pose(gun.seqs[0], 0), merge=merged)
         return render_cells([player_triangles(m, bones, lower, 'torso'),
-                             player_triangles(gun, gun_bones, None, None)], origin)
+                             player_triangles(gun, gun_bones, None, None) if BAKE_GUNS else []], origin)
 
     for w, anim in enumerate(cfg['anim']):
         for kind, fracs in (('aim', (0,)), ('shoot', (0.12, 0.4)), ('reload', (0.3, 0.65))):

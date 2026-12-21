@@ -135,13 +135,14 @@ def append_pitch_bank(key, cfg):
         for meshes, origin in torso:
             bank_lines.extend(encode_pose(meshes, origin, offsets, width, height, 1))
         print(f'  {key}: pitch sample {sample_no + 1}/{PITCH_SAMPLES} ({degrees:+.2f} degrees)')
-    lines[0] = ' '.join(head + [str(PITCH_SAMPLES), '24', str(len(PITCH_POSES))])
+    lines[0] = ' '.join(head + [str(PITCH_SAMPLES), '24', str(len(PITCH_POSES)), '1'])   # the 7th field: no guns baked in
     out.write_text('\n'.join(lines + bank_lines) + '\n')
     print(f'  {out}: appended {PITCH_SAMPLES * len(PITCH_POSES)} GoldSrc pitch meshes')
 
 
 if __name__ == '__main__':
     B.PITCH_BAKE_DEGREES = 0.0
+    B.BAKE_GUNS = False                      # the weapons are separate meshes now (bake_weapons.py)
     for key, cfg in B.TEAMS.items():
         export(key, cfg)
     import bake_blends

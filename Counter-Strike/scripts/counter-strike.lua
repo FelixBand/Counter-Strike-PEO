@@ -982,10 +982,14 @@ local function updateViewSprites(dt)
     if slot == W_STAB then slot = W_KNIFE end
     local zoom = spec and (spec.zoom or 0) or V.zoom
     local show = (me.alive or spec ~= nil) and zoom == 0 and V.shader and not V.buyOpenHide
-    if V.shownWeapon ~= (show and slot or 0) then
-        for i = 1, NUM_VIEW do setProperty('csVM' .. i .. '.visible', show and i == slot) end
-        V.shownWeapon, V.shownFrame = show and slot or 0, -1
+    -- the real 3D view model (models/weapons3d, dev-tools/bake_weapons.py) when it is there; /vm 2d goes back to the baked sprites
+    local d3 = show and V.vm3d ~= false and BSP and BSP.vmLoad and BSP.vmLoad(slot) or false
+    local sprite = show and not d3
+    if V.shownWeapon ~= (sprite and slot or 0) then
+        for i = 1, NUM_VIEW do setProperty('csVM' .. i .. '.visible', sprite and i == slot) end
+        V.shownWeapon, V.shownFrame = sprite and slot or 0, -1
     end
+    if not d3 and BSP and BSP.vmHide then BSP.vmHide() end
     if not show then
         setProperty('csFlash.visible', false)
         return
@@ -1014,7 +1018,7 @@ local function updateViewSprites(dt)
     if clip.count > 1 then k = min(clip.count - 1, max(0, floor(elapsed / clip.dur * (clip.count - 1) + 0.5))) end
     local frame = clip.first + k
     local tag = 'csVM' .. slot
-    if frame ~= V.shownFrame then
+    if not d3 and frame ~= V.shownFrame then
         setProperty(tag .. '.animation.frameIndex', frame)
         V.shownFrame = frame
     end
@@ -1026,10 +1030,14 @@ local function updateViewSprites(dt)
     bob = max(0, min(4, bob))
     local s = 1.035 - bob * 0.012
     local ox, oy = VIEW_W / 2 * (1 - s), VIEW_H / 2 * (1 - s) + 13 + bob * 3
-    setProperty(tag .. '.x', ox)
-    setProperty(tag .. '.y', oy)
-    setProperty(tag .. '.scale.x', s / data.scale)
-    setProperty(tag .. '.scale.y', s / data.scale)
+    if d3 then
+        BSP.vm(slot, frame, s, 13 + bob * 3)
+    else
+        setProperty(tag .. '.x', ox)
+        setProperty(tag .. '.y', oy)
+        setProperty(tag .. '.scale.x', s / data.scale)
+        setProperty(tag .. '.scale.y', s / data.scale)
+    end
 
     local weapon = weapons[slot] or weapons[W_KNIFE]
     local flash = spec and (clock - (spec.shotAt or -10) < 0.06 and weapon.flash > 0) or
@@ -3782,6 +3790,9 @@ local function runCommand(text)
         for id, w in ipairs(weapons) do if not w.hidden and (w.key == arg or string.lower(w.name) == arg) then want = id end end
         if not want then say('weapons: usp glock18 deagle ak47 m4a1 mp5 m3 awp knife hegrenade flashbang smokegrenade') return end
         if giveWeapon(me, want) then deploy(want) say('gave ' .. weapons[want].name) else say('cannot carry more') end
+    elseif cmd == 'vm' then                                 -- first-person weapons: 3d (real models, default) or 2d (baked sprites)
+        V.vm3d = arg ~= '2d' and arg ~= '0'
+        say('first-person weapons: ' .. (V.vm3d and '3D models' or '2D sprites'))
     elseif cmd == 'models' then
         if BSP and BSP.models3d then say(BSP.models3d(arg)) else say('3D player models are not available on this map') end
     elseif cmd == 'bot_add' then
@@ -4749,7 +4760,8 @@ function V.drawMap()
                 legYaw = s.legYawS
             end
             s.legYawOn = legs >= 0
-            BSP.soldier(slots, s.team, legs, torso, s.ang, legYaw, dz, s.x, s.y, s.jumpZ, ct.x, ct.y, s.pitch or 0)
+            BSP.soldier(slots, s.team, legs, torso, s.ang, legYaw, dz, s.x, s.y, s.jumpZ, ct.x, ct.y, s.pitch or 0,
+                        ((s.weapon == W_STAB) and W_KNIFE or s.weapon or 1) - 1)
             slots = slots + 1
         end
     end

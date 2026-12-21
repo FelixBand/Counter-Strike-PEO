@@ -55,6 +55,29 @@ Writes every pose the billboards use as a small indexed mesh (`models/players3d/
 loads them: one shared Away3D geometry per pose, swapped on a soldier's two meshes (legs, body) when the pose changes. About 500
 triangles per pose, so ten players cost ~20 draw calls and no skinning. 
 
+## 3D weapons (first and third person)
+
+    python dev-tools/bake_weapons.py            # p_weapons, hand matrices, first-person view models
+    python dev-tools/bake_weapons.py --strip    # also cut the guns that are still baked into models/players3d/{t,ct}.txt
+    python dev-tools/bake_viewmodels.py [usp ak47 ...]   # only the first-person models
+
+Set `CS_MODELS=/path/to/cstrike/models` if the MDLs are not in `cstrike/models` of the mod folder.
+
+**Third person.** The torso meshes no longer contain a gun (they used to have one per pose class, so an M4A1 showed an AK-47). Every
+`p_*.mdl` is baked in the space of the player's right hand (`models/weapons3d/p_weapons.txt`, one atlas `p_weapons.png`), and
+`models/weapons3d/hands_{t,ct}.txt` holds where the hand is for each of the 32 torso poses and each of the 25 pitch samples. The renderer
+(`w3Body` in `maps/bsp_world.lua`) parents the weapon mesh of the soldier's weapon id to the torso mesh. The weapon id is the weapons
+table index - 1 (stab counts as the knife), so adding a weapon means adding it to `WEAPONS` in `bake_assets.py` too. `--strip` checks
+that every gun vertex it removes sits where the new weapon will be (the 0.1 unit tolerance is the vertex merging of `bake_meshes.py`).
+`bake_meshes.py` writes gun-less torsos itself (`BAKE_GUNS = False`); the 7th number in the header of a player file marks that.
+
+**First person.** `bake_viewmodels.py` writes `models/weapons3d/v_<key>.txt` and the atlas `v3d_<key>.png`. A GoldSrc vertex has one bone, but
+about a third of the triangles join different bones, so the mesh cannot be cut into rigid pieces; instead the final vertex positions of
+each animation frame are baked and the game copies one row into the vertex buffer per frame (no skinning at runtime). The frames are
+the sprite frames (same clips as `VIEW`, same `first`/`count`), so the clip and timing logic of `updateViewSprites` is shared. The mesh
+sits at the eye and is scaled by 0.5, with the lens' near plane lowered to 1 while a 3D weapon is shown (the sprites dropped everything
+closer than 2 units; 2 * 0.5 = 1), so it does not poke through walls. `/vm 2d` goes back to the sprites, which are still baked as a fallback.
+
 ## Smooth animation (in-between poses)
 
     python dev-tools/bake_blends.py

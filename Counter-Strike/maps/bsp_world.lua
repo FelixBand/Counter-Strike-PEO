@@ -1210,6 +1210,7 @@ function W.createView()
     addHaxeLibrary('FloatVector', 'openfl._Vector')
     addHaxeLibrary('IntVector', 'openfl._Vector')
     addHaxeLibrary('Vector3D', 'openfl.geom')
+    addHaxeLibrary('Matrix3D', 'openfl.geom')
     addHaxeLibrary('BitmapData', 'openfl.display')
     addHaxeLibrary('ColorTransform', 'openfl.geom')
     addHaxeLibrary('NullBounds', 'away3d.bounds')
@@ -1532,7 +1533,45 @@ function W.createView()
                 return 'ok ' + n + ' poses, ' + pitchCount + ' pitch samples';
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
         });
-        createCallback('w3Body', function(id:String, team:Int, legs:Int, torso:Int, x:Float, y:Float, z:Float, dz:Float, yawLeg:Float, yawTorso:Float, pitch:Float) {
+        // ---- weapons in the soldiers' hands (dev-tools/bake_weapons.py): one geometry per p_ model, parented to the torso mesh
+        function parseHands(text) {
+            var lines = text.split('\n');
+            var head = lines[0].split(' ');
+            var rows = [];
+            for (r in 0...(Std.parseInt(head[1]) + 1)) {
+                var row = [];
+                for (s in lines[1 + r].split(' ')) if (s != '') row.push(Std.parseFloat(s));
+                rows.push(row);
+            }
+            return { count: Std.parseInt(head[0]), rows: rows };
+        }
+        createCallback('w3WeaponsLoad', function(text:String, img:String, handsT:String, handsCT:String) {
+            try {
+                var lines = text.split('\n');
+                var n = Std.parseInt(lines[0]);
+                var geos = [];
+                for (w in 0...n) {
+                    var f = lines[2 + w * 3].split(' ');
+                    var nv = Std.int(f.length / 5);
+                    var v = [];
+                    for (k in 0...nv) {
+                        v.push(Std.parseFloat(f[k * 5])); v.push(Std.parseFloat(f[k * 5 + 1])); v.push(Std.parseFloat(f[k * 5 + 2]));
+                        v.push(0); v.push(1); v.push(0); v.push(1); v.push(0); v.push(0);
+                        v.push(Std.parseFloat(f[k * 5 + 3])); v.push(Std.parseFloat(f[k * 5 + 4])); v.push(0); v.push(0);
+                    }
+                    var ii = [];
+                    for (s in lines[3 + w * 3].split(' ')) if (s != '') ii.push(Std.parseInt(s));
+                    var g = new Geometry();
+                    g.addSubGeometry(subGeometry(v, ii));
+                    geos.push(g);
+                }
+                W3.weaponGeo = geos;
+                W3.weaponMat = textured(img, true);
+                W3.hands = [parseHands(handsT), parseHands(handsCT)];
+                return 'ok ' + n + ' weapons';
+            } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
+        });
+        createCallback('w3Body', function(id:String, team:Int, legs:Int, torso:Int, x:Float, y:Float, z:Float, dz:Float, yawLeg:Float, yawTorso:Float, pitch:Float, weapon:Int) {
             var geos = W3.modelGeo[team];
             if (geos == null) return;
             var b = W3.bodies.get(id);
@@ -1573,7 +1612,110 @@ function W.createView()
                 part.m.x = x; part.m.y = z + (k == 1 ? dz : 0); part.m.z = -y;
                 part.m.rotationY = yaws[k] * 57.29578;
             }
+            // the weapon: a child of the torso mesh, placed by the hand matrix of the torso pose (and pitch sample)
+            var tp = poses[1];
+            var hi = -1;
+            if (tp >= 24 && tp < 52) hi = tp - 24;
+            else if (tp >= 62 && tp < 66) hi = 28 + tp - 62;
+            if (weapon >= 0 && hi >= 0 && team < 2 && W3.weaponGeo != null && weapon < W3.weaponGeo.length && W3.hands != null) {
+                if (b.gun == null) {
+                    b.gun = new Mesh(W3.weaponGeo[weapon], W3.weaponMat);
+                    b.gun.bounds = new NullBounds(true);
+                    b.parts[1].m.addChild(b.gun);
+                    b.gunKey = -1; b.gunWeapon = weapon;
+                }
+                var pi = b.parts[1].pitchIndex;
+                var key = hi * 64 + pi + 1;
+                if (b.gunKey != key) {
+                    var row = W3.hands[team].rows[pi >= 0 ? pi + 1 : 0];
+                    var o = hi * 12;
+                    var raw = [row[o], row[o + 1], row[o + 2], 0, row[o + 3], row[o + 4], row[o + 5], 0, row[o + 6], row[o + 7], row[o + 8], 0, row[o + 9], row[o + 10], row[o + 11], 1];
+                    b.gun.transform = new Matrix3D(new FloatVector(0, false, raw, true));
+                    b.gunKey = key;
+                }
+                if (b.gunWeapon != weapon) { b.gun.geometry = W3.weaponGeo[weapon]; b.gunWeapon = weapon; }
+                b.gun.visible = true;
+            } else if (b.gun != null) b.gun.visible = false;
         });
+        // ---- first-person weapon (dev-tools/bake_viewmodels.py): one mesh per weapon whose vertex positions are copied from the baked frame
+        function vmParse(e, f) {
+            var a = [];
+            for (t in e.rows[f].split(' ')) a.push(Std.parseInt(t) * 0.01);
+            e.cache[f] = a;
+        }
+        createCallback('w3VMLoad', function(i:Int, text:String, img:String) {
+            try {
+                var lines = text.split('\n');
+                var head = lines[0].split(' ');
+                var nv = Std.parseInt(head[1]);
+                var nf = Std.parseInt(head[3]);
+                var f = lines[1].split(' ');
+                var map = [];
+                var v = [];
+                for (k in 0...nv) {
+                    map.push(Std.parseInt(f[k * 3]));
+                    v.push(0); v.push(0); v.push(0); v.push(0); v.push(1); v.push(0); v.push(1); v.push(0); v.push(0);
+                    v.push(Std.parseFloat(f[k * 3 + 1])); v.push(Std.parseFloat(f[k * 3 + 2])); v.push(0); v.push(0);
+                }
+                var ii = [];
+                for (s in lines[2].split(' ')) if (s != '') ii.push(Std.parseInt(s));
+                var sub = subGeometry(v, ii);
+                var geom = new Geometry();
+                geom.addSubGeometry(sub);
+                var mat = textured(img, true);
+                mat.colorTransform = new ColorTransform(0.9, 0.9, 0.9, 1);      // the sprites had baked shading, this has none
+                var vm = new Mesh(geom, mat);
+                vm.bounds = new NullBounds(true);
+                vm.visible = false;
+                W3.view.scene.addChild(vm);
+                var rows = [];
+                for (r in 0...nf) rows.push(lines[3 + r]);
+                if (W3.vm == null) W3.vm = [];
+                W3.vm[i] = { mesh: vm, sub: sub, v: v, map: map, nv: nv, rows: rows, cache: [], nf: nf, frame: -1, s: 0.0, shift: 0.0, parsed: 0 };
+                return 'ok ' + nv + ' vertices, ' + nf + ' frames';
+            } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
+        });
+        // frame: baked animation frame, s: the sprite scale (bob), shift: downward shift as a fraction of the focal length, scale: world scale about the eye
+        createCallback('w3VM', function(i:Int, frame:Int, s:Float, shift:Float, scale:Float) {
+            if (W3.vm == null || i >= W3.vm.length) return false;
+            var e = W3.vm[i];
+            if (e == null) return false;
+            for (o in W3.vm) if (o != null && o != e) o.mesh.visible = false;
+            if (frame < 0 || frame >= e.nf) frame = 0;
+            if (e.cache[frame] == null) vmParse(e, frame);
+            if (e.frame != frame || e.s != s || e.shift != shift) {
+                var p = e.cache[frame];
+                var v = e.v;
+                var map = e.map;
+                for (k in 0...e.nv) {
+                    var o = map[k] * 3;
+                    var z = p[o + 2];
+                    var b = k * 13;
+                    v[b] = p[o] * s;
+                    v[b + 1] = p[o + 1] * s - shift * z;
+                    v[b + 2] = z;
+                }
+                e.sub.updateData(new FloatVector(0, false, v, true));
+                e.frame = frame; e.s = s; e.shift = shift;
+            }
+            var n = 0;                                                  // parse the other frames a few at a time so playing them later does not stutter
+            while (e.parsed < e.nf && n < 3) {
+                if (e.cache[e.parsed] == null) vmParse(e, e.parsed);
+                e.parsed++;
+                n++;
+            }
+            var cam = W3.view.camera;
+            var m = e.mesh;
+            m.x = cam.x; m.y = cam.y; m.z = cam.z;
+            m.rotationX = cam.rotationX; m.rotationY = cam.rotationY; m.rotationZ = cam.rotationZ;
+            m.scaleX = scale; m.scaleY = scale; m.scaleZ = scale;
+            m.visible = true;
+            return true;
+        });
+        createCallback('w3VMHide', function() {
+            if (W3.vm != null) for (o in W3.vm) if (o != null) o.mesh.visible = false;
+        });
+        createCallback('w3Near', function(n:Float) { W3.lens.near = n; });
         createCallback('w3BodyHide', function(id:String) {
             if (W3.bodies == null) return;
             var b = W3.bodies.get(id);
@@ -1625,6 +1767,33 @@ function W.camera(x, y, z, yaw, pitch, zoomTan)
     w3Camera(x, z, -y, tx, tz, -ty, math.deg(2 * math.atan(360 / FOCAL * zoomTan)))
 end
 
+-- ===== first-person weapons as 3D models: the mesh sits at the eye, scaled down so that it fits between the lens' near plane and the walls
+local VM_SCALE, VM_KEYS, vmLoaded, vmNear = 0.5, { 'usp', 'ak47', 'm3', 'awp', 'glock18', 'deagle', 'mp5', 'm4a1', 'knife', 'hegrenade', 'flashbang', 'smokegrenade' }, {}, false
+function W.vmLoad(slot)                                     -- false when this weapon has no baked 3D view model
+    if vmLoaded[slot] ~= nil then return vmLoaded[slot] end
+    local key = VM_KEYS[slot]
+    local file = 'models/weapons3d/v_' .. tostring(key) .. '.txt'
+    if not (key and checkFileExists(file) and checkFileExists('images/cstrike/generated/models/v3d_' .. key .. '.png') and type(w3VMLoad) == 'function') then
+        vmLoaded[slot] = false
+        return false
+    end
+    local r = w3VMLoad(slot, getTextFromFile(file), 'cstrike/generated/models/v3d_' .. key)
+    debugPrint('3D view model ' .. key .. ': ' .. tostring(r))
+    vmLoaded[slot] = type(r) == 'string' and string.sub(r, 1, 2) == 'ok'
+    return vmLoaded[slot]
+end
+-- shiftPx: the sprites were drawn that many pixels lower (bob); the mesh is sheared by the same amount, which is what a screen offset is
+function W.vm(slot, frame, scale, shiftPx)
+    if not vmNear then vmNear = true w3Near(VM_SCALE * 2) end   -- the sprite renderer dropped everything closer than 2 units
+    return w3VM(slot, frame, scale, shiftPx / FOCAL, VM_SCALE)
+end
+function W.vmHide()
+    if not vmNear then return end
+    vmNear = false
+    w3VMHide()
+    w3Near(8)
+end
+
 function W.sky(on) w3Sky(on) end
 function W.cull(on) w3Cull(on) end
 function W.alpha(on) w3Alpha(on) end
@@ -1663,6 +1832,7 @@ local function layer(id, team, pose, dir, x, y, z, nx, ny, dz, forward)
 end
 
 local MODELS3D, modelsLoaded, modelsTried = false, false, false
+local weaponsOk = false                                     -- the p_ weapon models (models/weapons3d) are loaded
 local hostagesLoaded, hostagesOk = false, false
 local bombLoaded, bombModels = false, 0
 local PLAYER_POSES, HOSTAGE_POSES = 66, 18            -- keyframes; dev-tools/bake_blends.py appends in-between poses after them
@@ -1681,6 +1851,12 @@ function W.models3d(arg)                                    -- real 3D players (
             if (tonumber(string.match(r, 'ok (%d+)')) or 0) < PLAYER_POSES + 1 then playerBlends = false end    -- no in-between poses baked
         end
         modelsLoaded = true
+        if checkFileExists('models/weapons3d/p_weapons.txt') and checkFileExists('models/weapons3d/hands_t.txt') and checkFileExists('models/weapons3d/hands_ct.txt') then
+            local r = w3WeaponsLoad(getTextFromFile('models/weapons3d/p_weapons.txt'), 'cstrike/generated/models/p_weapons',
+                                    getTextFromFile('models/weapons3d/hands_t.txt'), getTextFromFile('models/weapons3d/hands_ct.txt'))
+            debugPrint('3D weapons: ' .. tostring(r))
+            weaponsOk = type(r) == 'string' and string.sub(r, 1, 2) == 'ok'
+        end
     end
     if not hostagesLoaded then                              -- the hostage skins (teams 2 and 3), optional
         hostagesLoaded = true
@@ -1714,11 +1890,12 @@ end
 function W.blends() return MODELS3D and playerBlends end
 function W.hostageBlends() return MODELS3D and hostagesOk and hostageBlends end
 
-function W.soldier(slot, team, legs, torso, aimYaw, legYaw, dz, x, y, z, camX, camY, pitch)
+-- weapon: 0 usp, 1 ak47, 2 m3, 3 awp, 4 glock18, 5 deagle, 6 mp5, 7 m4a1, 8 knife, 9 hegrenade, 10 flashbang, 11 smokegrenade (the order of the weapons table - 1)
+function W.soldier(slot, team, legs, torso, aimYaw, legYaw, dz, x, y, z, camX, camY, pitch, weapon)
     if not modelsTried then debugPrint('3D models: ' .. W.models3d('1')) end     -- on by default, billboards if the files are missing
     if MODELS3D then
         hide('L' .. slot) hide('T' .. slot)
-        w3Body('P' .. slot, team, legs, torso, x, y, z, dz, legYaw, aimYaw, pitch or 0)
+        w3Body('P' .. slot, team, legs, torso, x, y, z, dz, legYaw, aimYaw, pitch or 0, (weaponsOk and weapon) or -1)
         return
     end
     local nx, ny = camX - x, camY - y
@@ -1738,7 +1915,7 @@ end
 function W.hostage(slot, skin, pose, yaw, x, y, z)
     if not modelsTried then debugPrint('3D models: ' .. W.models3d('1')) end
     if not (MODELS3D and hostagesOk) then return false end
-    w3Body('P' .. slot, 2 + skin, -1, pose, x, y, z, 0, yaw, yaw, 0)
+    w3Body('P' .. slot, 2 + skin, -1, pose, x, y, z, 0, yaw, yaw, 0, -1)
     return true
 end
 
@@ -1761,7 +1938,7 @@ function W.bomb(show, x, y, z, blink, dropped)
     if MODELS3D and bombModels == 2 then                    -- the real models: w_c4.mdl planted, w_backpack.mdl on the ground
         hide('c1') hide('c2')
         if not show then hide('c3') w3BodyHide('C4') return end
-        w3Body('C4', dropped and 5 or 4, -1, 0, x, y, z, 0, dropped and 0.6 or 0, 0, 0)
+        w3Body('C4', dropped and 5 or 4, -1, 0, x, y, z, 0, dropped and 0.6 or 0, 0, 0, -1)
         if blink and not dropped then
             quad('c3', 4, { x - 1.2, z + 6.8, -(y - 1.2), x + 1.2, z + 6.8, -(y - 1.2), x - 1.2, z + 6.8, -(y + 1.2), x + 1.2, z + 6.8, -(y + 1.2), 0, 0, 1, 1 })
         else hide('c3') end
