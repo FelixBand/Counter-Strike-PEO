@@ -40,7 +40,8 @@ PATH is needed for new sounds, read from `cstrike/sound/weapons/`. Existing
     python dev-tools/convert_all.py <folder with .bsp/.nav> <folder with .wad> [map names]
 
 `convert_all.py` converts every BSP below a folder with every WAD in another and writes `wads_needed.txt`. The game mode is read from
-the map's entities: bomb sites (de_), hostages + rescue zones (cs_), otherwise elimination (as_oilrig).
+the map's entities: bomb sites (de_), hostages + rescue zones (cs_), otherwise elimination (as_oilrig) or, for a map that is not a CS map at all, sandbox.
+The `.nav` is optional: without it the map converts without bots and the radar is drawn from the floor geometry. Spawns: `info_player_deathmatch` = T, `info_player_start` = CT; maps without a proper set of both have their spawn points split between the teams (see `MAP_PACKS.md`).
 
 ## Weapons and players
 
@@ -95,7 +96,7 @@ and in `bake_blends.py` must stay in sync. Without the extra poses the game fall
 
 The minimap is a circle that scrolls and turns with you (`shaders/radar.frag`, `updateRadar` in script.lua). It zooms out while you run
 and eases back in when you stop. It samples `images/maps/<map>/radar_hi.png`, a 4x copy of `radar.png` that this script draws from the
-nav rectangles in each `world.txt` (`bsp2port.py` writes it for new conversions too). Without that file, or without the shader, the old
+nav rectangles (or, for maps without a nav mesh, the `@radar` floor rectangles) in each `world.txt` (`bsp2port.py` writes it for new conversions too). Without that file, or without the shader, the old
 fixed radar picture is used.
 
 ## Hostage models

@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from goldsrc_mdl import Mdl
 import goldsrc_raster as R
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1] / 'Counter-Strike'
 
 
 def export(src, key):

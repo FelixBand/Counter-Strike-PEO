@@ -11,17 +11,19 @@ import math
 from pathlib import Path
 from PIL import Image, ImageDraw
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1] / 'Counter-Strike'
 FACTOR = 4                                                      # must match RADAR_HI in script.lua
 round = lambda v: int(v + 0.5)
 
 
 def read(path):
     nav, meta, section = [], None, None
-    for line in path.read_text().split('\n'):
+    lines = path.read_text().split('\n')
+    any_nav = any(l.strip() == '@nav' and i + 1 < len(lines) and lines[i + 1].strip() and not lines[i + 1].startswith('@') for i, l in enumerate(lines))
+    for line in lines:
         if line.startswith('@'):
             section = line[1:].strip()
-        elif line.strip() and section == 'nav':
+        elif line.strip() and section in ('nav', 'radar') and (section == 'nav' or not any_nav):
             f = line.split()
             nav.append(([float(v) for v in f[:8]]))
         elif line.strip() and section == 'meta' and meta is None:

@@ -478,7 +478,7 @@ function W.shoot(x, y, z, dx, dy, slope, flat, damage)
     return used
 end
 
-function W.blast(x, y, z, radius, damage)                  -- an explosion: everything breakable within reach and in sight
+function W.explode(x, y, z, radius, damage)                  -- an explosion: everything breakable within reach and in sight
     for _, b in ipairs(B.list) do
         local m = b.m
         if not m.broken then
@@ -770,8 +770,54 @@ end
 local spawns = { [0] = {}, [1] = {} }
 for _, r in ipairs(sec.spawns) do table.insert(spawns[r[1]], { r[2], r[3], r[4], r[5] }) end
 
+-- A map with no spawn entities (or only one team's) still has to put people somewhere: the other team's, or floor found by looking.
+local fallbackSpawns
+local function findFloorSpawns()
+    if fallbackSpawns then return fallbackSpawns end
+    local w, h = sec.meta[1][1], sec.meta[1][2]
+    local found, step = {}, 160
+    for x = step / 2, w, step do
+        for y = step / 2, h, step do
+            local z = 2400
+            while z > -2400 do
+                if contentsAt(drawTree, 0, x, y, z) == EMPTY and free(1, x, y, z) then
+                    local t = trace(1, x, y, z, x, y, z - 600)
+                    if t.fraction < 1 and t.nz >= 0.9 and not t.startsolid and free(1, x, y, t.z + 1) then
+                        found[#found + 1] = { x, y, t.z - 36, 0 }
+                        z = t.z - 120                                  -- (another floor further down, in the same column)
+                    else
+                        z = z - 48
+                    end
+                else
+                    z = z - 48
+                end
+            end
+        end
+    end
+    local cx, cy = w / 2, h / 2
+    local zs = {}                                               -- low ground first (rooftops are not where anybody is meant to start)
+    for i, p in ipairs(found) do zs[i] = p[3] end
+    table.sort(zs)
+    local zlow = zs[max(1, floor(#zs / 10))] or 0
+    local function rank(p) return math.sqrt((p[1] - cx) ^ 2 + (p[2] - cy) ^ 2) + 3 * math.abs(p[3] - zlow) end
+    table.sort(found, function(a, b) return rank(a) < rank(b) end)
+    fallbackSpawns = {}
+    for _, p in ipairs(found) do                                -- the ones nearest the middle, not on top of each other
+        local ok = true
+        for _, q in ipairs(fallbackSpawns) do
+            if (p[1] - q[1]) ^ 2 + (p[2] - q[2]) ^ 2 < 300 * 300 and math.abs(p[3] - q[3]) < 200 then ok = false break end
+        end
+        if ok then fallbackSpawns[#fallbackSpawns + 1] = p end
+        if #fallbackSpawns >= 16 then break end
+    end
+    if #fallbackSpawns == 0 then fallbackSpawns[1] = { cx, cy, 0, 0 } end
+    return fallbackSpawns
+end
+
 function W.spawn(team, i)
     local list = spawns[team]
+    if #list == 0 then list = spawns[1 - team] end
+    if #list == 0 then list = findFloorSpawns() end
     local p = list[((i - 1) % #list) + 1]
     local t = trace(1, p[1], p[2], p[3] + 37, p[1], p[2], p[3] - 200)
     local z = t.startsolid and p[3] or t.z - 36
@@ -787,6 +833,7 @@ function W.inBuyZone(x, y, z, team)
         end
     end
     if #buyZones == 0 then
+        if W.mode == 'sandbox' then return true end
         for _, p in ipairs(spawns[team] or {}) do
             local dx, dy = x - p[1], y - p[2]
             if dx * dx + dy * dy < 360 * 360 and math.abs(z - p[3]) < 100 then return true end
@@ -808,7 +855,7 @@ end
 -- ===== navigation ============================================================================================================
 local areas, grid = {}, {}
 local CELL = 256
-for i, r in ipairs(sec.nav) do
+for i, r in ipairs(sec.nav or {}) do
     local a = { i = i, x0 = r[1], y0 = r[2], x1 = r[3], y1 = r[4], z00 = r[5], z10 = r[6], z01 = r[7], z11 = r[8],
         attr = r[9], links = {} }
     for k = 10, #r do a.links[#a.links + 1] = r[k] end
@@ -823,6 +870,8 @@ for i, r in ipairs(sec.nav) do
         end
     end
 end
+
+W.hasNav = #areas > 0                                      -- no nav mesh: a sandbox map, no bots (everything else works)
 
 local function heightIn(a, x, y)
     local u = max(0, min(1, (x - a.x0) / max(1, a.x1 - a.x0)))
@@ -887,6 +936,9 @@ function W.siteGoal(letter)                                 -- a spot bots can s
         local d = (a.cx - cx) ^ 2 + (a.cy - cy) ^ 2 + ((a.cz - b[3]) * 2) ^ 2
         if d < bd then best, bd = a, d end
     end
+    if not best then                                          -- no nav: the middle of the site, on the floor
+        best = { cx = cx, cy = cy, cz = W.floorUnder(cx, cy, (b[3] + b[6]) / 2 + 40) }
+    end
     siteGoal[letter] = { best.cx, best.cy, best.cz }
     return best.cx, best.cy, best.cz
 end
@@ -911,6 +963,7 @@ function W.rescueGoal()                                    -- a nav area in the 
         local d = (a.cx - cx) ^ 2 + (a.cy - cy) ^ 2 + ((a.cz - cz) * 2) ^ 2
         if d < bd then best, bd = a, d end
     end
+    if not best then return cx, cy, W.floorUnder(cx, cy, cz + 40) end
     return best.cx, best.cy, best.cz
 end
 function W.floorAt(x, y, z) return W.floorUnder(x, y, z + 40) end
@@ -1756,7 +1809,7 @@ function W.camera(x, y, z, yaw, pitch, zoomTan)
 end
 
 -- ===== first-person weapons as 3D models: the mesh sits at the eye, scaled down so that it fits between the lens' near plane and the walls
-local VM_SCALE, VM_KEYS, vmLoaded, vmNear = 0.5, { 'usp', 'ak47', 'm3', 'awp', 'glock18', 'deagle', 'mp5', 'm4a1', 'knife', 'hegrenade', 'flashbang', 'smokegrenade' }, {}, false
+local VM_SCALE, VM_KEYS, vmLoaded, vmNear = 0.5, { 'usp', 'ak47', 'm3', 'awp', 'glock18', 'deagle', 'mp5', 'm4a1', 'knife', 'hegrenade', 'flashbang', 'smokegrenade', 'p228', 'fiveseven', 'elite', 'xm1014', 'tmp', 'mac10', 'ump45', 'p90', 'galil', 'famas', 'sg552', 'aug', 'scout', 'sg550', 'g3sg1', 'm249' }, {}, false
 function W.vmLoad(slot)                                     -- false when this weapon has no baked 3D view model
     if vmLoaded[slot] ~= nil then return vmLoaded[slot] end
     local key = VM_KEYS[slot]
@@ -1853,7 +1906,7 @@ end
 function W.blends() return not loadModels() and playerBlends end
 function W.hostageBlends() return not loadModels() and hostagesOk and hostageBlends end
 
--- weapon: 0 usp, 1 ak47, 2 m3, 3 awp, 4 glock18, 5 deagle, 6 mp5, 7 m4a1, 8 knife, 9 hegrenade, 10 flashbang, 11 smokegrenade (the order of the weapons table - 1)
+-- weapon: zero-based index into the 28 visible p_ weapon models
 function W.soldier(slot, team, legs, torso, aimYaw, legYaw, dz, x, y, z, camX, camY, pitch, weapon)
     if loadModels() then return end
     w3Body('P' .. slot, team, legs, torso, x, y, z, dz, legYaw, aimYaw, pitch or 0, (weaponsOk and weapon) or -1)

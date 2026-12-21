@@ -3,7 +3,7 @@
 
     python dev-tools/bsp2port.py de_dust2.bsp --wad cs_dust.wad --wad halflife.wad
 
-The .nav file next to the .bsp (or --nav) is what the bots walk on. Needs numpy and Pillow; pngquant is optional.
+The .nav file next to the .bsp (or --nav) is what the bots walk on; without one the map is converted anyway and works without bots. Needs numpy and Pillow; pngquant is optional.
 Writes maps/<name>/, images/maps/<name>/, data/<name>/, songs/<name>/ and adds the map to weeks/cs.json.
 
     python dev-tools/bsp2port.py my_map.bsp --wad ... --name my_map --pack mods/MyMapPack
@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-ROOT = Path(__file__).resolve().parents[1]                 # this mod (templates are read from here)
+ROOT = Path(__file__).resolve().parents[1] / 'Counter-Strike'                 # this mod (templates are read from here)
 OUT = ROOT                                                 # where the map is written: this mod, or a map pack (--pack)
 SKY_COLOR = (150, 176, 205)
 INVISIBLE = {'aaatrigger', 'clip', 'null', 'origin', 'hint', 'skip', 'bevel'}
@@ -460,6 +460,16 @@ def buy_zone_rows(bsp, ox, oy):
     return rows
 
 
+def point_contents(bsp, x, y, z):
+    """The contents (-1 empty, -2 solid, ...) of a point in BSP space, walking the drawing tree of the world model."""
+    num = bsp.models[0][9]
+    while num >= 0:
+        p, front, back = bsp.nodes[num]
+        nx, ny, nz, d = bsp.planes[p]
+        num = front if nx * x + ny * y + nz * z - d >= 0 else back
+    return bsp.leafs[-1 - num]
+
+
 def ladder_rows(bsp, areas, index, ox, oy, box):
     """func_ladder brushes as (x0, y0, z0, x1, y1, z1, axis, side, bottom area, top area), port space. The ladder is a thin
     slab; axis is the direction (0 = x, 1 = y) it is thin in and side (+1 / -1) the side you climb it from. The nav mesh of
@@ -491,6 +501,17 @@ def ladder_rows(bsp, areas, index, ox, oy, box):
                     score = abs(a[4] - z0)
                     if best is None or score < best[0]:
                         best = (score, side, i)
+        if not areas:                                              # no nav mesh: players still climb it; only bots need the two areas
+            side = 1
+            for sd in (1, -1):
+                fx = cx + (sd * (thin / 2 + 22) if ax == 0 else 0)
+                fy = cy + (sd * (thin / 2 + 22) if ax == 1 else 0)
+                # bsp space for the probe: port x = bx + ox, port y = oy - by
+                if point_contents(bsp, fx - ox, oy - fy, z0 + 40) == -1:
+                    side = sd
+                    break
+            rows.append((round(x0, 2), round(y0, 2), round(z0, 2), round(x1, 2), round(y1, 2), round(z1, 2), ax, side, 0, 0))
+            continue
         if not best:
             continue
         _, side, bot = best
@@ -666,6 +687,100 @@ def use_rows(bsp, ox, oy, door_names):
     return rows
 
 
+# Spawn entities. Counter-Strike 1.6: info_player_deathmatch = Terrorist, info_player_start = Counter-Terrorist. Other games / mods
+# use other names; those are collected too, so a map that is not a CS map still gets somewhere to spawn.
+SPAWN_T = ('info_player_deathmatch', 'info_player_terrorist', 'info_player_team1')
+SPAWN_CT = ('info_player_start', 'info_player_counterterrorist', 'info_player_team2')
+SPAWN_ANY = ('info_player_coop', 'info_player_teamspawn', 'info_ctfspawn', 'info_ctfspawn_team1', 'info_ctfspawn_team2', 'info_spawn', 'info_player_spawn')
+
+
+def spawn_rows(bsp, ox, oy):
+    """(rows (team, x, y, z, yaw), cs_style). Team 0 = T, 1 = CT. A map with a proper set of both CS spawn kinds keeps them as they are.
+    Anything else (a Half-Life deathmatch map with many deathmatch spawns and one start, a mod with its own entity names...) has all
+    its spawns shared out between the two teams, so nobody is stuck on one spot. No spawn entity at all: no rows (the game then finds
+    floor to stand on by itself)."""
+    t, ct, other = [], [], []
+    for e in bsp.entities:
+        cls = e.get('classname', '')
+        if cls not in SPAWN_T + SPAWN_CT + SPAWN_ANY or 'origin' not in e:
+            continue
+        x, y, z = map(float, e['origin'].split())
+        yaw = float(e.get('angles', f"0 {e.get('angle', 0)} 0").split()[1])
+        row = (x + ox, oy - y, z - 36, -math.radians(yaw))
+        (t if cls in SPAWN_T else ct if cls in SPAWN_CT else other).append(row)
+    cs_style = len(t) >= 2 and len(ct) >= 2
+    if cs_style:
+        return [(0,) + r for r in t] + [(1,) + r for r in ct], True
+    pool = t + ct + other
+    return [(i % 2,) + r for i, r in enumerate(pool)], False
+
+
+def floor_cells(bsp, cell=32):
+    """The floor seen from above as pseudo nav areas (bsp space lo / hi), for the radar of a map without a nav mesh: the highest upward
+    facing surface in every cell of a grid, runs of cells at the same height merged into one rectangle."""
+    top = {}
+    skip = ('sky', 'clip', 'null', 'trigger', 'aaatrigger', 'origin', 'hint', 'skip', 'bevel', 'black_hidden')
+    # texture names, to leave out sky / clip / trigger brushes
+    d = bsp.raw(2)
+    n = struct.unpack_from('<i', d)[0]
+    tex = []
+    for i in range(n):
+        o = struct.unpack_from('<i', d, 4 + 4 * i)[0]
+        tex.append(d[o:o + 16].split(b'\0')[0].decode('latin1').lower() if o >= 0 else '')
+    x0, y0, _, x1, y1, _ = bsp.models[0][:6]
+    m0 = bsp.models[0]
+    for f in bsp.faces[m0[14]:m0[14] + m0[15]]:
+        nx, ny, nz, _ = bsp.planes[f[0]]
+        if f[1]:
+            nz = -nz
+        if nz < 0.7:
+            continue
+        name = tex[bsp.texinfo[f[4]][8]]
+        if name.startswith(skip) or name.startswith('{'):
+            continue
+        p = bsp.face_points(f)
+        if len(p) < 3:
+            continue
+        zq = float(p[:, 2].mean())
+        cxy = p[:, :2].mean(0)
+        if any(point_contents(bsp, cxy[0], cxy[1], zq + dz) != -1 for dz in (20, 56)):      # no headroom: the underside of something, a crate top inside a wall...
+            continue
+        gx0, gx1 = int((p[:, 0].min() - x0) // cell), int((p[:, 0].max() - x0) // cell)
+        gy0, gy1 = int((p[:, 1].min() - y0) // cell), int((p[:, 1].max() - y0) // cell)
+        gx, gy = np.meshgrid(np.arange(gx0, gx1 + 1), np.arange(gy0, gy1 + 1))
+        cx, cy = x0 + (gx + 0.5) * cell, y0 + (gy + 0.5) * cell
+        inside = np.ones(cx.shape, bool)
+        sign = 0
+        for i in range(len(p)):                               # convex polygon: the cell centre is on the same side of every edge
+            a, b = p[i], p[(i + 1) % len(p)]
+            cr = (b[0] - a[0]) * (cy - a[1]) - (b[1] - a[1]) * (cx - a[0])
+            if sign == 0:
+                area2 = sum(p[k][0] * p[(k + 1) % len(p)][1] - p[(k + 1) % len(p)][0] * p[k][1] for k in range(len(p)))
+                sign = 1 if area2 > 0 else -1
+            inside &= cr * sign >= -1e-6
+        if not inside.any():                                  # a face thinner than a cell still marks the cell it sits in
+            inside[len(inside) // 2, len(inside[0]) // 2] = True
+        for ix, iy in zip(gx[inside], gy[inside]):
+            k = (int(ix), int(iy))
+            if k not in top or zq > top[k]:
+                top[k] = zq
+    out = []
+    for gy in sorted({k[1] for k in top}):
+        run = None
+        for gx in sorted(k[0] for k in top if k[1] == gy):
+            z = round(top[(gx, gy)] / 16) * 16
+            if run and run[1] == gx - 1 and run[2] == z:
+                run[1] = gx
+            else:
+                if run:
+                    out.append((run, gy))
+                run = [gx, gx, z]
+        if run:
+            out.append((run, gy))
+    return [dict(lo=(x0 + r[0] * cell, y0 + gy * cell, r[2]), hi=(x0 + (r[1] + 1) * cell, y0 + (gy + 1) * cell, r[2]),
+                 nez=r[2], swz=r[2], place='', attr=0, links=[], id=0) for r, gy in out]
+
+
 def write_world(bsp, areas, ox, oy, path, radar_scale):
     out = []
 
@@ -696,13 +811,7 @@ def write_world(bsp, areas, ox, oy, path, radar_scale):
     solid = solid_rows(bsp, ox, oy)[0]
     section('models', solid)
 
-    spawns = []
-    for e in bsp.entities:
-        cls = e.get('classname')
-        if cls in ('info_player_start', 'info_player_deathmatch'):
-            x, y, z = map(float, e['origin'].split())
-            yaw = float(e.get('angles', f"0 {e.get('angle', 0)} 0").split()[1])
-            spawns.append((1 if cls == 'info_player_start' else 0, x + ox, oy - y, z - 36, -math.radians(yaw)))
+    spawns, cs_spawns = spawn_rows(bsp, ox, oy)
     section('spawns', spawns)
 
     hostages = []
@@ -717,7 +826,8 @@ def write_world(bsp, areas, ox, oy, path, radar_scale):
             rescue.append((x + ox - 64, oy - y - 64, z - 40, x + ox + 64, oy - y + 64, z + 88))
     section('hostages', hostages)
     section('rescue', rescue)
-    section('buyzones', buy_zone_rows(bsp, ox, oy))
+    buyrows = buy_zone_rows(bsp, ox, oy)
+    section('buyzones', buyrows)
     vip = any(e.get('classname') == 'info_vip_start' for e in bsp.entities)
 
     # bomb sites: named A / B after the nav places inside them
@@ -762,6 +872,8 @@ def write_world(bsp, areas, ox, oy, path, radar_scale):
         nav.append((x0 + ox, oy - y1, x1 + ox, oy - y0, h_lo_hi, h_hi_hi, h_lo_lo, h_hi_lo, a['attr'],
                     *[index[l] for l in a['links'] if l in index]))
     section('nav', nav)
+    if not areas:                                                  # only for the radar picture (make_radars.py); the game does not read it
+        section('radar', [(a['lo'][0] + ox, oy - a['hi'][1], a['hi'][0] + ox, oy - a['lo'][1], a['lo'][2], a['lo'][2], a['lo'][2], a['lo'][2]) for a in radar_areas(bsp, areas)])
     section('ladders', ladder_rows(bsp, areas, index, ox, oy, box))
     drows = door_rows(bsp, ox, oy)
     section('doors', drows)
@@ -770,11 +882,24 @@ def write_world(bsp, areas, ox, oy, path, radar_scale):
     w = bsp.models[0][3] + ox
     h = oy - bsp.models[0][1]
     section('meta', [(float(w), float(h), radar_scale)])
-    mode = 'bomb' if sites else 'hostage' if (hostages or rescue) else 'vip' if vip else 'elim'
+    # a map with none of Counter-Strike's objectives and no proper set of CS spawns is not a CS map: sandbox (nobody wins, nobody has to be there)
+    mode = 'bomb' if sites else 'hostage' if (hostages or rescue) else 'vip' if vip else 'elim' if (cs_spawns or buyrows) else 'sandbox'
     out.append('@mode')
     out.append(mode)
     path.write_text('\n'.join(out) + '\n')
     return rows, mode
+
+
+_radar_cache = {}
+
+
+def radar_areas(bsp, areas):
+    """The rectangles the radar is drawn from: the nav mesh, or (no nav) the floor seen from above."""
+    if areas:
+        return areas
+    if id(bsp) not in _radar_cache:
+        _radar_cache[id(bsp)] = floor_cells(bsp)
+    return _radar_cache[id(bsp)]
 
 
 def draw_radar(areas, ox, oy, scale, size, path, factor=1):   # factor 4 = the big copy the circular minimap zooms into
@@ -782,10 +907,12 @@ def draw_radar(areas, ox, oy, scale, size, path, factor=1):   # factor 4 = the b
     scale, size = scale * factor, (size[0] * factor, size[1] * factor)
     img = Image.new('RGBA', (size[0] * ss, size[1] * ss), (6, 30, 6, 160))
     dr = ImageDraw.Draw(img)
-    zs = [a['lo'][2] for a in areas]
-    lo, hi = min(zs), max(zs)
+    zs = sorted(a['lo'][2] for a in areas) or [0]
+    lo, hi = zs[0], zs[-1]
+    if areas and not areas[0]['id']:                         # no nav: floor cells, whose extremes are roofs and pits; ignore the outliers
+        lo, hi = zs[len(zs) // 20], zs[-1 - len(zs) // 20]
     for a in sorted(areas, key=lambda a: a['lo'][2]):
-        k = (a['lo'][2] - lo) / max(hi - lo, 1)
+        k = max(0.0, min(1.0, (a['lo'][2] - lo) / max(hi - lo, 1)))
         col = (int(30 + 60 * k), int(90 + 120 * k), int(30 + 60 * k), 225)
         dr.rectangle([(a['lo'][0] + ox) * scale * ss, (oy - a['hi'][1]) * scale * ss,
                       (a['hi'][0] + ox) * scale * ss, (oy - a['lo'][1]) * scale * ss], fill=col)
@@ -855,12 +982,14 @@ def main():
         if (ROOT / 'maps' / name / 'world.txt').exists() and OUT != ROOT:
             sys.exit(f'The Counter-Strike mod already has a map called "{name}", and it would always win over yours. Pick another name with --name.')
     nav = Path(args.nav) if args.nav else Path(args.bsp).with_suffix('.nav')
-    if not nav.exists():
-        sys.exit(f'No nav mesh at {nav}. Pass --nav. (CS writes one when you add a bot to the map.)')
+    if args.nav and not nav.exists():
+        sys.exit(f'No nav mesh at {nav}.')
 
     bsp = Bsp(args.bsp)
     textures, missing = load_textures(bsp, args.wad)
-    areas = read_nav(nav)
+    areas = read_nav(nav) if nav.exists() else []
+    if not areas:
+        print(f'no nav mesh at {nav.name}: the map works without bots (add one with --nav to give it bot navigation)')
     x0, y0, _, x1, y1, _ = bsp.models[0][:6]
     ox, oy = 64 - x0, y1 + 64                                  # every port coordinate is positive
     if args.world_only:
@@ -899,10 +1028,11 @@ def main():
     w, h = x1 + ox, oy - y0
     scale = 230 / max(w, h)
     sites, mode = write_world(bsp, areas, ox, oy, OUT / 'maps' / name / 'world.txt', scale)
-    draw_radar(areas, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar.png')
-    draw_radar(areas, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar_hi.png', 4)
+    ra = radar_areas(bsp, areas)
+    draw_radar(ra, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar.png')
+    draw_radar(ra, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar_hi.png', 4)
     add_song(name, args.title)
-    print(f'done: song "{name}" added{" to the pack " + OUT.name if OUT != ROOT else ""}. Mode: {mode}. Bomb sites: {", ".join(s[0] for s in sites) or "none"}; {len(areas)} nav areas.')
+    print(f'done: song "{name}" added{" to the pack " + OUT.name if OUT != ROOT else ""}. Mode: {mode}. Bomb sites: {", ".join(s[0] for s in sites) or "none"}; {len(areas) or 'no'} nav areas{'' if areas else ' (bots off)'}.')
     wads = re.search(r'"wad" "([^"]*)"', bsp.raw(0).decode('latin1'))
     if wads and missing:
         have = {Path(w).name.lower() for w in args.wad}

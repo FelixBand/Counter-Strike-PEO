@@ -6,7 +6,7 @@
 -- Units: 1 tile = 40 px = 40 GoldSrc units, so speeds, ranges and heights below are the real CS numbers.
 --
 -- Networking (no server code): every player simulates their own character and broadcasts through the built-in "charPlay"
--- message (relayed to everyone WITH the sender's id; swallowed with Function_Stop). Messages (prefix CS2|):
+-- message (relayed to everyone WITH the sender's id; swallowed with Function_Stop). Messages (prefix CS4|):
 --   S|x|y|yaw|hp|alive|weapon|team|kills|deaths|jumpZ|duck|reloading   own state, 15x/s
 --   F|weapon|x|y|yaw|songMs|seed|pitch|spread|eyeZ                     a shot (everybody traces the same hitscan)
 --   K|killerSid|weapon|headshot                                        "I died" (the victim decides about hits)
@@ -29,7 +29,7 @@ local MAX_TRACERS = 60
 local BOTS_PER_TEAM = 3
 local MAX_BOTS = 16
 local BOT_SYNC_DT = 0.15
-local PREFIX = 'CS3|'
+local PREFIX = 'CS4|'
 local COLOR_T, COLOR_CT = 'FFA640', '5AA9FF'
 local HUD_COLOR = 'FFA000'            -- the classic CS HUD orange
 local BUY = { x = 28, y = 150, w = 380, rowH = 26, rows = 11, on = 'FFB000', off = '7A7A7A' }   -- buy menu layout (one table: Lua caps locals)
@@ -45,7 +45,23 @@ local ZONES_DUCK = { { 36, 49, 6, 4.0, 'head' }, { 25, 36, 12, 1.0, 'chest' }, {
 -- numbers from the CS 1.6 game code (cs16-client / ReGameDLL). Weapon ids are fixed: they are sent over the network and index the
 -- view model data below.  slot: 1 primary, 2 pistol, 3 knife, 4 grenades.  cls: third-person pose class (0 pistol, 1 rifle,
 -- 2 shotgun, 3 sniper, 4 knife, 5 grenade).  sp: how the spread is worked out ('pistol' 'rifle' 'shotgun' 'sniper' 'none').
-W_USP, W_AK, W_M3, W_AWP, W_GLOCK, W_DEAGLE, W_MP5, W_M4, W_KNIFE, W_HE, W_FLASH, W_SMOKE, W_STAB = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
+W_USP, W_AK, W_M3, W_AWP, W_GLOCK, W_DEAGLE, W_MP5, W_M4, W_KNIFE, W_HE, W_FLASH, W_SMOKE, W_P228, W_FIVESEVEN, W_ELITE, W_XM1014, W_TMP, W_MAC10, W_UMP45, W_P90, W_GALIL, W_FAMAS, W_SG552, W_AUG, W_SCOUT, W_SG550, W_G3SG1, W_M249, W_STAB = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29
+
+-- BEGIN CS16 EXPANSION WEAPONS (port_cs16_weapons_3d_v2.py)
+local SMG_KICKS = {
+    move = { 0.6, 0.25, 0.15, 0.035, 3.8, 1.5, 7 },
+    air  = { 1.2, 0.6, 0.3, 0.18, 6.0, 3.5, 5 },
+    duck = { 0.45, 0.18, 0.1, 0.015, 2.8, 1.0, 9 },
+    stand= { 0.55, 0.22, 0.11, 0.025, 3.4, 1.2, 8 },
+}
+local NEW_RIFLE_KICKS = {
+    move = { 1.0, 0.4, 0.2, 0.04, 5.5, 2.5, 7 },
+    air  = { 1.4, 0.7, 0.35, 0.2, 7.0, 5.0, 5 },
+    duck = { 0.6, 0.25, 0.13, 0.02, 4.0, 1.5, 9 },
+    stand= { 0.8, 0.35, 0.16, 0.035, 5.0, 2.0, 8 },
+}
+-- END CS16 EXPANSION WEAPONS SUPPORT
+
 local weapons = {
     { name = 'USP', key = 'usp', sound = 'cstrike/weapons/usp_unsil-1', cycle = 0.15, damage = 34, rangeMod = 0.79, range = 4096,
       speed = 250, armorMod = 1.0, deploy = 0.75, reload = 2.7, auto = false, mag = 12, reserve = 100, pellets = 1,
@@ -61,10 +77,10 @@ local weapons = {
       accuracy = 0, cross = { 8, 6 }, flash = 240, slot = 1, cls = 2, price = 1700, sp = 'shotgun', shells = true, dry = 'dryfire_rifle' },
     { name = 'AWP', key = 'awp', sound = 'cstrike/weapons/awp1', cycle = 1.45, damage = 115, rangeMod = 0.99, range = 8192,
       speed = 210, armorMod = 1.95, deploy = 1.45, reload = 2.5, auto = false, mag = 10, reserve = 30, pellets = 1,
-      accuracy = 0, cross = { 8, 3 }, flash = 220, slot = 1, cls = 3, price = 4750, sp = 'sniper', scope = true, dry = 'dryfire_rifle' },
+      accuracy = 0, cross = { 8, 3 }, flash = 220, slot = 1, cls = 3, price = 4750, sp = 'sniper', scope = true, boltAction = true, dry = 'dryfire_rifle' },
     { name = 'Glock 18', key = 'glock18', sound = 'cstrike/weapons/glock18-1', cycle = 0.2, damage = 25, rangeMod = 0.75, range = 4096,
       speed = 250, armorMod = 0.75, deploy = 0.75, reload = 2.2, auto = false, mag = 20, reserve = 120, pellets = 1,
-      accuracy = 0.9, cross = { 8, 3 }, flash = 120, slot = 2, cls = 0, price = 400, team = 0, sp = 'pistol', kick = 2, dry = 'dryfire_pistol',
+      accuracy = 0.9, cross = { 8, 3 }, flash = 120, slot = 2, cls = 0, price = 400, team = 0, sp = 'pistol', kick = 2, burst = true, burstAnims = { 'shoot', 'shoot2', 'shoot3' }, burstGap = 0.08, burstCooldown = 0.55, dry = 'dryfire_pistol',
       pf = { 1.0, 0.165, 0.095, 0.1 } },
     { name = 'Desert Eagle', key = 'deagle', sound = 'cstrike/weapons/deagle-1', cycle = 0.225, damage = 54, rangeMod = 0.81, range = 4096,
       speed = 245, armorMod = 1.5, deploy = 0.75, reload = 2.2, auto = false, mag = 7, reserve = 35, pellets = 1,
@@ -95,6 +111,74 @@ local weapons = {
       pellets = 0, accuracy = 0, cross = { 0, 0 }, flash = 0, slot = 4, cls = 5, price = 300, sp = 'none', kind = 'nade', max = 1, damage = 0,
       range = 0, rangeMod = 1, armorMod = 1 },
     -- not in any slot: the knife's right click stab, so every client can replay it as a hit
+    { name = 'P228', key = 'p228', sound = 'cstrike/weapons/p228-1', cycle = 0.15, damage = 32, rangeMod = 0.80, range = 4096,
+      speed = 250, armorMod = 1.0, deploy = 0.75, reload = 2.7, auto = false, mag = 13, reserve = 52, pellets = 1,
+      accuracy = 0.9, cross = { 8, 3 }, flash = 130, slot = 2, cls = 0, price = 600, sp = 'pistol', kick = 2,
+      pf = { 1.5, 0.255, 0.075, 0.15 }, dry = 'dryfire_pistol' },
+    { name = 'Five-SeveN', key = 'fiveseven', sound = 'cstrike/weapons/fiveseven-1', cycle = 0.15, damage = 20, rangeMod = 0.885, range = 4096,
+      speed = 250, armorMod = 1.0, deploy = 0.75, reload = 2.7, auto = false, mag = 20, reserve = 100, pellets = 1,
+      accuracy = 0.92, cross = { 8, 3 }, flash = 125, slot = 2, cls = 0, price = 750, team = 1, sp = 'pistol', kick = 2,
+      pf = { 1.5, 0.255, 0.075, 0.15 }, dry = 'dryfire_pistol' },
+    { name = 'Dual Berettas', key = 'elite', sound = 'cstrike/weapons/elite_fire', cycle = 0.0985, cycleLeft = 0.122, cycleRight = 0.075,
+      damage = 36, rangeMod = 0.75, range = 4096, speed = 250, armorMod = 0.75, deploy = 0.9, reload = 4.5,
+      auto = false, mag = 30, reserve = 120, pellets = 1, accuracy = 0.88, cross = { 8, 3 }, flash = 115,
+      slot = 2, cls = 0, price = 800, team = 0, sp = 'pistol', kick = 2, dual = true,
+      pf = { 1.3, 0.175, 0.08, 0.1 }, dry = 'dryfire_pistol' },
+    { name = 'XM1014', key = 'xm1014', sound = 'cstrike/weapons/xm1014-1', cycle = 0.25, damage = 20, rangeMod = 1.0, range = 3048,
+      speed = 240, armorMod = 1.0, deploy = 0.9, reload = 0.55, auto = true, mag = 7, reserve = 32, pellets = 6,
+      accuracy = 0, cross = { 8, 6 }, flash = 240, slot = 1, cls = 2, price = 3000, sp = 'shotgun', shells = true,
+      dry = 'dryfire_rifle' },
+    { name = 'TMP', key = 'tmp', sound = 'cstrike/weapons/tmp-1', cycle = 0.07, damage = 20, rangeMod = 0.85, range = 4096,
+      speed = 250, armorMod = 0.63, deploy = 0.75, reload = 2.12, auto = true, mag = 30, reserve = 120, pellets = 1,
+      accuracy = 0.2, cross = { 5, 4 }, flash = 105, slot = 1, cls = 1, price = 1250, team = 1, sp = 'rifle',
+      rf = { 0.0, 0.25, 0.0, 0.15, 0.0, 0.01 }, acc = { 3, 200, 0.55, 1.4 }, kicks = SMG_KICKS, dry = 'dryfire_rifle' },
+    { name = 'MAC-10', key = 'mac10', sound = 'cstrike/weapons/mac10-1', cycle = 0.07, damage = 29, rangeMod = 0.82, range = 4096,
+      speed = 250, armorMod = 0.63, deploy = 0.75, reload = 3.15, auto = true, mag = 30, reserve = 100, pellets = 1,
+      accuracy = 0.15, cross = { 6, 4 }, flash = 115, slot = 1, cls = 1, price = 1400, team = 0, sp = 'rifle',
+      rf = { 0.0, 0.375, 0.0, 0.25, 0.0, 0.03 }, acc = { 3, 200, 0.6, 1.65 }, kicks = SMG_KICKS, dry = 'dryfire_rifle' },
+    { name = 'UMP-45', key = 'ump45', sound = 'cstrike/weapons/ump45-1', cycle = 0.1, damage = 30, rangeMod = 0.82, range = 4096,
+      speed = 250, armorMod = 0.9, deploy = 0.75, reload = 3.5, auto = true, mag = 25, reserve = 100, pellets = 1,
+      accuracy = 0.0, cross = { 6, 4 }, flash = 115, slot = 1, cls = 1, price = 1700, sp = 'rifle',
+      rf = { 0.0, 0.24, 0.0, 0.15, 0.0, 0.04 }, acc = { 2, 210, 0.5, 1.0 }, kicks = SMG_KICKS, dry = 'dryfire_rifle' },
+    { name = 'P90', key = 'p90', sound = 'cstrike/weapons/p90-1', cycle = 0.066, damage = 21, rangeMod = 0.885, range = 4096,
+      speed = 245, armorMod = 0.85, deploy = 0.75, reload = 3.4, auto = true, mag = 50, reserve = 100, pellets = 1,
+      accuracy = 0.2, cross = { 5, 4 }, flash = 110, slot = 1, cls = 1, price = 2350, sp = 'rifle',
+      rf = { 0.0, 0.3, 0.0, 0.115, 0.0, 0.045 }, acc = { 2, 175, 0.45, 1.0 }, kicks = SMG_KICKS, dry = 'dryfire_rifle' },
+    { name = 'Galil', key = 'galil', sound = 'cstrike/weapons/galil-1', cycle = 0.0875, damage = 30, rangeMod = 0.98, range = 8192,
+      speed = 240, armorMod = 1.4, deploy = 0.9, reload = 2.45, auto = true, mag = 35, reserve = 90, pellets = 1,
+      accuracy = 0.2, cross = { 5, 4 }, flash = 185, slot = 1, cls = 1, price = 2000, team = 0, sp = 'rifle',
+      rf = { 0.04, 0.3, 0.04, 0.07, 0.0375, 0.0 }, acc = { 3, 200, 0.35, 1.25 }, kicks = NEW_RIFLE_KICKS, dry = 'dryfire_rifle' },
+    { name = 'FAMAS', key = 'famas', sound = 'cstrike/weapons/famas-1', cycle = 0.0825, damage = 30, rangeMod = 0.96, range = 8192,
+      speed = 240, armorMod = 1.35, deploy = 0.9, reload = 3.3, auto = true, mag = 25, reserve = 90, pellets = 1,
+      accuracy = 0.2, cross = { 5, 4 }, flash = 180, slot = 1, cls = 1, price = 2250, team = 1, sp = 'rifle', burst = true, burstDamage = 34,
+      burstAnims = { 'shoot', 'shoot2', 'shoot3' }, burstGap = 0.08, burstCooldown = 0.55, rf = { 0.03, 0.3, 0.03, 0.07, 0.02, 0.0 },
+      acc = { 3, 215, 0.3, 1.0 }, kicks = NEW_RIFLE_KICKS, dry = 'dryfire_rifle' },
+    { name = 'SG 552', key = 'sg552', sound = 'cstrike/weapons/sg552-1', cycle = 0.0825, scopedCycle = 0.135,
+      damage = 33, rangeMod = 0.955, range = 8192, speed = 235, armorMod = 1.4, deploy = 1.0, reload = 3.0,
+      auto = true, mag = 30, reserve = 90, pellets = 1, accuracy = 0.2, cross = { 5, 4 }, flash = 185,
+      slot = 1, cls = 1, price = 3500, team = 0, sp = 'rifle', scope = true, scopedSpeed = 200,
+      rf = { 0.035, 0.45, 0.035, 0.075, 0.02, 0.0 }, acc = { 3, 220, 0.3, 1.0 }, kicks = NEW_RIFLE_KICKS, dry = 'dryfire_rifle' },
+    { name = 'AUG', key = 'aug', sound = 'cstrike/weapons/aug-1', cycle = 0.0825, scopedCycle = 0.135,
+      damage = 32, rangeMod = 0.96, range = 8192, speed = 240, armorMod = 1.4, deploy = 1.0, reload = 3.3,
+      auto = true, mag = 30, reserve = 90, pellets = 1, accuracy = 0.2, cross = { 5, 4 }, flash = 185,
+      slot = 1, cls = 1, price = 3500, team = 1, sp = 'rifle', scope = true, scopedSpeed = 200,
+      rf = { 0.035, 0.4, 0.035, 0.07, 0.02, 0.0 }, acc = { 3, 215, 0.3, 1.0 }, kicks = NEW_RIFLE_KICKS, dry = 'dryfire_rifle' },
+    { name = 'Scout', key = 'scout', sound = 'cstrike/weapons/scout_fire-1', cycle = 1.25, damage = 75, rangeMod = 0.98, range = 8192,
+      speed = 260, armorMod = 1.8, deploy = 1.0, reload = 2.0, auto = false, mag = 10, reserve = 90, pellets = 1,
+      accuracy = 0, cross = { 8, 3 }, flash = 190, slot = 1, cls = 3, price = 2750, sp = 'sniper', scope = true, scopedSpeed = 220, boltAction = true,
+      kick = 5, dry = 'dryfire_rifle' },
+    { name = 'SG 550', key = 'sg550', sound = 'cstrike/weapons/sg550-1', cycle = 0.25, damage = 70, rangeMod = 0.98, range = 8192,
+      speed = 210, armorMod = 1.8, deploy = 1.0, reload = 3.35, auto = false, mag = 30, reserve = 90, pellets = 1,
+      accuracy = 0.9, cross = { 8, 3 }, flash = 190, slot = 1, cls = 3, price = 4200, team = 1, sp = 'sniper',
+      scope = true, scopedSpeed = 150, kick = 5, dry = 'dryfire_rifle' },
+    { name = 'G3SG1', key = 'g3sg1', sound = 'cstrike/weapons/g3sg1-1', cycle = 0.25, damage = 80, rangeMod = 0.98, range = 8192,
+      speed = 210, armorMod = 1.8, deploy = 1.0, reload = 3.5, auto = false, mag = 20, reserve = 90, pellets = 1,
+      accuracy = 0.2, cross = { 8, 3 }, flash = 190, slot = 1, cls = 3, price = 5000, team = 0, sp = 'sniper',
+      scope = true, scopedSpeed = 150, kick = 5, dry = 'dryfire_rifle' },
+    { name = 'M249', key = 'm249', sound = 'cstrike/weapons/m249-1', cycle = 0.1, damage = 32, rangeMod = 0.97, range = 8192,
+      speed = 220, armorMod = 1.35, deploy = 1.0, reload = 4.7, auto = true, mag = 100, reserve = 200, pellets = 1,
+      accuracy = 0.2, cross = { 5, 5 }, flash = 200, slot = 1, cls = 1, price = 5750, sp = 'rifle',
+      rf = { 0.045, 0.5, 0.045, 0.095, 0.03, 0.0 }, acc = { 3, 175, 0.4, 0.9 }, kicks = NEW_RIFLE_KICKS, dry = 'dryfire_rifle' },
     { name = 'Knife', key = 'knife', sound = 'cstrike/weapons/knife_stab', cycle = 1.1, damage = 65, rangeMod = 1.0, range = 32,
       speed = 250, armorMod = 1.7, deploy = 0.75, reload = 0, auto = false, mag = 1, reserve = 0, pellets = 1,
       accuracy = 0, cross = { 0, 0 }, flash = 0, slot = 0, cls = 4, price = 0, sp = 'none', kind = 'knife', fat = 8, hidden = true },
@@ -102,7 +186,7 @@ local weapons = {
 local ZOOM = { [0] = 1.0, [1] = 0.36397, [2] = 0.08749 }      -- tan(fov / 2) for fov 90 / 40 / 10
 
 -- BEGIN GENERATED (dev-tools/bake_assets.py)
-local VIEW_DATA = { { clips = { idle = { first = 0, count = 1, dur = 1.875, events = {  }, muzzle = nil }, shoot = { first = 1, count = 31, dur = 1.0, events = {  }, muzzle = { 782, 471 } }, shootlast = { first = 32, count = 23, dur = 0.938, events = {  }, muzzle = { 782, 471 } }, reload = { first = 55, count = 60, dur = 2.703, events = { { 0.459, 'usp_clipout' }, { 1.081, 'usp_clipin' }, { 2.216, 'usp_sliderelease' } }, muzzle = nil }, draw = { first = 115, count = 25, dur = 1.0, events = { { 0.021, 'de_deploy' }, { 0.542, 'usp_slideback' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.533, events = {  }, muzzle = nil }, shoot = { first = 1, count = 25, dur = 0.8, events = {  }, muzzle = { 801, 477 } }, reload = { first = 26, count = 55, dur = 2.432, events = { { 0.351, 'ak47_clipout' }, { 1.541, 'ak47_clipin' } }, muzzle = nil }, draw = { first = 81, count = 25, dur = 1.0, events = { { 0.367, 'ak47_boltpull' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.833, events = {  }, muzzle = nil }, shoot = { first = 1, count = 29, dur = 1.156, events = {  }, muzzle = { 796, 476 } }, draw = { first = 30, count = 25, dur = 1.0, events = { { 0.367, 'm3_pump' } }, muzzle = nil }, reloadStart = { first = 55, count = 13, dur = 0.5, events = {  }, muzzle = nil }, reloadInsert = { first = 68, count = 11, dur = 0.415, events = { { 0.0, 'm3_insertshell' } }, muzzle = nil }, reloadEnd = { first = 79, count = 20, dur = 0.868, events = { { 0.0, 'm3_pump' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.5, events = {  }, muzzle = nil }, shoot = { first = 1, count = 29, dur = 1.171, events = { { 0.429, 'boltup' }, { 0.543, 'boltpull1' }, { 0.914, 'boltdown' } }, muzzle = { 778, 441 } }, reload = { first = 30, count = 59, dur = 2.9, events = { { 0.867, 'awp_clipout' }, { 1.767, 'awp_clipin' } }, muzzle = nil }, draw = { first = 89, count = 25, dur = 1.0, events = {  }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.625, events = {  }, muzzle = nil }, shoot = { first = 1, count = 23, dur = 0.75, events = {  }, muzzle = { 809, 501 } }, shootlast = { first = 24, count = 15, dur = 0.571, events = {  }, muzzle = { 807, 502 } }, reload = { first = 39, count = 48, dur = 2.143, events = { { 0.457, 'clipout1' }, { 1.371, 'clipin1' }, { 1.771, 'sliderelease1' } }, muzzle = nil }, draw = { first = 87, count = 27, dur = 1.089, events = { { 0.378, 'slideback1' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.062, events = {  }, muzzle = nil }, shoot = { first = 1, count = 18, dur = 0.575, events = {  }, muzzle = { 843, 495 } }, shootlast = { first = 19, count = 15, dur = 0.575, events = {  }, muzzle = { 843, 495 } }, reload = { first = 34, count = 49, dur = 2.167, events = { { 0.467, 'de_clipout' }, { 1.133, 'de_clipin' } }, muzzle = nil }, draw = { first = 83, count = 25, dur = 1.0, events = { { 0.033, 'de_deploy' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.667, events = {  }, muzzle = nil }, shoot = { first = 1, count = 21, dur = 0.667, events = {  }, muzzle = { 814, 504 } }, reload = { first = 22, count = 59, dur = 2.632, events = { { 0.395, 'mp5_clipout' }, { 1.211, 'mp5_clipin' }, { 2.026, 'mp5_slideback' } }, muzzle = nil }, draw = { first = 81, count = 22, dur = 0.857, events = { { 0.371, 'mp5_slideback' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.5, events = {  }, muzzle = nil }, shoot = { first = 1, count = 37, dur = 1.5, events = {  }, muzzle = { 776, 464 } }, reload = { first = 38, count = 68, dur = 3.054, events = { { 0.676, 'm4a1_clipout' }, { 1.432, 'm4a1_clipin' }, { 2.378, 'm4a1_boltpull' } }, muzzle = nil }, draw = { first = 106, count = 25, dur = 1.0, events = { { 0.025, 'm4a1_deploy' }, { 0.425, 'm4a1_boltpull' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 12.5, events = {  }, muzzle = nil }, draw = { first = 1, count = 25, dur = 1.0, events = {  }, muzzle = nil }, shoot = { first = 26, count = 29, dur = 1.182, events = {  }, muzzle = nil }, shoot2 = { first = 55, count = 29, dur = 1.182, events = {  }, muzzle = nil }, stab = { first = 84, count = 33, dur = 1.314, events = {  }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.333, events = {  }, muzzle = nil }, draw = { first = 1, count = 17, dur = 0.667, events = {  }, muzzle = nil }, pullpin = { first = 18, count = 24, dur = 0.976, events = { { 0.659, 'pinpull' } }, muzzle = nil }, throw = { first = 42, count = 19, dur = 0.767, events = {  }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.333, events = {  }, muzzle = nil }, draw = { first = 1, count = 17, dur = 0.667, events = {  }, muzzle = nil }, pullpin = { first = 18, count = 24, dur = 0.976, events = { { 0.659, 'pinpull' } }, muzzle = nil }, throw = { first = 42, count = 19, dur = 0.767, events = {  }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.333, events = {  }, muzzle = nil }, draw = { first = 1, count = 17, dur = 0.667, events = {  }, muzzle = nil }, pullpin = { first = 18, count = 24, dur = 0.976, events = { { 0.659, 'pinpull' } }, muzzle = nil }, throw = { first = 42, count = 19, dur = 0.767, events = {  }, muzzle = nil } } } }
+local VIEW_DATA = { { clips = { idle = { first = 0, count = 1, dur = 1.875, events = {  }, muzzle = nil }, shoot = { first = 1, count = 31, dur = 1.0, events = {  }, muzzle = { 782, 471 } }, shootlast = { first = 32, count = 23, dur = 0.938, events = {  }, muzzle = { 782, 471 } }, reload = { first = 55, count = 60, dur = 2.703, events = { { 0.459, 'usp_clipout' }, { 1.081, 'usp_clipin' }, { 2.216, 'usp_sliderelease' } }, muzzle = nil }, draw = { first = 115, count = 25, dur = 1.0, events = { { 0.021, 'de_deploy' }, { 0.542, 'usp_slideback' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.533, events = {  }, muzzle = nil }, shoot = { first = 1, count = 25, dur = 0.8, events = {  }, muzzle = { 801, 477 } }, reload = { first = 26, count = 55, dur = 2.432, events = { { 0.351, 'ak47_clipout' }, { 1.541, 'ak47_clipin' } }, muzzle = nil }, draw = { first = 81, count = 25, dur = 1.0, events = { { 0.367, 'ak47_boltpull' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.833, events = {  }, muzzle = nil }, shoot = { first = 1, count = 29, dur = 1.156, events = {  }, muzzle = { 796, 476 } }, draw = { first = 30, count = 25, dur = 1.0, events = { { 0.367, 'm3_pump' } }, muzzle = nil }, reloadStart = { first = 55, count = 13, dur = 0.5, events = {  }, muzzle = nil }, reloadInsert = { first = 68, count = 11, dur = 0.415, events = { { 0.0, 'm3_insertshell' } }, muzzle = nil }, reloadEnd = { first = 79, count = 20, dur = 0.868, events = { { 0.0, 'm3_pump' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.5, events = {  }, muzzle = nil }, shoot = { first = 1, count = 29, dur = 1.171, events = { { 0.429, 'boltup' }, { 0.543, 'boltpull1' }, { 0.914, 'boltdown' } }, muzzle = { 778, 441 } }, reload = { first = 30, count = 59, dur = 2.9, events = { { 0.867, 'awp_clipout' }, { 1.767, 'awp_clipin' } }, muzzle = nil }, draw = { first = 89, count = 25, dur = 1.0, events = {  }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.625, events = {  }, muzzle = nil }, shoot = { first = 1, count = 23, dur = 0.75, events = {  }, muzzle = { 809, 501 } }, shoot2 = { first = 24, count = 23, dur = 0.75, events = {  }, muzzle = { 809, 501 } }, shoot3 = { first = 47, count = 16, dur = 0.5, events = {  }, muzzle = { 807, 502 } }, shootlast = { first = 63, count = 15, dur = 0.571, events = {  }, muzzle = { 807, 502 } }, reload = { first = 78, count = 48, dur = 2.143, events = { { 0.457, 'clipout1' }, { 1.371, 'clipin1' }, { 1.771, 'sliderelease1' } }, muzzle = nil }, draw = { first = 126, count = 27, dur = 1.089, events = { { 0.378, 'slideback1' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.062, events = {  }, muzzle = nil }, shoot = { first = 1, count = 18, dur = 0.575, events = {  }, muzzle = { 843, 495 } }, shootlast = { first = 19, count = 15, dur = 0.575, events = {  }, muzzle = { 843, 495 } }, reload = { first = 34, count = 49, dur = 2.167, events = { { 0.467, 'de_clipout' }, { 1.133, 'de_clipin' } }, muzzle = nil }, draw = { first = 83, count = 25, dur = 1.0, events = { { 0.033, 'de_deploy' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.667, events = {  }, muzzle = nil }, shoot = { first = 1, count = 21, dur = 0.667, events = {  }, muzzle = { 814, 504 } }, reload = { first = 22, count = 59, dur = 2.632, events = { { 0.395, 'mp5_clipout' }, { 1.211, 'mp5_clipin' }, { 2.026, 'mp5_slideback' } }, muzzle = nil }, draw = { first = 81, count = 22, dur = 0.857, events = { { 0.371, 'mp5_slideback' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.5, events = {  }, muzzle = nil }, shoot = { first = 1, count = 37, dur = 1.5, events = {  }, muzzle = { 776, 464 } }, reload = { first = 38, count = 68, dur = 3.054, events = { { 0.676, 'm4a1_clipout' }, { 1.432, 'm4a1_clipin' }, { 2.378, 'm4a1_boltpull' } }, muzzle = nil }, draw = { first = 106, count = 25, dur = 1.0, events = { { 0.025, 'm4a1_deploy' }, { 0.425, 'm4a1_boltpull' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 12.5, events = {  }, muzzle = nil }, draw = { first = 1, count = 25, dur = 1.0, events = {  }, muzzle = nil }, shoot = { first = 26, count = 29, dur = 1.182, events = {  }, muzzle = nil }, shoot2 = { first = 55, count = 29, dur = 1.182, events = {  }, muzzle = nil }, stab = { first = 84, count = 33, dur = 1.314, events = {  }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.333, events = {  }, muzzle = nil }, draw = { first = 1, count = 17, dur = 0.667, events = {  }, muzzle = nil }, pullpin = { first = 18, count = 24, dur = 0.976, events = { { 0.659, 'pinpull' } }, muzzle = nil }, throw = { first = 42, count = 19, dur = 0.767, events = {  }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.333, events = {  }, muzzle = nil }, draw = { first = 1, count = 17, dur = 0.667, events = {  }, muzzle = nil }, pullpin = { first = 18, count = 24, dur = 0.976, events = { { 0.659, 'pinpull' } }, muzzle = nil }, throw = { first = 42, count = 19, dur = 0.767, events = {  }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.333, events = {  }, muzzle = nil }, draw = { first = 1, count = 17, dur = 0.667, events = {  }, muzzle = nil }, pullpin = { first = 18, count = 24, dur = 0.976, events = { { 0.659, 'pinpull' } }, muzzle = nil }, throw = { first = 42, count = 19, dur = 0.767, events = {  }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.625, events = {  }, muzzle = nil }, shoot = { first = 1, count = 23, dur = 0.735, events = {  }, muzzle = { 856, 513 } }, shootlast = { first = 24, count = 19, dur = 0.735, events = {  }, muzzle = { 856, 513 } }, reload = { first = 43, count = 61, dur = 2.714, events = { { 0.686, 'p228_clipout' }, { 1.4, 'p228_clipin' }, { 2.314, 'p228_sliderelease' } }, muzzle = nil }, draw = { first = 104, count = 25, dur = 1.0, events = { { 0.033, 'de_deploy' }, { 0.5, 'p228_slidepull' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.125, events = {  }, muzzle = nil }, shoot = { first = 1, count = 20, dur = 0.639, events = {  }, muzzle = { 842, 523 } }, shootlast = { first = 21, count = 16, dur = 0.639, events = {  }, muzzle = { 842, 523 } }, reload = { first = 37, count = 71, dur = 3.2, events = { { 0.5, 'fiveseven_clipout' }, { 1.367, 'fiveseven_clipin' }, { 2.5, 'fiveseven_sliderelease' } }, muzzle = nil }, draw = { first = 108, count = 25, dur = 1.0, events = { { 0.433, 'fiveseven_slidepull' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.5, events = {  }, muzzle = nil }, shoot = { first = 1, count = 25, dur = 1.0, events = {  }, muzzle = { 809, 474 } }, shoot2 = { first = 26, count = 25, dur = 1.0, events = {  }, muzzle = { 880, 381 } }, shootlast = { first = 51, count = 25, dur = 1.0, events = {  }, muzzle = { 809, 474 } }, shootlast2 = { first = 76, count = 25, dur = 1.0, events = {  }, muzzle = { 836, 487 } }, reload = { first = 101, count = 101, dur = 4.567, events = { { 0.2, 'elite_reloadstart' }, { 1.467, 'elite_leftclipin' }, { 2.433, 'elite_clipout' }, { 2.733, 'elite_sliderelease' }, { 3.733, 'elite_rightclipin' }, { 4.167, 'elite_sliderelease' } }, muzzle = nil }, draw = { first = 202, count = 27, dur = 1.067, events = { { 0.033, 'elite_deploy' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.667, events = {  }, muzzle = nil }, shoot = { first = 1, count = 13, dur = 0.5, events = {  }, muzzle = { 794, 453 } }, shoot2 = { first = 14, count = 13, dur = 0.5, events = {  }, muzzle = { 794, 453 } }, draw = { first = 27, count = 25, dur = 1.0, events = { { 0.033, 'de_deploy' } }, muzzle = nil }, reloadStart = { first = 52, count = 17, dur = 0.667, events = { { 0.667, 'cliprelease1' } }, muzzle = nil }, reloadInsert = { first = 69, count = 10, dur = 0.389, events = {  }, muzzle = nil }, reloadEnd = { first = 79, count = 10, dur = 0.4, events = {  }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.667, events = {  }, muzzle = nil }, shoot = { first = 1, count = 20, dur = 0.8, events = {  }, muzzle = { 810, 489 } }, reload = { first = 21, count = 48, dur = 2.12, events = { { 0.48, 'clipout1' }, { 1.28, 'clipin1' } }, muzzle = nil }, draw = { first = 69, count = 22, dur = 0.889, events = { { 0.889, 'cliprelease1' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.667, events = {  }, muzzle = nil }, shoot = { first = 1, count = 23, dur = 0.926, events = {  }, muzzle = { 832, 519 } }, reload = { first = 24, count = 70, dur = 3.143, events = { { 0.629, 'mac10_clipout' }, { 1.571, 'mac10_clipin' }, { 2.486, 'mac10_boltpull' } }, muzzle = nil }, draw = { first = 94, count = 23, dur = 0.909, events = { { 0.667, 'cliprelease1' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.167, events = {  }, muzzle = nil }, shoot = { first = 1, count = 11, dur = 0.438, events = {  }, muzzle = { 834, 496 } }, reload = { first = 12, count = 78, dur = 3.485, events = { { 0.697, 'ump45_clipout' }, { 1.788, 'ump45_clipin' }, { 2.606, 'ump45_boltslap' } }, muzzle = nil }, draw = { first = 90, count = 25, dur = 1.0, events = {  }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.267, events = {  }, muzzle = nil }, shoot = { first = 1, count = 11, dur = 0.4, events = {  }, muzzle = { 827, 547 } }, reload = { first = 12, count = 75, dur = 3.375, events = { { 0.425, 'p90_cliprelease' }, { 0.875, 'p90_clipout' }, { 1.875, 'p90_clipin' }, { 2.7, 'p90_boltpull' } }, muzzle = nil }, draw = { first = 87, count = 25, dur = 1.0, events = { { 0.3, 'p90_boltpull' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.033, events = {  }, muzzle = nil }, shoot = { first = 1, count = 22, dur = 0.857, events = {  }, muzzle = { 749, 451 } }, reload = { first = 23, count = 58, dur = 2.571, events = { { 0.429, 'galil_clipout' }, { 1.343, 'galil_clipin' }, { 1.857, 'galil_boltpull' } }, muzzle = nil }, draw = { first = 81, count = 25, dur = 1.0, events = { { 0.286, 'galil_boltpull' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.033, events = {  }, muzzle = nil }, shoot = { first = 1, count = 22, dur = 0.857, events = {  }, muzzle = { 781, 482 } }, shoot2 = { first = 23, count = 22, dur = 0.857, events = {  }, muzzle = { 781, 482 } }, shoot3 = { first = 45, count = 22, dur = 0.857, events = {  }, muzzle = { 781, 482 } }, reload = { first = 67, count = 67, dur = 3.0, events = { { 0.5, 'famas_clipout' }, { 1.567, 'famas_clipin' }, { 2.167, 'famas_forearm' } }, muzzle = nil }, draw = { first = 134, count = 22, dur = 0.857, events = { { 0.286, 'famas_forearm' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.267, events = {  }, muzzle = nil }, shoot = { first = 1, count = 22, dur = 0.857, events = {  }, muzzle = { 794, 483 } }, reload = { first = 23, count = 71, dur = 3.189, events = { { 0.432, 'sg552_clipout' }, { 1.649, 'sg552_clipin' }, { 2.432, 'sg552_boltpull' } }, muzzle = nil }, draw = { first = 94, count = 25, dur = 1.0, events = { { 0.324, 'sg552_boltpull' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.267, events = {  }, muzzle = nil }, shoot = { first = 1, count = 22, dur = 0.857, events = {  }, muzzle = { 806, 464 } }, reload = { first = 23, count = 74, dur = 3.3, events = { { 0.25, 'aug_boltpull' }, { 1.25, 'aug_clipout' }, { 2.2, 'aug_clipin' }, { 2.8, 'aug_boltslap' } }, muzzle = nil }, draw = { first = 97, count = 22, dur = 0.857, events = { { 0.257, 'aug_forearm' } }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.625, events = {  }, muzzle = nil }, shoot = { first = 1, count = 32, dur = 1.286, events = { { 0.371, 'scout_bolt' } }, muzzle = { 763, 451 } }, reload = { first = 33, count = 45, dur = 2.0, events = { { 0.433, 'scout_clipout' }, { 1.233, 'scout_clipin' } }, muzzle = nil }, draw = { first = 78, count = 25, dur = 1.0, events = {  }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.125, events = {  }, muzzle = nil }, shoot = { first = 1, count = 25, dur = 1.0, events = {  }, muzzle = { 763, 453 } }, reload = { first = 26, count = 84, dur = 3.786, events = { { 0.786, 'sg550_clipout' }, { 1.643, 'sg550_clipin' }, { 2.929, 'sg550_boltpull' } }, muzzle = nil }, draw = { first = 110, count = 25, dur = 1.0, events = {  }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.625, events = {  }, muzzle = nil }, shoot = { first = 1, count = 13, dur = 0.5, events = {  }, muzzle = { 778, 456 } }, reload = { first = 14, count = 104, dur = 4.667, events = { { 0.533, 'g3sg1_slide' }, { 1.8, 'g3sg1_clipout' }, { 2.833, 'g3sg1_clipin' }, { 3.867, 'g3sg1_slide' } }, muzzle = nil }, draw = { first = 118, count = 25, dur = 1.0, events = {  }, muzzle = nil } } }, { clips = { idle = { first = 0, count = 1, dur = 0.625, events = {  }, muzzle = nil }, shoot = { first = 1, count = 13, dur = 0.5, events = {  }, muzzle = { 810, 466 } }, reload = { first = 14, count = 104, dur = 4.667, events = { { 0.833, 'm249_coverup' }, { 1.533, 'm249_boxout' }, { 2.233, 'm249_boxin' }, { 2.9, 'm249_chain' }, { 3.567, 'm249_coverdown' } }, muzzle = nil }, draw = { first = 118, count = 25, dur = 1.0, events = { { 0.7, 'slideback1' } }, muzzle = nil } } } }
 local LEG_DZ = { [0] = { 0.0, 0.0, 31.2, -0.6, 3.4, 11.3, 14.0, 11.9, 3.6, 11.3, 14.5, 12.5, 4.8, 9.2, 9.9, 5.5, 7.3, 9.0, -3.6, 2.5, 1.8, -3.4, 2.0, 2.6 }, [1] = { 0.0, 0.0, -4.5, -3.0, -2.3, -0.9, -0.4, -1.4, -2.3, -0.6, -0.6, -1.6, 3.9, 5.3, 4.9, 4.3, 4.8, 4.5, -2.2, -0.9, -1.4, -1.5, -0.9, -1.4 } }
 -- END GENERATED
 
@@ -367,8 +451,9 @@ local function resetLocalAmmo(keepOwned)              -- keepOwned: a surviving 
         if keepOwned and a and w.kind ~= 'nade' then
             a.clip, a.reserve = w.mag, w.reserve
             a.accuracy, a.shots, a.lastFire, a.decayAt = w.accuracy, 0, 0, 0
+            a.burstMode, a.burstLeft, a.dualSide = w.defaultBurst or false, 0, false
         elseif not (keepOwned and a) then
-            ammo[i] = { clip = (w.kind == 'nade') and 0 or w.mag, reserve = w.reserve, accuracy = w.accuracy, shots = 0, lastFire = 0, decayAt = 0 }
+            ammo[i] = { clip = (w.kind == 'nade') and 0 or w.mag, reserve = w.reserve, accuracy = w.accuracy, shots = 0, lastFire = 0, decayAt = 0, burstMode = w.defaultBurst or false, burstLeft = 0, burstNext = 0, dualSide = false }
         end
     end
 end
@@ -418,6 +503,7 @@ function giveWeapon(s, id)                       -- returns false when it does n
     if s == me then
         local a = ammo[id]
         a.clip, a.reserve, a.accuracy, a.shots = w.mag, w.reserve, w.accuracy, 0
+        a.burstMode, a.burstLeft, a.dualSide = w.defaultBurst or false, 0, false
     end
     return true
 end
@@ -434,11 +520,12 @@ function giveKit(s)                              -- what you have at the start o
 end
 
 local BUY_TREE = {
-    { label = 'Handguns', items = { W_USP, W_GLOCK, W_DEAGLE } },
-    { label = 'Shotguns', items = { W_M3 } },
-    { label = 'Sub-Machine Guns', items = { W_MP5 } },
-    { label = 'Rifles', items = { W_AK, W_M4 } },
-    { label = 'Sniper Rifles', items = { W_AWP } },
+    { label = 'Handguns', items = { W_USP, W_GLOCK, W_DEAGLE, W_P228, W_FIVESEVEN, W_ELITE } },
+    { label = 'Shotguns', items = { W_M3, W_XM1014 } },
+    { label = 'Sub-Machine Guns', items = { W_MP5, W_TMP, W_MAC10, W_UMP45, W_P90 } },
+    { label = 'Rifles', items = { W_AK, W_M4, W_GALIL, W_FAMAS, W_SG552, W_AUG } },
+    { label = 'Sniper Rifles', items = { W_AWP, W_SCOUT, W_SG550, W_G3SG1 } },
+    { label = 'Machine Guns', items = { W_M249 } },
     { label = 'Equipment', items = { 'kevlar', 'helmet', W_HE, W_FLASH, W_SMOKE } },
 }
 local EQUIP = { kevlar = { name = 'Kevlar Vest', price = 650 }, helmet = { name = 'Kevlar + Helmet', price = 1000 } }
@@ -564,7 +651,7 @@ function explodeNade(n)
     if n.kind == W_HE then
         playAt('cstrike/weapons/hegrenade-1', x, y, 6000)
         n.boomUntil = clock + 0.35
-        if BSP and BSP.blast then BSP.blast(x, y, z + 6, 350, 110) end      -- grates, glass and crates in reach break
+        if BSP and BSP.explode then BSP.explode(x, y, z + 6, 350, 110) end      -- grates, glass and crates in reach break
         for _, t in ipairs(order) do
             if t.alive and t.team ~= n.team and (t.isLocal or (t.isBot and isBotAuthority())) and t.x > -400 then
                 local d = sqrt((t.x - x) ^ 2 + (t.y - y) ^ 2 + (t.jumpZ + 30 - z) ^ 2)
@@ -651,6 +738,7 @@ local function setAnimation(action)
 end
 
 local function deploy(slot)
+    if ammo[me.weapon] then ammo[me.weapon].burstLeft = 0 end
     if slot ~= me.weapon then V.lastWeapon = me.weapon end
     me.weapon = slot
     V.nade, V.nadeSpawned = nil, false
@@ -804,7 +892,7 @@ local function updateViewModel(dt)
     local flash = spec and (clock - (spec.shotAt or -10) < 0.06 and weapon.flash > 0) or
         (not spec and clock < V.flashUntil and weapon.flash > 0)
     setProperty('csFlash.visible', flash)
-    local shoot = data.clips.shoot or data.clips.shootlast
+    local shoot = data.clips[action] or data.clips.shoot or data.clips.shootlast
     if flash and shoot and shoot.muzzle then
         local size = weapon.flash
         setGraphicSize('csFlash', size, size)
@@ -901,7 +989,7 @@ local function applyG(phase, round, phaseMs, scoreT, scoreCT, winner, reason, pl
         if phase == PH_OVER then
             awardRound(winner, reason)
             ST.round(round, winner)
-            setText('csBanner', (winner == 1 and 'COUNTER-TERRORISTS WIN' or 'TERRORISTS WIN') .. '\n' .. reason)
+            setText('csBanner', game.mode == 'sandbox' and reason or ((winner == 1 and 'COUNTER-TERRORISTS WIN' or 'TERRORISTS WIN') .. '\n' .. reason))
             setTextColor('csBanner', teamColor(winner))
             if reason == 'The bomb detonated' then explodeBomb() end
         elseif phase == PH_MATCH then
@@ -954,6 +1042,7 @@ function botName(sid, team)
 end
 
 function createBot(team)
+    if not BSP.hasNav then return nil end                -- bots walk the nav mesh: no nav, no bots
     repeat timers.botSeq = (timers.botSeq or 0) + 1 until not ships["csbot" .. timers.botSeq]
     local sid = "csbot" .. timers.botSeq
     local bot = createShip(sid, botName(sid, team), false, true, team)
@@ -1018,13 +1107,20 @@ local function setPhase(phase, round, winner, reason)    -- authority only
     broadcastG()
 end
 
+-- A map without a nav mesh has no bots, so a lone player (or a sandbox map, one that is not a CS map at all) has nobody to play a round
+-- against: nobody has to be on the other side, and a round does not end by elimination or by the clock, only when everyone is dead.
+function isPractice(nT, nCT)
+    return BSP ~= nil and not BSP.hasNav and (BSP.mode == 'sandbox' or nT == 0 or nCT == 0)
+end
+
 local function authorityTick()
     if not V.started then return end
     local g = game
     local t = nowMs()
     local nT, nCT = #teamMembers(0), #teamMembers(1)
+    local practice = isPractice(nT, nCT)
     if g.phase == PH_WAIT then
-        if nT > 0 and nCT > 0 then setPhase(PH_FREEZE, 1) end
+        if (nT > 0 and nCT > 0) or (practice and nT + nCT > 0) then setPhase(PH_FREEZE, 1) end
     elseif g.phase == PH_FREEZE then
         if t >= g.phaseMs + (CFG.freeze * 1000) then setPhase(PH_LIVE, g.round) end
     elseif g.phase == PH_LIVE then
@@ -1033,7 +1129,18 @@ local function authorityTick()
             if s.alive then if s.team == 0 then aliveT = aliveT + 1 else aliveCT = aliveCT + 1 end end
         end
         local mode = g.mode
-        if mode == 'hostage' and #hosts > 0 and rescuedCount() == #hosts then
+        if practice then
+            local alive = aliveT + aliveCT
+            if mode == 'hostage' and #hosts > 0 and rescuedCount() == #hosts then
+                setPhase(PH_OVER, g.round, 1, 'All hostages have been rescued')
+            elseif bomb.defused then
+                setPhase(PH_OVER, g.round, 1, 'Bomb has been defused')
+            elseif bomb.planted and t >= bomb.plantMs + BOMB_MS then
+                setPhase(PH_OVER, g.round, 0, 'The bomb detonated')
+            elseif alive == 0 or (nT + nCT >= 2 and alive <= 1 and mode == 'sandbox') then
+                setPhase(PH_OVER, g.round, aliveCT > 0 and 1 or 0, 'Round over')
+            end
+        elseif mode == 'hostage' and #hosts > 0 and rescuedCount() == #hosts then
             setPhase(PH_OVER, g.round, 1, 'All hostages have been rescued')
         elseif mode ~= 'bomb' and aliveT == 0 then
             setPhase(PH_OVER, g.round, 1, 'All Terrorists eliminated')
@@ -1551,13 +1658,14 @@ function hurt(s, amount, armorMod, zone, killerSid, wIdx)
 end
 
 -- one bullet from (x, y, eyeZ). Returns nothing; damages a target this client is responsible for.
-local function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage)
+local function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage, damageOverride)
     local w = weapons[wIdx]
+    local damage = damageOverride or w.damage
     local dx, dy, slope = cos(ang), sin(ang), tan(pitch)
     local flat = w.range * max(cos(pitch), 0.01)
     local wallDistance = flat
     -- a breakable (grate, glass, crate) in the way takes the bullet's damage, and the bullet goes on once it breaks
-    wallDistance = BSP.shoot and BSP.shoot(x, y, eyeZ, dx, dy, slope, flat, canDamage and w.damage or 0)
+    wallDistance = BSP.shoot and BSP.shoot(x, y, eyeZ, dx, dy, slope, flat, canDamage and damage or 0)
         or BSP.bulletDistance(x, y, eyeZ, dx, dy, slope, flat)
 
     local hit, hitDistance, hitZone = nil, wallDistance, nil
@@ -1594,8 +1702,8 @@ local function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage)
     local mine = me and owner == me.sid
     if hit and canDamage and (claim and mine or not claim and (hit.isLocal or (hit.isBot and isBotAuthority()))) then
         local amount
-        if w.sp == 'shotgun' then amount = w.damage * max(0, 1 - hitDistance / w.range)
-        else amount = w.damage * w.rangeMod ^ (hitDistance / 500) end
+        if w.sp == 'shotgun' then amount = damage * max(0, 1 - hitDistance / w.range)
+        else amount = damage * w.rangeMod ^ (hitDistance / 500) end
         if w.kind == 'knife' then
             amount = w.damage                                           -- no falloff
             if abs(angDiff(ang, hit.ang)) < 1.1 then amount = amount * 3 end   -- from behind
@@ -1611,7 +1719,7 @@ local function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage)
 end
 
 -- every pellet of one shot; the seed makes all clients agree where they went
-local function fireShot(sid, team, wIdx, x, y, eyeZ, ang, pitch, spread, seed)
+local function fireShot(sid, team, wIdx, x, y, eyeZ, ang, pitch, spread, seed, damageOverride)
     if sends() and isBotAuthority() and ships[sid] and ships[sid].isBot then
         net(string.format('Q|%s|%d|%d|%d|%d|%.4f|%d|%.4f|%.4f|%d', sid, team, wIdx, floor(x), floor(y), ang, seed, pitch, spread, floor(eyeZ)))
     end
@@ -1619,7 +1727,7 @@ local function fireShot(sid, team, wIdx, x, y, eyeZ, ang, pitch, spread, seed)
     for i = 1, weapons[wIdx].pellets do
         local sx = (seededRand(seed, i * 4) + seededRand(seed, i * 4 + 1)) * 0.5 * spread
         local sy = (seededRand(seed, i * 4 + 2) + seededRand(seed, i * 4 + 3)) * 0.5 * spread
-        fireBullet(sid, team, wIdx, x, y, eyeZ, ang + atan(sx), pitch + atan(sy), game.phase == PH_LIVE)
+        fireBullet(sid, team, wIdx, x, y, eyeZ, ang + atan(sx), pitch + atan(sy), game.phase == PH_LIVE, damageOverride)
     end
 end
 
@@ -1654,19 +1762,8 @@ local function currentSpread()
     return spread
 end
 
-local function primaryAttack()
-    local w, a = weapons[me.weapon], ammo[me.weapon]
-    if w.kind then return end
-    if clock < V.nextAttack then return end
-    if isReloading() then
-        if w.shells and a.clip > 0 then setAnimation('idle') else return end
-    end
-    if a.clip <= 0 then
-        playCsSound('cstrike/weapons/' .. (w.dry or 'dryfire_rifle'))
-        V.nextAttack = clock + 0.2
-        beginReload()
-        return
-    end
+local function firePrimaryRound(w, a, burstContinuation)
+    if a.clip <= 0 then return false end
     V.shotCount = V.shotCount + 1
     local seed = (floor(clock * 1000) + me.n * 131 + V.shotCount * 37) % 100000
     local spread = currentSpread()
@@ -1682,15 +1779,31 @@ local function primaryAttack()
         a.accuracy = min(w.acc[4], a.shots ^ w.acc[1] / w.acc[2] + w.acc[3])
     end
     a.lastFire = clock
-    V.nextAttack = clock + w.cycle
+    if not burstContinuation then
+        local action = (a.clip == 0 and VIEW_DATA[me.weapon].clips.shootlast) and 'shootlast' or 'shoot'
+        if w.burst and a.burstMode and a.clip > 0 and w.burstAnims then
+            a.burstIndex = 1
+            action = w.burstAnims[1] or action
+        elseif w.dual then
+            a.dualSide = not a.dualSide
+            if a.clip == 0 then action = a.dualSide and 'shootlast' or 'shootlast2'
+            else action = a.dualSide and 'shoot' or 'shoot2' end
+        end
+        setAnimation(action)
+        V.nextAttack = clock + ((w.scopedCycle and V.zoom > 0) and w.scopedCycle or
+            (w.dual and (a.dualSide and w.cycleLeft or w.cycleRight) or w.cycle))
+    elseif w.burst and w.burstAnims then
+        local action = (a.clip == 0 and VIEW_DATA[me.weapon].clips.shootlast) and 'shootlast' or w.burstAnims[a.burstIndex or 1]
+        if action then setAnimation(action) end
+    end
     V.flashUntil = clock + 0.05
     me.shotAt = clock
-    setAnimation((a.clip == 0 and VIEW_DATA[me.weapon].clips.shootlast) and 'shootlast' or 'shoot')
 
-    fireShot(me.sid, me.team, me.weapon, me.x, me.y, eyeZ, yaw, pitch, spread, seed)
+    local shotDamage = (w.burst and a.burstMode and w.burstDamage) or w.damage
+    fireShot(me.sid, me.team, me.weapon, me.x, me.y, eyeZ, yaw, pitch, spread, seed, shotDamage)
     playCsSound(w.sound)
-    net(string.format('F|%d|%d|%d|%.4f|%d|%d|%.4f|%.4f|%d', me.weapon, floor(me.x), floor(me.y), yaw, floor(nowMs()), seed,
-        pitch, spread, floor(eyeZ)))
+    net(string.format('F|%d|%d|%d|%.4f|%d|%d|%.4f|%.4f|%d|%d', me.weapon, floor(me.x), floor(me.y), yaw, floor(nowMs()), seed,
+        pitch, spread, floor(eyeZ), shotDamage))
 
     local speed = sqrt(me.vx * me.vx + me.vy * me.vy)
     if w.sp == 'rifle' then
@@ -1702,9 +1815,43 @@ local function primaryAttack()
     else
         V.punchUp = V.punchUp + (w.kick or 2)
     end
-    if w.scope and V.zoom > 0 then                          -- AWP drops out of the scope to work the bolt
+    if w.boltAction and V.zoom > 0 then                     -- bolt-action rifles drop out of the scope to work the bolt
         V.resumeZoom, V.zoom = V.zoom, 0
     end
+    return true
+end
+
+local function primaryAttack()
+    local w, a = weapons[me.weapon], ammo[me.weapon]
+    if w.kind then return end
+    if clock < V.nextAttack then return end
+    if isReloading() then
+        if w.shells and a.clip > 0 then setAnimation('idle') else return end
+    end
+    if a.clip <= 0 then
+        playCsSound('cstrike/weapons/' .. (w.dry or 'dryfire_rifle'))
+        V.nextAttack = clock + 0.2
+        beginReload()
+        return
+    end
+    local burst = w.burst and a.burstMode
+    if not firePrimaryRound(w, a, false) then return end
+    if burst then
+        a.burstLeft = min(2, a.clip)
+        a.burstIndex = 1
+        a.burstNext = clock + (w.burstGap or 0.08)
+        V.nextAttack = clock + (w.burstCooldown or 0.55)
+    end
+end
+
+local function updateBurstFire()
+    local w, a = weapons[me.weapon], ammo[me.weapon]
+    if not (w and w.burst and a and (a.burstLeft or 0) > 0 and clock >= (a.burstNext or math.huge)) then return end
+    if a.clip <= 0 then a.burstLeft = 0 return end
+    a.burstIndex = (a.burstIndex or 1) + 1
+    firePrimaryRound(w, a, true)
+    a.burstLeft = a.burstLeft - 1
+    if a.burstLeft > 0 then a.burstNext = clock + (w.burstGap or 0.08) end
 end
 
 -- knife: left click slashes, right click stabs
@@ -1723,7 +1870,7 @@ function meleeAttack(stab)
     local seed = (floor(clock * 1000) + V.shotCount * 37) % 100000
     fireShot(me.sid, me.team, id, me.x, me.y, eyeZ, yaw, pitch, 0, seed)
     playCsSound(w.sound)
-    net(string.format('F|%d|%d|%d|%.4f|%d|%d|%.4f|%.4f|%d', id, floor(me.x), floor(me.y), yaw, floor(nowMs()), seed, pitch, 0, floor(eyeZ)))
+    net(string.format('F|%d|%d|%d|%.4f|%d|%d|%.4f|%.4f|%d|%d', id, floor(me.x), floor(me.y), yaw, floor(nowMs()), seed, pitch, 0, floor(eyeZ), w.damage))
 end
 
 -- grenade: press = pull the pin, release = throw
@@ -3176,12 +3323,12 @@ local function handleNet(sid, body)
         end
     elseif kind == 'F' then
         local s = ensureRemote(sid)
-        local wIdx, x, y, ang, seed, pitch, spread, eyeZ = tonumber(v[1]), tonumber(v[2]), tonumber(v[3]), tonumber(v[4]),
-            tonumber(v[6]), tonumber(v[7]), tonumber(v[8]), tonumber(v[9])
+        local wIdx, x, y, ang, seed, pitch, spread, eyeZ, damage = tonumber(v[1]), tonumber(v[2]), tonumber(v[3]), tonumber(v[4]),
+            tonumber(v[6]), tonumber(v[7]), tonumber(v[8]), tonumber(v[9]), tonumber(v[10])
         if not (wIdx and weapons[wIdx] and x and y and ang and seed and pitch and spread and eyeZ) then return end
         s.shotAt = clock
         playAt(weapons[wIdx].sound, x, y, 2400)
-        fireShot(sid, s.team, wIdx, x, y, eyeZ, ang, pitch, spread, seed)
+        fireShot(sid, s.team, wIdx, x, y, eyeZ, ang, pitch, spread, seed, damage)
     elseif kind == 'H' then
         local h = hosts[tonumber(v[1]) or 0]
         if h and not ((not RP.replay) and ((not online) or authoritySid() == meSid)) then
@@ -3453,6 +3600,8 @@ local function runCommand(text)
         for id, w in ipairs(weapons) do if not w.hidden and (w.key == arg or string.lower(w.name) == arg) then want = id end end
         if not want then say('weapons: usp glock18 deagle ak47 m4a1 mp5 m3 awp knife hegrenade flashbang smokegrenade') return end
         if giveWeapon(me, want) then deploy(want) say('gave ' .. weapons[want].name) else say('cannot carry more') end
+    elseif cmd == 'bot_add' and not BSP.hasNav then
+        say('This map has no nav mesh (.nav), so bots cannot walk it. Convert it with its .nav file to use bots.')
     elseif cmd == 'bot_add' then
         if not needBotAuthority() then return end
         local count, teamArg = 1, words[2]
@@ -3753,7 +3902,7 @@ function onCreatePost()
     V.blindUntil, V.blindTotal = 0, 1
     if RP.replay then
         RP.begin()
-    elseif spawnDefaultBots then
+    elseif spawnDefaultBots and BSP.hasNav then
         for team = 0, 1 do
             local have = (team == myTeam) and 1 or 0
             for _ = 1, BOTS_PER_TEAM - have do createBot(team) end
@@ -3788,7 +3937,7 @@ function onCreatePost()
     mkText('csBuyZone', '', 28, VIEW_H - 100, 300, 16, '40E040', 'left')
     setProperty('csBuyBG.visible', false)
     mkText('csTarget', '', 0, VIEW_H / 2 + 60, VIEW_W, 16, 'FFFFFF', 'center')
-    mkText('csHint', RP.hintText or 'WASD move  SPACE jump  CTRL crouch  SHIFT walk  B buy  R reload  E plant/defuse/use  1-4 or wheel: weapons  Q last  RMB scope/stab  Z scores  TAB chat',
+    mkText('csHint', RP.hintText or 'WASD move  SPACE jump  CTRL crouch  SHIFT walk  B buy  R reload  E plant/defuse/use  1-4 or wheel: weapons  Q last  RMB scope/stab/fire-mode  Z scores  TAB chat',
         0, VIEW_H - 20, VIEW_W, 13, 'DDDDDD', 'center')
     mkRect('csBarBG', VIEW_W / 2 - 150, 520, 300, 14, '000000', 0.6)
     mkRect('csBar', VIEW_W / 2 - 150, 520, 1, 14, 'FFA000', 1)
@@ -3993,10 +4142,15 @@ local function updateMe(dt, live, frozen)
     if tapped('R') then beginReload() end
 
     local w, a = weapons[me.weapon], ammo[me.weapon]
+    updateBurstFire()
     if w.scope and not menuWasOpen and clicked('right') and not isReloading() and clock >= V.nextAttack - w.cycle + 0.3 then
         V.zoom = (V.zoom + 1) % 3
         V.resumeZoom = 0
         playCsSound('cstrike/weapons/zoom')
+    elseif w.burst and not menuWasOpen and clicked('right') and not isReloading() and clock >= V.nextAttack then
+        a.burstMode = not a.burstMode
+        a.burstLeft = 0
+        playCsSound('cstrike/weapons/clipin1')
     end
     if V.resumeZoom > 0 and clock >= V.nextAttack then V.zoom, V.resumeZoom = V.resumeZoom, 0 end
 
@@ -4035,7 +4189,7 @@ local function updateMe(dt, live, frozen)
     local fw = (down('W') and 1 or 0) - (down('S') and 1 or 0)
     local st = (down('D') and 1 or 0) - (down('A') and 1 or 0)
     local len = sqrt(fw * fw + st * st)
-    local maxSpeed = (w.scope and V.zoom > 0) and 150 or w.speed
+    local maxSpeed = (w.scope and V.zoom > 0) and (w.scopedSpeed or 150) or w.speed
     -- BSP.move applies the stance speed after the collision-approved hull check.
     local wx, wy = 0, 0
     if len > 0 then
@@ -4581,6 +4735,8 @@ local function updateHud(dt, t)
     elseif game.phase == PH_LIVE then
         if bomb.planted and not bomb.defused then
             timerText = 'BOMB PLANTED'
+        elseif isPractice(#teamMembers(0), #teamMembers(1)) then
+            timerText = ''                                   -- nothing to count down to
         else
             local left = max(0, (game.phaseMs + (CFG.round * 1000) - t) / 1000)
             timerText = string.format('%d:%02d', floor(left / 60), floor(left % 60))
@@ -4590,6 +4746,7 @@ local function updateHud(dt, t)
     setText('csMy', me.alive and string.format('+ %d    AP %d', floor(max(0, me.hp)), floor(me.armor)) or '')
     local a, cw = ammo[me.weapon], weapons[me.weapon]
     local ammoText = string.format('%s   %d | %d', cw.name, a.clip, a.reserve)
+    if cw.burst then ammoText = cw.name .. (a.burstMode and '  [BURST]' or (cw.auto and '  [AUTO]' or '  [SEMI]')) .. string.format('   %d | %d', a.clip, a.reserve) end
     if cw.kind == 'knife' then ammoText = cw.name elseif cw.kind == 'nade' then ammoText = cw.name .. '   x' .. a.clip end
     setText('csAmmo', me.alive and ammoText or '')
     setText('csMoney', string.format('$ %d', floor(me.money)))

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# CS16_EXPANSION_VIEWMODELS_V2
 """Bake the data the game reads from the GoldSrc models.
 
     pip install numpy pillow        (ffmpeg on PATH for the sounds)
@@ -13,6 +14,7 @@ The players, hostages, bomb and weapons are 3D meshes: bake_meshes.py, bake_host
 This module also holds what those share: the animation set of every team (TEAMS), the pitch blending and the triangle export.
 """
 import re, shutil, subprocess, sys
+import os
 from pathlib import Path
 import numpy as np
 from PIL import Image
@@ -20,8 +22,8 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from goldsrc_mdl import Mdl, concat, slerp
 
-ROOT = Path(__file__).resolve().parents[1]
-MODELS = ROOT/'cstrike/models'
+ROOT = Path(__file__).resolve().parents[1] / 'Counter-Strike'
+MODELS = Path(os.environ.get('CS_MODELS', Path(__file__).resolve().parent / 'cstrike' / 'models'))
 OUT = ROOT/'images/cstrike/generated'
 SCRIPT = ROOT/'scripts/counter-strike.lua'
 W, H, FOCAL = 1280, 720, 640.0          # tan(horizontal fov / 2) = 1, i.e. default_fov 90
@@ -29,23 +31,34 @@ W, H, FOCAL = 1280, 720, 640.0          # tan(horizontal fov / 2) = 1, i.e. defa
 # ------------------------------------------------------------------ first-person clips
 # weapon -> (clip name, sequence, sampled frames per second; 0 = single frame)
 VIEW = {
-    'usp':  [('idle','idle_unsil',0), ('shoot','shoot1_unsil',30), ('shootlast','shootlast_unsil',24),
-             ('reload','reload_unsil',22), ('draw','draw_unsil',24)],
-    'ak47': [('idle','idle1',0), ('shoot','shoot1',30), ('reload','reload',22), ('draw','draw',24)],
-    'm3':   [('idle','idle',0), ('shoot','shoot1',24), ('draw','draw',24), ('reloadStart','start_reload',24),
-             ('reloadInsert','insert',24), ('reloadEnd','after_reload',22)],
-    'awp':  [('idle','idle1',0), ('shoot','shoot1',24), ('reload','reload',20), ('draw','draw',24)],
-    'glock18': [('idle','idle1',0), ('shoot','shoot',30), ('shootlast','shoot_empty',24), ('reload','reload',22),
-                ('draw','draw',24)],
-    'deagle':  [('idle','idle1',0), ('shoot','shoot1',30), ('shootlast','shoot_empty',24), ('reload','reload',22),
-                ('draw','draw',24)],
-    'mp5':     [('idle','idle1',0), ('shoot','shoot1',30), ('reload','reload',22), ('draw','draw',24)],
-    'm4a1':    [('idle','idle',0), ('shoot','shoot1',24), ('reload','reload',22), ('draw','draw',24)],
-    'knife':   [('idle','idle',0), ('draw','draw',24), ('shoot','midslash1',24), ('shoot2','midslash2',24),
-                ('stab','stab',24)],
-    'hegrenade':    [('idle','idle',0), ('draw','deploy',24), ('pullpin','pullpin',24), ('throw','throw',24)],
-    'flashbang':    [('idle','idle',0), ('draw','deploy',24), ('pullpin','pullpin',24), ('throw','throw',24)],
-    'smokegrenade': [('idle','idle',0), ('draw','deploy',24), ('pullpin','pullpin',24), ('throw','throw',24)],
+    'usp': [('idle', 'idle_unsil', 0), ('shoot', 'shoot1_unsil', 30), ('shootlast', 'shootlast_unsil', 24), ('reload', 'reload_unsil', 22), ('draw', 'draw_unsil', 24)],
+    'ak47': [('idle', 'idle1', 0), ('shoot', 'shoot1', 30), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'm3': [('idle', 'idle', 0), ('shoot', 'shoot1', 24), ('draw', 'draw', 24), ('reloadStart', 'start_reload', 24), ('reloadInsert', 'insert', 24), ('reloadEnd', 'after_reload', 22)],
+    'awp': [('idle', 'idle1', 0), ('shoot', 'shoot1', 24), ('reload', 'reload', 20), ('draw', 'draw', 24)],
+    'glock18': [('idle', 'idle1', 0), ('shoot', 'shoot', 30), ('shoot2', 'shoot2', 30), ('shoot3', 'shoot3', 30), ('shootlast', 'shoot_empty', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'deagle': [('idle', 'idle1', 0), ('shoot', 'shoot1', 30), ('shootlast', 'shoot_empty', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'mp5': [('idle', 'idle1', 0), ('shoot', 'shoot1', 30), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'm4a1': [('idle', 'idle', 0), ('shoot', 'shoot1', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'knife': [('idle', 'idle', 0), ('draw', 'draw', 24), ('shoot', 'midslash1', 24), ('shoot2', 'midslash2', 24), ('stab', 'stab', 24)],
+    'hegrenade': [('idle', 'idle', 0), ('draw', 'deploy', 24), ('pullpin', 'pullpin', 24), ('throw', 'throw', 24)],
+    'flashbang': [('idle', 'idle', 0), ('draw', 'deploy', 24), ('pullpin', 'pullpin', 24), ('throw', 'throw', 24)],
+    'smokegrenade': [('idle', 'idle', 0), ('draw', 'deploy', 24), ('pullpin', 'pullpin', 24), ('throw', 'throw', 24)],
+    'p228': [('idle', 'idle1', 0), ('shoot', 'shoot1', 30), ('shootlast', 'shoot_empty', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'fiveseven': [('idle', 'idle1', 0), ('shoot', 'shoot1', 30), ('shootlast', 'shoot_empty', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'elite': [('idle', 'idle', 0), ('shoot', 'shoot_left1', 24), ('shoot2', 'shoot_right1', 24), ('shootlast', 'shoot_leftlast', 24), ('shootlast2', 'shoot_rightlast', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'xm1014': [('idle', 'idle', 0), ('shoot', 'shoot1', 24), ('shoot2', 'shoot2', 24), ('draw', 'draw', 24), ('reloadStart', 'start_reload', 24), ('reloadInsert', 'insert', 24), ('reloadEnd', 'after_reload', 22)],
+    'tmp': [('idle', 'idle1', 0), ('shoot', 'shoot', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'mac10': [('idle', 'idle1', 0), ('shoot', 'shoot1', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'ump45': [('idle', 'idle1', 0), ('shoot', 'shoot1', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'p90': [('idle', 'idle', 0), ('shoot', 'shoot1', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'galil': [('idle', 'idle', 0), ('shoot', 'shoot1', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'famas': [('idle', 'idle', 0), ('shoot', 'shoot1', 24), ('shoot2', 'shoot2', 24), ('shoot3', 'shoot3', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'sg552': [('idle', 'idle', 0), ('shoot', 'shoot1', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'aug': [('idle', 'idle', 0), ('shoot', 'shoot1', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'scout': [('idle', 'idle1', 0), ('shoot', 'shoot', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'sg550': [('idle', 'idle1', 0), ('shoot', 'shoot', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'g3sg1': [('idle', 'idle1', 0), ('shoot', 'shoot', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'm249': [('idle', 'idle1', 0), ('shoot', 'shoot1', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
 }
 
 def view_project(p):
@@ -89,7 +102,7 @@ def bake_views():
     return data, sounds
 
 # ------------------------------------------------------------------ players (the pose list, see bake_meshes.py)
-WEAPONS = ['usp', 'ak47', 'm3', 'awp', 'glock18', 'deagle', 'mp5', 'm4a1', 'knife', 'hegrenade', 'flashbang', 'smokegrenade']
+WEAPONS = ['usp', 'ak47', 'm3', 'awp', 'glock18', 'deagle', 'mp5', 'm4a1', 'knife', 'hegrenade', 'flashbang', 'smokegrenade', 'p228', 'fiveseven', 'elite', 'xm1014', 'tmp', 'mac10', 'ump45', 'p90', 'galil', 'famas', 'sg552', 'aug', 'scout', 'sg550', 'g3sg1', 'm249']
 TORSO_GUNS = ['usp', 'ak47', 'm3', 'awp']       # third-person weapon classes 0-3 (pistol, rifle, shotgun, sniper); 4 = knife, 5 = grenade
 DEATH_FRAMES = 5
 # Set by bake_meshes.py while it pre-bakes the GoldSrc pitch blend at each sample.
@@ -239,20 +252,13 @@ def bake_muzzle():
     rgb = np.stack([np.full_like(r, 255), 150 + 105*np.clip(core + flame*0.8, 0, 1), 40 + 190*core], -1)
     Image.fromarray(np.dstack([rgb, alpha*255]).astype(np.uint8)).save(OUT/'fx/muzzle.png')
 
-EXTRA_SOUNDS = ['glock18-1', 'deagle-1', 'mp5-1', 'm4a1-1', 'knife_slash1', 'knife_slash2', 'knife_stab', 'knife_hit1',
-                'knife_hit2', 'knife_hit3', 'knife_hit4', 'knife_hitwall1', 'knife_deploy1', 'hegrenade-1', 'hegrenade-2',
-                'flashbang-1', 'flashbang-2', 'sg_explode', 'pinpull', 'he_bounce-1', 'grenade_hit1', 'grenade_hit2', 'grenade_hit3',
-                'ric_metal-1', 'ric_metal-2', 'ric_conc-1', 'ric_conc-2', 'mp5_clipin', 'mp5_clipout', 'mp5_slideback',
-                'm4a1_clipin', 'm4a1_clipout', 'm4a1_boltpull', 'm4a1_deploy', 'glock18-2', 'deagle-2', 'mp5-2',
-                'clipin1', 'clipout1', 'slideback1', 'sliderelease1', 'de_clipin', 'de_clipout',
-                'usp_unsil-1', 'zoom', 'dryfire_pistol', 'dryfire_rifle', 'headshot2', 'c4_beep1', 'c4_plant',
-                'c4_disarm', 'c4_disarmed', 'c4_explode1']
+EXTRA_SOUNDS = ['glock18-1', 'deagle-1', 'mp5-1', 'm4a1-1', 'knife_slash1', 'knife_slash2', 'knife_stab', 'knife_hit1', 'knife_hit2', 'knife_hit3', 'knife_hit4', 'knife_hitwall1', 'knife_deploy1', 'hegrenade-1', 'hegrenade-2', 'flashbang-1', 'flashbang-2', 'sg_explode', 'pinpull', 'he_bounce-1', 'grenade_hit1', 'grenade_hit2', 'grenade_hit3', 'ric_metal-1', 'ric_metal-2', 'ric_conc-1', 'ric_conc-2', 'mp5_clipin', 'mp5_clipout', 'mp5_slideback', 'm4a1_clipin', 'm4a1_clipout', 'm4a1_boltpull', 'm4a1_deploy', 'glock18-2', 'deagle-2', 'mp5-2', 'clipin1', 'clipout1', 'slideback1', 'sliderelease1', 'de_clipin', 'de_clipout', 'usp_unsil-1', 'zoom', 'dryfire_pistol', 'dryfire_rifle', 'headshot2', 'c4_beep1', 'c4_plant', 'c4_disarm', 'c4_disarmed', 'c4_explode1', 'p228-1', 'fiveseven-1', 'elite_fire', 'xm1014-1', 'tmp-1', 'mac10-1', 'ump45-1', 'p90-1', 'galil-1', 'famas-1', 'sg552-1', 'aug-1', 'scout_fire-1', 'sg550-1', 'g3sg1-1', 'm249-1']
 
 def convert_sounds(names):
     if not shutil.which('ffmpeg'):
         print('  ffmpeg not found: sounds skipped'); return
     for n in sorted(names | set(EXTRA_SOUNDS)):
-        src = ROOT/'cstrike/sound/weapons'/f'{n}.wav'
+        src = MODELS.parent/'sound'/'weapons'/f'{n}.wav'
         if not src.exists(): raise FileNotFoundError(src)
         dst = ROOT/'sounds/cstrike/weapons'/f'{n}.ogg'
         if dst.exists(): continue

@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bake_assets as B
 from goldsrc_mdl import Mdl, concat
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1] / 'Counter-Strike'
 OUTW = ROOT / 'models/weapons3d'
 PITCH_MIN, PITCH_MAX, PITCH_SAMPLES = -15.0, 15.0, 25
 WEAPONS = B.WEAPONS                 # the order of the weapons table in the script: usp ak47 m3 awp glock18 deagle mp5 m4a1 knife hegrenade flashbang smokegrenade

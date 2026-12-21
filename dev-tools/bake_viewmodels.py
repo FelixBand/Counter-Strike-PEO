@@ -33,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bake_assets as B
 from goldsrc_mdl import Mdl
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1] / 'Counter-Strike'
 OUTW = ROOT / 'models/weapons3d'
 Q = 100.0
 

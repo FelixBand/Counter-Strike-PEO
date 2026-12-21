@@ -15,7 +15,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bake_assets as B
 
-ROOT = B.OUT.parents[2] if hasattr(B, 'OUT') else Path('.')
+ROOT = B.ROOT
 PITCH_MIN = -15.0
 PITCH_MAX = 15.0
 PITCH_SAMPLES = 25
@@ -134,6 +134,6 @@ if __name__ == '__main__':
     for key, cfg in B.TEAMS.items():
         export(key, cfg)
     import bake_blends
-    bake_blends.main(Path(__file__).resolve().parents[1])
+    bake_blends.main(Path(__file__).resolve().parents[1] / 'Counter-Strike')
     for key, cfg in B.TEAMS.items():
         append_pitch_bank(key, cfg)
