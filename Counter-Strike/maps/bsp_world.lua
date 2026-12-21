@@ -1717,23 +1717,33 @@ function W.createView()
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
         });
         // frame: baked animation frame, s: the sprite scale (bob), shift: downward shift as a fraction of the focal length, scale: world scale about the eye
-        createCallback('w3VM', function(i:Int, frame:Int, s:Float, shift:Float, scale:Float) {
+        createCallback('w3VM', function(i:Int, frame:Float, s:Float, shift:Float, scale:Float) {
             if (W3.vm == null || i >= W3.vm.length) return false;
             var e = W3.vm[i];
             if (e == null) return false;
             for (o in W3.vm) if (o != null && o != e) o.mesh.visible = false;
-            if (frame < 0 || frame >= e.nf) frame = 0;
-            if (e.cache[frame] == null) vmParse(e, frame);
+            // CS_FIRSTPERSON_VM_INTERPOLATION_V1: continuous frame position; blend neighbouring baked poses.
+            // This is the viewmodel equivalent of bake_blends.py's character poses,
+            // but avoids storing extra copies of every weapon animation frame.
+            frame = Math.max(0.0, Math.min(e.nf - 1.0, frame));
+            var frameA = Std.int(Math.floor(frame));
+            var frameB = Std.int(Math.min(e.nf - 1, frameA + 1));
+            var frameT = frame - frameA;
+            if (e.cache[frameA] == null) vmParse(e, frameA);
+            if (e.cache[frameB] == null) vmParse(e, frameB);
             if (e.frame != frame || e.s != s || e.shift != shift) {
-                var p = e.cache[frame];
+                var pa = e.cache[frameA];
+                var pb = e.cache[frameB];
                 var v = e.v;
                 var map = e.map;
                 for (k in 0...e.nv) {
                     var o = map[k] * 3;
-                    var z = p[o + 2];
+                    var x = pa[o] + (pb[o] - pa[o]) * frameT;
+                    var y = pa[o + 1] + (pb[o + 1] - pa[o + 1]) * frameT;
+                    var z = pa[o + 2] + (pb[o + 2] - pa[o + 2]) * frameT;
                     var b = k * 13;
-                    v[b] = p[o] * s;
-                    v[b + 1] = p[o + 1] * s - shift * z;
+                    v[b] = x * s;
+                    v[b + 1] = y * s - shift * z;
                     v[b + 2] = z;
                 }
                 e.sub.updateData(new FloatVector(0, false, v, true));

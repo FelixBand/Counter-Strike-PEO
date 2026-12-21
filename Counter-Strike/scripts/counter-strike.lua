@@ -1040,9 +1040,11 @@ local function updateViewModel(dt)
     end
     local clip = data.clips[action]
     if not clip then action, elapsed, clip = 'idle', 0, data.clips.idle end
-    local k = 0
-    if clip.count > 1 then k = min(clip.count - 1, max(0, floor(elapsed / clip.dur * (clip.count - 1) + 0.5))) end
-    local frame = clip.first + k
+    -- CS_FIRSTPERSON_VM_INTERPOLATION_V1: keep sub-frame progress instead of snapping to the nearest baked sample;
+    -- w3VM blends the adjacent vertex poses in the Away3D geometry.
+    local frameOffset = 0
+    if clip.count > 1 then frameOffset = min(clip.count - 1, max(0, elapsed / clip.dur * (clip.count - 1))) end
+    local frame = clip.first + frameOffset
 
     -- V_CalcBob: in-eye spectators inherit the target's movement bob as well.
     local speed = spec and (spec.speed or 0) or (me.onGround and sqrt(me.vx * me.vx + me.vy * me.vy) or 0)
