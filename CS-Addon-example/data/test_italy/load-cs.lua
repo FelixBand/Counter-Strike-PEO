@@ -1,3 +1,5 @@
+-- DO NOT DELETE. This loads the actual game of Counter-Strike.
+
 -- Counter-Strike map pack loader. The same file for every map: dev-tools/bsp2port.py --pack writes it as data/<map>/script.lua.
 --
 -- A map pack is a mod of its own, but the game itself (scripts, sounds, models, shaders) lives in the Counter-Strike mod. When a song

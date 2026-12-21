@@ -3945,12 +3945,21 @@ local function runCommand(text)
 end
 
 local ENDING = false
+-- BEGIN SILENT PLACEHOLDER MUSIC
+-- Psych calls onSongStart immediately after PlayState.startSong() creates/starts
+-- FlxG.sound.music. Muting this global channel silences a stale menu track when
+-- the song's Inst asset is absent; weapon/UI sound effects use separate channels.
+function onSongStart()
+    runHaxeCode("if (FlxG.sound.music != null) FlxG.sound.music.volume = 0;")
+end
+-- END SILENT PLACEHOLDER MUSIC
+
 function keepMusicGoing(dt)
     timers.music = (timers.music or 0) + dt
     if timers.music < 1 then return end
     timers.music = 0
     if ENDING then return end
-    runHaxeCode("if (FlxG.sound.music != null) { FlxG.sound.music.looped = true; FlxG.sound.music.onComplete = null; }")
+    runHaxeCode("if (FlxG.sound.music != null) { FlxG.sound.music.volume = 0; FlxG.sound.music.looped = true; FlxG.sound.music.onComplete = null; }")
 end
 
 local function updateChat()
