@@ -6,7 +6,7 @@
 -- Units: 1 tile = 40 px = 40 GoldSrc units, so speeds, ranges and heights below are the real CS numbers.
 --
 -- Networking (no server code): every player simulates their own character and broadcasts through the built-in "charPlay"
--- message (relayed to everyone WITH the sender's id; swallowed with Function_Stop). Messages (prefix CS4|):
+-- message (relayed to everyone WITH the sender's id; swallowed with Function_Stop). Messages (prefix CS5|):
 --   S|x|y|yaw|hp|alive|weapon|team|kills|deaths|jumpZ|duck|reloading   own state, 15x/s
 --   F|weapon|x|y|yaw|songMs|seed|pitch|spread|eyeZ                     a shot (everybody traces the same hitscan)
 --   K|killerSid|weapon|headshot                                        "I died" (the victim decides about hits)
@@ -29,7 +29,7 @@ local MAX_TRACERS = 60
 local BOTS_PER_TEAM = 3
 local MAX_BOTS = 16
 local BOT_SYNC_DT = 0.15
-local PREFIX = 'CS4|'
+local PREFIX = 'CS5|'
 local COLOR_T, COLOR_CT = 'FFA640', '5AA9FF'
 local HUD_COLOR = 'FFA000'            -- the classic CS HUD orange
 local BUY = { x = 28, y = 150, w = 380, rowH = 26, rows = 11, on = 'FFB000', off = '7A7A7A' }   -- buy menu layout (one table: Lua caps locals)
@@ -561,35 +561,200 @@ function buyItem(s, id)
     return true
 end
 
-function botBuy(b)                               -- personalities: some save, some force-buy, some like the AWP
+-- BEGIN CS SOURCE-STYLE BOT AI (port_cs16_bot_ai.py)
+-- Weapon pools and preference flags are adapted from ReGameDLL_CS's CS bot BuyState.
+-- Team 0 = Terrorists; team 1 = Counter-Terrorists.
+local BOT_PRIMARY_BUY = {
+    [0] = { -- Terrorists
+        { W_M3,       'shotgun', false }, { W_XM1014, 'shotgun', false },
+        { W_MAC10,    'smg',     false }, { W_MP5,    'smg',     false },
+        { W_UMP45,    'smg',     false }, { W_P90,    'smg',     false },
+        { W_GALIL,    'rifle',   true  }, { W_AK,     'rifle',   true  },
+        { W_SCOUT,    'sniper',  false }, { W_SG552,  'rifle',   true  },
+        { W_AWP,      'sniper',  true  }, { W_G3SG1,  'sniper',  true  },
+        { W_M249,     'machine', false },
+    },
+    [1] = { -- Counter-Terrorists
+        { W_M3,       'shotgun', false }, { W_XM1014, 'shotgun', false },
+        { W_TMP,      'smg',     false }, { W_MP5,    'smg',     false },
+        { W_UMP45,    'smg',     false }, { W_P90,    'smg',     false },
+        { W_FAMAS,    'rifle',   true  }, { W_SCOUT,  'sniper',  false },
+        { W_M4,       'rifle',   true  }, { W_AUG,    'rifle',   false },
+        { W_SG550,    'sniper',  true  }, { W_AWP,    'sniper',  true  },
+        { W_M249,     'machine', false },
+    },
+}
+local BOT_PISTOL_BUY = {
+    [0] = { W_P228, W_DEAGLE, W_ELITE },
+    [1] = { W_P228, W_DEAGLE, W_FIVESEVEN },
+}
+
+local function botHasSlot(s, slot)
+    for id, w in ipairs(weapons) do
+        if w.slot == slot and s.inv and s.inv[id] then return id end
+    end
+    return nil
+end
+
+local function botBuyPreferences(b)
+    -- Keep one preference profile for the life of the bot, as in CS botprofile weapon preferences.
+    if b.botBuyPrefs then return b.botBuyPrefs end
+    local style
+    if b.aggr > 0.72 then style = 'aggressive'
+    elseif b.skill > 0.70 and b.aggr < 0.38 then style = 'marksman'
+    elseif b.teamwork > 0.78 then style = 'team'
+    else style = 'balanced' end
+    b.botBuyStyle = style
+
+    local scored = {}
+    for _, row in ipairs(BOT_PRIMARY_BUY[b.team] or BOT_PRIMARY_BUY[0]) do
+        local id, class, preferred = row[1], row[2], row[3]
+        local score = getRandomFloat(0, 2.0)
+        if b.skill >= 0.68 and preferred then score = score + 5.0 end
+        if style == 'aggressive' then
+            if class == 'smg' then score = score + 5.0
+            elseif class == 'shotgun' then score = score + 3.5
+            elseif class == 'rifle' then score = score + 1.5
+            elseif class == 'sniper' then score = score - 2.0
+            else score = score - 1.0 end
+        elseif style == 'marksman' then
+            if class == 'sniper' then score = score + 5.0
+            elseif class == 'rifle' then score = score + 2.5
+            elseif class == 'smg' then score = score - 1.5 end
+        elseif style == 'team' then
+            if class == 'rifle' then score = score + 3.0
+            elseif class == 'smg' then score = score + 1.5 end
+        else -- balanced
+            if class == 'rifle' then score = score + 2.0
+            elseif class == 'smg' then score = score + 1.0 end
+        end
+        -- Do not let an expensive sniper/machine gun dominate every profile's affordable buys.
+        local w = weapons[id]
+        score = score - ((w and w.price or 0) / 5000) * (style == 'marksman' and 0.5 or 1.2)
+        scored[#scored + 1] = { id = id, score = score }
+    end
+    table.sort(scored, function(a, c)
+        if a.score == c.score then return a.id < c.id end
+        return a.score > c.score
+    end)
+    b.botBuyPrefs = {}
+    for _, item in ipairs(scored) do b.botBuyPrefs[#b.botBuyPrefs + 1] = item.id end
+    return b.botBuyPrefs
+end
+
+local function botAffordableCandidates(b, ids, reserve)
+    local out = {}
+    for _, id in ipairs(ids) do
+        local w = weapons[id]
+        if w and (w.team == nil or w.team == b.team) and w.price <= b.money - reserve then
+            out[#out + 1] = id
+        end
+    end
+    return out
+end
+
+local function botPickPistol(b)
+    local pool = BOT_PISTOL_BUY[b.team] or BOT_PISTOL_BUY[0]
+    local affordable = botAffordableCandidates(b, pool, 0)
+    if #affordable == 0 then return nil end
+    -- Deagles are more attractive to accurate bots; aggressive bots are more likely to use Elite.
+    if b.skill > 0.75 and getRandomInt(1, 100) <= 45 then
+        for _, id in ipairs(affordable) do if id == W_DEAGLE then return id end end
+    end
+    if b.botBuyStyle == 'aggressive' then
+        for _, id in ipairs(affordable) do if id == W_ELITE then return id end end
+    end
+    return affordable[getRandomInt(1, #affordable)]
+end
+
+local function botReloadDuration(w, clip)
+    if not w then return 2.0 end
+    if w.shells then
+        return min(3.0, max(0.8, (w.mag - (clip or 0)) * (w.reload or 0.55) + 0.45))
+    end
+    return w.reload or 2.0
+end
+-- END CS SOURCE-STYLE BOT AI
+
+function botBuy(b) -- CS-style: preferences first for harder bots, otherwise choose from the team's legal buy pool
     if AI then AI.init(b) end
-    local money = b.money
-    local function try(id) return buyItem(b, id) end
-    local lost = game.streak and game.streak[b.team] or 0
-    local sk = b.skill or 0.6
-    local rifle = b.team == 1 and W_M4 or W_AK
-    local rifleCost = b.team == 1 and 3100 or 2500
-    if money >= 4750 + 650 and sk > 0.55 and getRandomInt(1, 100) <= 22 then
-        try(W_AWP)
+    local startingMoney = b.money
+    local prefs = botBuyPreferences(b)
+    local function try(id) return id and buyItem(b, id) or false end
+
+    -- ReGameDLL's BuyState refuses purchases outside a buy zone.
+    if BSP and BSP.inBuyZone and not BSP.inBuyZone(b.x, b.y, b.jumpZ, b.team) then
+        b.weapon = bestWeapon(b)
+        b.clip = weapons[b.weapon].mag
+        b.reserve = weapons[b.weapon].reserve or 0
+        return
+    end
+
+    -- As in BuyState, try the bot's ranked weapon preferences before random fallback.
+    -- A surviving primary is kept when it is already the first preference; otherwise
+    -- the bot may replace it with its preferred affordable weapon this round.
+    local currentPrimary = botHasSlot(b, 1)
+    if currentPrimary then
+        if prefs[1] ~= currentPrimary then
+            for _, preferred in ipairs(prefs) do
+                if preferred ~= currentPrimary and #botAffordableCandidates(b, { preferred }, 0) > 0 then
+                    try(preferred)
+                    break
+                end
+            end
+        end
+    else
+        local candidates = botAffordableCandidates(b, prefs, 0)
+        if #candidates > 0 then
+            local pick
+            if b.skill >= 0.70 then
+                -- Harder bots bias toward their strongest preferences, with some variety.
+                pick = candidates[getRandomInt(1, min(3, #candidates))]
+            else
+                pick = candidates[getRandomInt(1, #candidates)]
+            end
+            try(pick)
+        end
+    end
+
+    -- Buy armor after the primary, matching the CS bot buy sequence.
+    if (b.armor or 0) < 100 then
+        if b.money >= 1000 then try('helmet')
+        elseif b.money >= 650 then try('kevlar') end
+    elseif not b.helmet and b.money >= 1000 then
         try('helmet')
-    elseif money >= rifleCost + 650 then
-        try(rifle)
-        try('helmet')
-    elseif money >= 2400 and getRandomInt(1, 3) > 1 then            -- half-buy
-        try(getRandomInt(1, 4) == 1 and W_M3 or W_MP5)
-        try('kevlar')
-    elseif money >= 1100 and not (lost >= 1 and getRandomInt(1, 2) == 1) then
-        if money >= 1250 and getRandomInt(1, 2) == 1 then try(W_DEAGLE) end
-        try('kevlar')
-    end                                                           -- otherwise: save for next round
-    local left = b.money
-    if left >= 300 and getRandomInt(1, 100) <= 55 then try(W_FLASH) end
-    if b.money >= 300 and getRandomInt(1, 100) <= 45 then try(W_HE) end
-    if b.money >= 300 and getRandomInt(1, 100) <= 30 then try(W_SMOKE) end
+    end
+
+    -- Replace only the team-default pistol; do not keep spending on a pistol we already upgraded.
+    local pistol = botHasSlot(b, 2)
+    local defaultPistol = b.team == 1 and W_USP or W_GLOCK
+    local pistolChance = not pistol and 100 or (pistol == defaultPistol and ((startingMoney < 1000) and 75 or 33) or 0)
+    if pistolChance > 0 and getRandomInt(1, 100) <= pistolChance then
+        try(botPickPistol(b))
+    end
+
+    -- ReGameDLL buys one grenade with a 33.3% chance; avoid flashes beside humans.
+    local allBots, hasGrenade = true, false
+    for _, mate in ipairs(order) do
+        if mate.team == b.team and not mate.isBot then allBots = false end
+    end
+    hasGrenade = b.inv and (b.inv[W_HE] or b.inv[W_FLASH] or b.inv[W_SMOKE]) or false
+    if not hasGrenade and getRandomInt(1, 100) <= 33 then
+        local roll = getRandomInt(1, 100)
+        local grenade
+        if allBots then
+            grenade = roll <= 10 and W_SMOKE or (roll <= 35 and W_FLASH or W_HE)
+        else
+            grenade = roll <= 10 and W_SMOKE or W_HE
+        end
+        try(grenade)
+    end
+
     b.weapon = bestWeapon(b)
     b.clip = weapons[b.weapon].mag
     b.reserve = weapons[b.weapon].reserve or 0
 end
+
 
 -- round results, applied to everybody on every client (each client only trusts its own money)
 function awardRound(winner, reason)
@@ -1029,9 +1194,9 @@ function broadcastBots()
     local records = {}
     for _, s in ipairs(order) do
         if s.isBot then
-            records[#records + 1] = string.format('%s,%d,%d,%d,%.3f,%d,%d,%d,%d,%d,%d,%d,%d',
+            records[#records + 1] = string.format('%s,%d,%d,%d,%.3f,%d,%d,%d,%d,%d,%d,%d,%d,%d',
                 s.sid, s.team, floor(s.x), floor(s.y), s.ang, floor(max(0, s.hp)), s.alive and 1 or 0, s.weapon,
-                s.kills, s.deaths, floor(s.jumpZ), s.duck and 1 or 0, floor(max(0, s.armor)))
+                s.kills, s.deaths, floor(s.jumpZ), s.duck and 1 or 0, floor(max(0, s.armor)), floor(s.zoom or 0))
         end
     end
     net('B|' .. (CHEATS.botStop and '1' or '0') .. '|' .. table.concat(records, ';'))
@@ -1721,7 +1886,7 @@ end
 -- every pellet of one shot; the seed makes all clients agree where they went
 local function fireShot(sid, team, wIdx, x, y, eyeZ, ang, pitch, spread, seed, damageOverride)
     if sends() and isBotAuthority() and ships[sid] and ships[sid].isBot then
-        net(string.format('Q|%s|%d|%d|%d|%d|%.4f|%d|%.4f|%.4f|%d', sid, team, wIdx, floor(x), floor(y), ang, seed, pitch, spread, floor(eyeZ)))
+        net(string.format('Q|%s|%d|%d|%d|%d|%.4f|%d|%.4f|%.4f|%d|%d', sid, team, wIdx, floor(x), floor(y), ang, seed, pitch, spread, floor(eyeZ), damageOverride or 0))
     end
     aiNoise(x, y, eyeZ - EYE_STAND, wIdx == W_USP and 1100 or 2000, team, 'shot')
     for i = 1, weapons[wIdx].pellets do
@@ -2396,6 +2561,8 @@ end
 
 -- ---------- combat ---------------------------------------------------------------------------------------------------------
 function AI.swapPistol(b)
+    b.ai.botBurstLeft, b.ai.botBurstNext = 0, nil
+    b.zoom, b.ai.scoped = 0, false
     for id, w in ipairs(weapons) do
         if w.slot == 2 and b.inv[id] and id ~= b.weapon then
             b.prim = b.weapon
@@ -2409,6 +2576,15 @@ function AI.fight(b, e, dist, dt)
     local a = b.ai
     local w = weapons[b.weapon]
     local sk = b.skill
+    if a.accuracyWeapon ~= b.weapon then
+        a.accuracyWeapon, a.weaponShots, a.lastFire, a.decayAt = b.weapon, 0, 0, 0
+        a.accuracy = w.accuracy or 0.2
+    end
+    if w.sp == 'rifle' and (a.weaponShots or 0) > 0 and clock > (a.decayAt or 0) then
+        a.weaponShots = max(0, a.weaponShots - 1)
+        a.decayAt = clock + 0.0225
+        if a.weaponShots == 0 then a.accuracy = w.accuracy or 0.2 end
+    end
     if not a.engaged then
         a.engaged = clock
         a.react = clock + (0.5 - 0.36 * sk + AI.rnd(0, 0.14)) * ((a.alertUntil or 0) > clock and 0.55 or 1)
@@ -2433,6 +2609,31 @@ function AI.fight(b, e, dist, dt)
     a.look = want + (a.aimErr or 0)
     a.lookRate = 3.5 + 8.5 * sk + (clock < (a.react or 0) and 0 or 1)
 
+    -- A burst is three separate rounds with the weapon's actual inter-shot delay.
+    if (a.botBurstLeft or 0) > 0 then
+        if clock >= (a.botBurstNext or math.huge) and b.clip > 0 and b.reloadUntil <= clock then
+            b.clip = b.clip - 1
+            b.shotAt, a.lastFire = clock, clock
+            if w.sp == 'rifle' and w.acc then
+                a.weaponShots = (a.weaponShots or 0) + 1
+                a.accuracy = min(w.acc[4], a.weaponShots ^ w.acc[1] / w.acc[2] + w.acc[3])
+                a.decayAt = clock + 0.4
+            end
+            fireShot(b.sid, b.team, b.weapon, b.x, b.y, eyeZ, b.ang, b.pitch or 0,
+                a.botBurstSpread or 0.04, getRandomInt(1, 99999), a.botBurstDamage)
+            playAt(w.sound, b.x, b.y, 2400)
+            a.botBurstLeft = a.botBurstLeft - 1
+            if a.botBurstLeft > 0 then
+                a.botBurstNext = clock + (w.burstGap or 0.08)
+                b.fireT = w.burstGap or 0.08
+            else
+                a.botBurstNext, a.botBurstDamage, a.botBurstSpread = nil, nil, nil
+                b.fireT = max(0.08, (w.burstCooldown or 0.55) - 2 * (w.burstGap or 0.08))
+            end
+        end
+        return
+    end
+
     -- hurt and outgunned: fall back to cover
     if b.hp < 32 and not a.noRetreat and dist > 160 and (a.retreatT or -99) < clock - 6 and AI.chance(0.5 + 0.4 * (1 - b.aggr)) then
         local cx, cy, cz = BSP.coverSpot(b.x, b.y, b.jumpZ, e.x, e.y, e.jumpZ, 650)
@@ -2443,10 +2644,11 @@ function AI.fight(b, e, dist, dt)
     local t = a.task
     local holder = t and (t.kind == 'hold' or t.kind == 'wait' or t.kind == 'plant') and b.aggr < 0.85
     local still = false
+    a.scoped, b.zoom = false, 0
     a.fmT = (a.fmT or 0) - dt
     local moving = false
     if w.kind == 'knife' or w.sp == 'shotgun' then
-        if dist > (w.kind == 'knife' and 60 or 260) then
+        if dist > (w.kind == 'knife' and 42 or 260) then
             local dx, dy, jump, duck = BSP.steer(b, e.x, e.y, e.jumpZ, clock)
             if dx ~= 0 or dy ~= 0 then b.wx, b.wy, b.wspeed, b.wjump, b.wduck = dx, dy, w.speed, jump, false moving = true end
         end
@@ -2455,7 +2657,14 @@ function AI.fight(b, e, dist, dt)
         moving = true
     elseif w.sp == 'sniper' then
         still = true
+        a.scoped = w.scope and dist > 300 and sk > 0.40 or false
+        b.zoom = a.scoped and (dist > 1500 and 2 or 1) or 0
         b.wduck = dist > 900 and AI.chance(0.002) or false
+    elseif w.scope and dist > 850 and sk > 0.55 then
+        -- Scoped AUG/SG552 users settle at range instead of strafing through their shots.
+        still, a.scoped = true, true
+        b.zoom = dist > 1500 and 2 or 1
+        b.wduck = dist > 1100 and AI.chance(0.004) or false
     else
         if a.fmT <= 0 then
             if a.fmMode == 'shoot' then
@@ -2479,39 +2688,90 @@ function AI.fight(b, e, dist, dt)
         end
     end
     -- the pistol when the magazine runs dry up close
-    if b.clip <= 0 and dist < 650 and weapons[b.weapon].slot == 1 and b.reloadUntil <= clock then AI.swapPistol(b) end
+    if b.clip <= 0 and weapons[b.weapon].slot == 1 and b.reloadUntil <= clock and sk > 0.5 then
+        if AI.swapPistol(b) then return end
+    end
 
     -- fire
     if clock < (a.react or 0) or b.fireT > 0 or b.reloadUntil > clock then return end
     if moving and sk > 0.5 and w.sp ~= 'pistol' and a.fmMode == 'strafe' and w.kind ~= 'knife' then return end      -- counter-strafe first
-    local tol = atan(26 / max(dist, 1)) + 0.03 + (1 - sk) * 0.03
+    local tol = atan((w.sp == 'sniper' and 13 or 26) / max(dist, 1)) + 0.03 + (1 - sk) * 0.03
     if abs(angDiff(b.ang, want)) > tol then return end
     if w.kind == 'knife' then
-        if dist < 62 then
-            b.fireT = 0.6
+        if dist <= w.range then
+            local backstab = abs(angDiff(e.ang, want)) < 1.1
+            local stab = dist <= weapons[W_STAB].range and (backstab or getRandomFloat(0, 1) < 0.333)
+            local knifeId = stab and W_STAB or W_KNIFE
+            local knife = weapons[knifeId]
             b.shotAt = clock
-            if getRandomFloat(0, 1) < 0.85 then hurt(e, 40 * (e.armor and e.armor > 0 and 0.8 or 1), 1, 'chest', b.sid, W_KNIFE) end
+            b.fireT = knife.cycle
+            a.slashAlt = not a.slashAlt
+            local sound = knife.sound
+            if knifeId == W_KNIFE then sound = a.slashAlt and 'cstrike/weapons/knife_slash1' or 'cstrike/weapons/knife_slash2' end
+            fireShot(b.sid, b.team, knifeId, b.x, b.y, eyeZ, b.ang, b.pitch or 0, 0, getRandomInt(1, 99999))
+            playAt(sound, b.x, b.y, 1500)
         end
         return
     end
     if b.clip <= 0 then
-        b.reloadUntil, b.clip = clock + (w.shells and 3 or w.reload) * (1.15 - 0.3 * sk), w.mag
+        b.reloadUntil, b.clip = clock + botReloadDuration(w, b.clip) * (1.15 - 0.3 * sk), w.mag
+        b.reloadStarted = clock
         return
     end
-    b.clip = b.clip - 1
-    b.shotAt = clock
-    local spread = ({ pistol = 0.035, rifle = 0.06, shotgun = 0.0675, sniper = 0.02 })[w.sp] or 0.04
+
+    -- Use each weapon's own accuracy profile rather than one generic spread per category.
+    local speed = sqrt((b.vx or 0) * (b.vx or 0) + (b.vy or 0) * (b.vy or 0))
+    if w.sp == 'pistol' and a.lastFire > 0 then
+        a.accuracy = max(0.6, min(w.accuracy or 0.9, (a.accuracy or w.accuracy or 0.9) - (0.3 - (clock - a.lastFire)) * 0.275))
+    elseif w.sp == 'rifle' and w.acc then
+        a.weaponShots = (a.weaponShots or 0) + 1
+        a.accuracy = min(w.acc[4], a.weaponShots ^ w.acc[1] / w.acc[2] + w.acc[3])
+        a.decayAt = clock + 0.4
+    end
+    a.lastFire = clock
+    local accuracy = a.accuracy or w.accuracy or 0.2
+    local spread
+    if w.sp == 'pistol' and w.pf then
+        local f = w.pf
+        local base = (not b.onGround) and f[1] or (speed > 5 and f[2] or (b.duck and f[3] or f[4]))
+        spread = base * (1 - accuracy)
+    elseif w.sp == 'rifle' and w.rf then
+        local r = w.rf
+        if not b.onGround then spread = r[1] + r[2] * accuracy
+        elseif speed > 140 then spread = r[3] + r[4] * accuracy
+        else spread = r[5] + r[6] * accuracy end
+    else
+        spread = ({ pistol = 0.035, rifle = 0.06, shotgun = 0.0675, sniper = 0.02 })[w.sp] or 0.04
+    end
     spread = spread * (1.75 - 0.95 * sk)
     if moving then spread = spread * (1.6 + 0.9 * (1 - sk)) end
     if b.wduck then spread = spread * 0.65 end
+    if a.scoped then spread = spread * 0.55 end
     if a.shotsInBurst == 0 or a.shotsInBurst == nil then spread = spread * 0.7 end
-    fireShot(b.sid, b.team, b.weapon, b.x, b.y, eyeZ, b.ang, b.pitch, spread, getRandomInt(1, 99999))
+
+    local useBurst = w.burst and sk >= 0.58 and dist > (w.sp == 'pistol' and 420 or 650) and b.clip >= 2
+    local shotDamage = useBurst and w.burstDamage or nil
+    b.clip = b.clip - 1
+    b.shotAt = clock
+    fireShot(b.sid, b.team, b.weapon, b.x, b.y, eyeZ, b.ang, b.pitch, spread, getRandomInt(1, 99999), shotDamage)
     playAt(w.sound, b.x, b.y, 2400)
     a.shotsInBurst = (a.shotsInBurst or 0) + 1
-    if w.sp == 'sniper' then
-        b.fireT = w.cycle + 0.25
+
+    if useBurst then
+        a.botBurstLeft = min(2, b.clip)
+        a.botBurstNext = clock + (w.burstGap or 0.08)
+        a.botBurstSpread, a.botBurstDamage = spread, shotDamage
+        b.fireT = w.burstGap or 0.08
+    elseif w.dual then
+        a.dualSide = not a.dualSide
+        b.fireT = a.dualSide and (w.cycleLeft or w.cycle) or (w.cycleRight or w.cycle)
+    elseif w.sp == 'sniper' then
+        b.fireT = (a.scoped and (w.scopedCycle or w.cycle) or w.cycle) + 0.25
         a.shotsInBurst = 0
-    elseif w.sp == 'pistol' or w.sp == 'shotgun' or not w.auto then
+    elseif w.sp == 'pistol' then
+        b.fireT = (a.scoped and (w.scopedCycle or w.cycle) or w.cycle) +
+            (sk > 0.75 and 0 or AI.rnd(0.15, 0.4))
+    elseif w.sp == 'shotgun' or not w.auto then
         b.fireT = w.cycle + AI.rnd(0.06, 0.28) * (1.25 - sk)
     else
         if not a.burstLeft or a.burstLeft <= 0 then
@@ -2519,21 +2779,39 @@ function AI.fight(b, e, dist, dt)
             a.shotsInBurst = 0
         end
         a.burstLeft = a.burstLeft - 1
-        if a.burstLeft > 0 then b.fireT = w.cycle else b.fireT = w.cycle + AI.rnd(0.14, 0.5) * (1.2 - 0.6 * sk) end
+        local cycle = a.scoped and (w.scopedCycle or w.cycle) or w.cycle
+        if a.burstLeft > 0 then
+            b.fireT = cycle
+        elseif sk < 0.5 or dist < 400 or w.key == 'm249' then
+            b.fireT = cycle
+        elseif dist > 800 then
+            b.fireT = cycle + AI.rnd(0.3, 0.7)
+        else
+            b.fireT = cycle + AI.rnd(0.15, 0.5)
+        end
     end
 end
 
 -- ---------- no enemy in sight ----------------------------------------------------------------------------------------------
 function AI.noEnemy(b, dt)
     local a = b.ai
+    a.botBurstLeft, a.botBurstNext, a.botBurstDamage, a.botBurstSpread = 0, nil, nil, nil
+    a.scoped, b.zoom = false, 0
     local w = weapons[b.weapon]
+    if w.sp == 'rifle' and (a.weaponShots or 0) > 0 and clock > (a.decayAt or 0) then
+        a.weaponShots = max(0, a.weaponShots - 1)
+        a.decayAt = clock + 0.0225
+        if a.weaponShots == 0 then a.accuracy = w.accuracy or 0.2 end
+    end
     if a.engaged then                                            -- just lost sight of an enemy
         a.engaged, a.shotsInBurst, a.burstLeft = nil, 0, 0
         a.lostAt = clock
     end
     if b.prim and clock - (a.lostAt or clock) > 2 and b.inv[b.prim] then b.weapon, b.clip, b.prim = b.prim, weapons[b.prim].mag, nil end
-    if b.clip < w.mag * 0.5 and w.kind ~= 'knife' and b.reloadUntil <= clock and clock - (a.lostAt or -99) > 1.2 and not a.vis then
-        b.reloadUntil, b.clip = clock + (w.shells and 3 or w.reload), w.mag            -- tactical reload behind cover
+    if b.clip < w.mag * 0.6 and w.kind ~= 'knife' and b.reloadUntil <= clock and clock - (a.lostAt or -99) > 3.0 and not a.vis
+        and not (w.key == 'awp' and b.clip > 0) then
+        b.reloadUntil, b.clip = clock + botReloadDuration(w, b.clip), w.mag            -- tactical reload behind cover
+        b.reloadStarted = clock
     end
     -- retreat to cover
     local r = a.retreat
@@ -3201,12 +3479,12 @@ function applyBotSnapshot(sid, rest)
     for record in string.gmatch(records, '[^;]+') do
         local f = {}
         for value in string.gmatch(record, '[^,]+') do f[#f + 1] = value end
-        if #f == 13 and f[1]:match('^csbot%d+$') then
-            local team, x, y, ang, hp, alive, weapon, kills, deaths, z, duck, armor =
+        if #f == 14 and f[1]:match('^csbot%d+$') then
+            local team, x, y, ang, hp, alive, weapon, kills, deaths, z, duck, armor, zoom =
                 tonumber(f[2]), tonumber(f[3]), tonumber(f[4]), tonumber(f[5]), tonumber(f[6]), tonumber(f[7]),
-                tonumber(f[8]), tonumber(f[9]), tonumber(f[10]), tonumber(f[11]), tonumber(f[12]), tonumber(f[13])
+                tonumber(f[8]), tonumber(f[9]), tonumber(f[10]), tonumber(f[11]), tonumber(f[12]), tonumber(f[13]), tonumber(f[14])
             if (team == 0 or team == 1) and x and y and ang and hp and (alive == 0 or alive == 1) and weapons[weapon]
-                and kills and deaths and z and (duck == 0 or duck == 1) and armor then
+                and kills and deaths and z and (duck == 0 or duck == 1) and armor and (zoom == 0 or zoom == 1 or zoom == 2) then
                 local bot = ships[f[1]]
                 if bot and not bot.isBot then
                     bot = nil
@@ -3224,7 +3502,7 @@ function applyBotSnapshot(sid, rest)
                     bot.team, bot.tx, bot.ty, bot.tAng, bot.targetZ = team, x, y, ang, z
                     if not bot.gotAng then bot.ang, bot.gotAng = ang, true end
                     bot.hp, bot.alive, bot.weapon = hp, isAlive, weapon
-                    bot.kills, bot.deaths, bot.duck, bot.armor = kills, deaths, duck == 1, armor
+                    bot.kills, bot.deaths, bot.duck, bot.armor, bot.zoom = kills, deaths, duck == 1, armor, zoom
                     bot.lastSeen = clock
                 end
             end
@@ -3249,13 +3527,13 @@ local function handleNet(sid, body)
     local v = {}
     for part in string.gmatch(rest, '[^|]+') do table.insert(v, part) end
     if kind == 'Q' then                                   -- a shot of one of the host's bots
-        local team, wIdx, x, y, ang, seed, pitch, spread, eyeZ = tonumber(v[2]), tonumber(v[3]), tonumber(v[4]),
-            tonumber(v[5]), tonumber(v[6]), tonumber(v[7]), tonumber(v[8]), tonumber(v[9]), tonumber(v[10])
+        local team, wIdx, x, y, ang, seed, pitch, spread, eyeZ, damage = tonumber(v[2]), tonumber(v[3]), tonumber(v[4]),
+            tonumber(v[5]), tonumber(v[6]), tonumber(v[7]), tonumber(v[8]), tonumber(v[9]), tonumber(v[10]), tonumber(v[11])
         local bot = ships[v[1]]
         if sid == authoritySid() and bot and bot.isBot and team == bot.team and weapons[wIdx]
             and x and y and ang and seed and pitch and spread and eyeZ then
             playAt(weapons[wIdx].sound, x, y, 2400)
-            fireShot(bot.sid, team, wIdx, x, y, eyeZ, ang, pitch, spread, seed)
+            fireShot(bot.sid, team, wIdx, x, y, eyeZ, ang, pitch, spread, seed, damage and damage > 0 and damage or nil)
         end
     elseif kind == 'Y' then                               -- a grenade of one of the host's bots
         local bot = ships[v[1]]
@@ -5010,3 +5288,7 @@ end
 function onDestroy()
     if type(_G.csMouseBack) == 'function' then pcall(csMouseBack) end
 end
+
+
+-- BEGIN CS SOURCE-STYLE BOT AI (port_cs16_bot_ai.py)
+-- END CS SOURCE-STYLE BOT AI
