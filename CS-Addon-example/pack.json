@@ -1,0 +1,11 @@
+{
+ "name": "A Counter-Strike addon",
+ "description": "An awesome new map for the Counter-Strike mod for Psych Online.",
+ "restart": false,
+ "runsGlobally": true,
+ "color": [
+  255,
+  120,
+  40
+ ]
+}

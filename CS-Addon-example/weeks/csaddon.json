@@ -1,0 +1,25 @@
+{
+ "storyName": "A Counter-Strike addon",
+ "hideFreeplay": false,
+ "weekBackground": "black",
+ "startUnlocked": true,
+ "weekCharacters": [
+  "",
+  "",
+  ""
+ ],
+ "hideStoryMode": true,
+ "weekName": "csaddon",
+ "difficulties": "Normal",
+ "songs": [
+  [
+   "test_italy",
+   "csaddon-pixel",
+   [
+    200,
+    170,
+    110
+   ]
+  ]
+ ]
+}
