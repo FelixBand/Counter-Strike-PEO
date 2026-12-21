@@ -1,3 +1,4 @@
 .DS_Store
 Counter-Strike/cstrike
-dev-tools
+dev-tools/cstrike
+dev-tools/__pycache__

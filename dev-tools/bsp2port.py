@@ -1,0 +1,918 @@
+#!/usr/bin/env python3
+"""Turn a GoldSrc (CS 1.6) .bsp into a map for this port.
+
+    python dev-tools/bsp2port.py de_dust2.bsp --wad cs_dust.wad --wad halflife.wad
+
+The .nav file next to the .bsp (or --nav) is what the bots walk on. Needs numpy and Pillow; pngquant is optional.
+Writes maps/<name>/, images/maps/<name>/, data/<name>/, songs/<name>/ and adds the map to weeks/cs.json.
+
+    python dev-tools/bsp2port.py my_map.bsp --wad ... --name my_map --pack mods/MyMapPack
+
+writes the same files into a map pack of its own instead (a separate mod folder: pack.json, weeks/, data/, songs/, maps/, images/ and the
+small loader script that starts this port's game script). See MAP_PACKS.md.
+
+Port coordinates: x = bsp x + ox, y = oy - bsp y (so y grows "down", like the rest of the script), z = bsp z.
+"""
+import argparse, json, math, re, shutil, struct, subprocess, sys
+from pathlib import Path
+import numpy as np
+from PIL import Image, ImageDraw
+
+ROOT = Path(__file__).resolve().parents[1]                 # this mod (templates are read from here)
+OUT = ROOT                                                 # where the map is written: this mod, or a map pack (--pack)
+SKY_COLOR = (150, 176, 205)
+INVISIBLE = {'aaatrigger', 'clip', 'null', 'origin', 'hint', 'skip', 'bevel'}
+SOLID_ENTS = {'func_wall', 'func_breakable', 'func_door', 'func_door_rotating', 'func_button', 'func_pushable'}
+DOOR_ENTS = {'func_door', 'func_door_rotating'}
+DRAWN_ENTS = SOLID_ENTS | {'func_illusionary', 'func_water'}
+BRK_BASE = 1000                                            # mesh tag of breakable n is BRK_BASE + n (doors use 1 .. n)
+FALLBACK = {'black': (0, 0, 0), 'white': (235, 232, 215)}
+
+
+class Bsp:
+    def __init__(self, path):
+        self.d = d = Path(path).read_bytes()
+        if struct.unpack_from('<i', d)[0] != 30:
+            sys.exit(f'{path} is not a GoldSrc (version 30) BSP')
+        self.lumps = [struct.unpack_from('<ii', d, 4 + 8 * i) for i in range(15)]
+        ent = self.raw(0).decode('latin1')
+        self.entities = [dict(re.findall(r'"([^"]*)"\s+"([^"]*)"', b)) for b in re.findall(r'\{(.*?)\}', ent, re.S)]
+        self.planes = [struct.unpack_from('<4f', self.raw(1), o) for o in range(0, self.lumps[1][1], 20)]
+        self.verts = np.frombuffer(self.raw(3), '<f4').reshape(-1, 3).astype(float)
+        self.nodes = [struct.unpack_from('<i2h', self.raw(5), o) for o in range(0, self.lumps[5][1], 24)]
+        self.texinfo = [struct.unpack_from('<8f2i', self.raw(6), o) for o in range(0, self.lumps[6][1], 40)]
+        self.faces = [struct.unpack_from('<HHiHH4Bi', self.raw(7), o) for o in range(0, self.lumps[7][1], 20)]
+        self.light = np.frombuffer(self.raw(8), np.uint8)
+        self.clip = [struct.unpack_from('<i2h', self.raw(9), o) for o in range(0, self.lumps[9][1], 8)]
+        self.leafs = [struct.unpack_from('<i', self.raw(10), o)[0] for o in range(0, self.lumps[10][1], 28)]
+        self.edges = np.frombuffer(self.raw(12), '<u2').reshape(-1, 2)
+        self.surfedges = np.frombuffer(self.raw(13), '<i4')
+        # mins(3) maxs(3) origin(3) headnode(4) visleafs firstface numfaces
+        self.models = [struct.unpack_from('<9f7i', self.raw(14), o) for o in range(0, self.lumps[14][1], 64)]
+
+    def raw(self, i):
+        o, n = self.lumps[i]
+        return self.d[o:o + n]
+
+    def face_points(self, f):
+        first, count = f[2], f[3]
+        return np.array([self.verts[self.edges[e][0] if e >= 0 else self.edges[-e][1]]
+                         for e in self.surfedges[first:first + count]])
+
+
+def decode_miptex(buf, off):
+    name, w, h, m0 = struct.unpack_from('<16s3I', buf, off)
+    name = name.split(b'\0')[0].decode('latin1').lower()
+    if not m0:
+        return name, None
+    idx = np.frombuffer(buf, np.uint8, w * h, off + m0).reshape(h, w)
+    m3 = struct.unpack_from('<4I', buf, off + 24)[3]
+    pal = np.frombuffer(buf, np.uint8, 768, off + m3 + (w // 8) * (h // 8) + 2).reshape(256, 3)
+    rgba = np.dstack([pal[idx], np.full((h, w), 255, np.uint8)])
+    if name.startswith('{'):
+        rgba[idx == 255] = 0
+    return name, rgba
+
+
+def read_wad(path):
+    d = Path(path).read_bytes()
+    magic, n, diroff = struct.unpack_from('<4sii', d)
+    if magic != b'WAD3':
+        sys.exit(f'{path} is not a WAD3 file')
+    out = {}
+    for i in range(n):
+        pos, _, _, kind = struct.unpack_from('<3iB', d, diroff + 32 * i)
+        if kind == 0x43:
+            name, rgba = decode_miptex(d, pos)
+            if rgba is not None:
+                out[name] = rgba
+    return out
+
+
+def load_textures(bsp, wads):
+    lump = bsp.raw(2)
+    n = struct.unpack_from('<i', lump)[0]
+    wadtex = {}
+    for w in wads:
+        wadtex.update(read_wad(w))
+    textures, missing = [], []
+    for off in struct.unpack_from(f'<{n}i', lump, 4):
+        name, rgba = decode_miptex(lump, off)
+        _, w, h, _ = struct.unpack_from('<16s3I', lump, off)
+        if rgba is None:
+            rgba = wadtex.get(name)
+        if rgba is None:
+            if name not in INVISIBLE and name != 'sky':
+                if name not in FALLBACK:
+                    missing.append(name)
+                col = FALLBACK.get(name, (255, 236, 190) if 'lgt' in name or 'light' in name else (128, 116, 96))
+                if name in FALLBACK or 'lgt' in name or 'light' in name:
+                    rgba = np.zeros((h, w, 4), np.uint8)
+                    rgba[:] = (*col, 255)
+                else:                                              # a tinted checker, so a missing WAD is obvious but playable
+                    hs = sum(ord(c) * (i + 3) for i, c in enumerate(name))
+                    base = np.array([(hs * 37) % 90 + 70, (hs * 17) % 90 + 70, (hs * 71) % 90 + 70])
+                    yy, xx = np.mgrid[0:h, 0:w]
+                    chk = (((yy // 16) + (xx // 16)) % 2)[..., None]
+                    rgba = np.zeros((h, w, 4), np.uint8)
+                    rgba[..., :3] = np.where(chk == 1, base * 0.8, base).astype(np.uint8)
+                    rgba[..., 3] = 255
+                if name[:1] == '{':                              # masked textures keep their cut-out as solid when missing
+                    rgba[..., 3] = 255
+        textures.append((name, rgba))
+    return textures, missing
+
+
+# ----- lightmapped texture atlas -----------------------------------------------------------------------------------------
+class Face:
+    def __init__(self, bsp, f, textures):
+        self.pts = bsp.face_points(f)
+        ti = bsp.texinfo[f[4]]
+        self.vec = np.array([ti[0:4], ti[4:8]])
+        self.name, self.tex = textures[ti[8]]
+        self.st = self.pts @ self.vec[:, :3].T + self.vec[:, 3]
+        lo, hi = self.st.min(0), self.st.max(0)
+        self.lmin = np.floor(lo / 16).astype(int)
+        self.lsize = np.ceil(hi / 16).astype(int) - self.lmin + 1
+        self.lofs = f[9]
+        self.styles = f[5:9]
+        self.lo, self.span = lo, np.maximum(hi - lo, 1)
+
+    def size(self, density):
+        return np.ceil(self.span * density).astype(int) + 3      # a 1 px border all round, against seams
+
+
+def pack(sizes, side):
+    """shelf packer into pages of side x side; returns (page, x, y) per size and the number of pages (None, 99 if one is too big)"""
+    order = sorted(range(len(sizes)), key=lambda i: (-sizes[i][1], -sizes[i][0]))
+    out, page, x, y, shelf = [None] * len(sizes), 0, 0, 0, 0
+    for i in order:
+        w, h = sizes[i]
+        if w > side or h > side:
+            return None, 99
+        if x + w > side:
+            x, y, shelf = 0, y + shelf, 0
+        if y + h > side:
+            page, x, y, shelf = page + 1, 0, 0, 0
+        out[i] = (page, x, y)
+        x, shelf = x + w, max(shelf, h)
+    return out, page + 1
+
+
+def best_side(sizes, choices, max_pages):
+    """the page size that holds everything with the fewest pages and pixels"""
+    best = None
+    for side in choices:
+        places, pages = pack(sizes, side)
+        cost = pages * (side * side + 1_000_000)               # a page is also a draw call
+        if places is not None and pages <= max_pages and (best is None or cost < best[0]):
+            best = (cost, side, places, pages)
+    return best
+
+
+def bake_face(bsp, face, density):
+    w, h = face.size(density)
+    s = face.lo[0] + (np.arange(w) - 1 + 0.5) / density
+    t = face.lo[1] + (np.arange(h) - 1 + 0.5) / density
+    s, t = np.meshgrid(s, t)
+    tex = face.tex
+    th, tw = tex.shape[:2]
+    u, v = (s - 0.5) % tw, (t - 0.5) % th                        # bilinear, tiled
+    u0, v0 = u.astype(int) % tw, v.astype(int) % th
+    fu, fv = (u % 1)[..., None], (v % 1)[..., None]
+    u1, v1 = (u0 + 1) % tw, (v0 + 1) % th
+    col = (tex[v0, u0] * (1 - fu) * (1 - fv) + tex[v0, u1] * fu * (1 - fv) +
+           tex[v1, u0] * (1 - fu) * fv + tex[v1, u1] * fu * fv)
+    lw, lh = face.lsize
+    if face.lofs >= 0 and face.styles[0] != 255 and face.lofs + lw * lh * 3 <= len(bsp.light):   # some maps ship broken lightmaps: fullbright
+        lm = bsp.light[face.lofs:face.lofs + lw * lh * 3].reshape(lh, lw, 3).astype(float)
+        x = np.clip(s / 16 - face.lmin[0], 0, lw - 1)
+        y = np.clip(t / 16 - face.lmin[1], 0, lh - 1)
+        x0, y0 = x.astype(int), y.astype(int)
+        x1, y1 = np.minimum(x0 + 1, lw - 1), np.minimum(y0 + 1, lh - 1)
+        fx, fy = (x - x0)[..., None], (y - y0)[..., None]
+        lit = (lm[y0, x0] * (1 - fx) * (1 - fy) + lm[y0, x1] * fx * (1 - fy) +
+               lm[y1, x0] * (1 - fx) * fy + lm[y1, x1] * fx * fy)
+        # GoldSrc overbrights and gamma-corrects its lightmaps
+        col[..., :3] *= (np.power(lit / 255.0, 0.8) * 1.75)
+    return np.clip(col, 0, 255).astype(np.uint8)
+
+
+PAD = 2                                                        # texels of wrapped texture around each atlas entry (seams)
+LM_GAMMA, OVERBRIGHT = 0.8, 1.75                               # the game multiplies lit faces by OVERBRIGHT (see w3Init)
+
+
+def has_lightmap(bsp, f):
+    lw, lh = f.lsize
+    return f.lofs >= 0 and f.styles[0] != 255 and f.lofs + lw * lh * 3 <= len(bsp.light)   # some maps ship broken lightmaps
+
+
+def clip_poly(poly, col, value, keep_high):
+    """Sutherland-Hodgman against one s or t line; rows are x y z s t"""
+    out = []
+    n = len(poly)
+    for i in range(n):
+        a, b = poly[i], poly[(i + 1) % n]
+        da, db = (a[col] - value) * (1 if keep_high else -1), (b[col] - value) * (1 if keep_high else -1)
+        if da >= 0:
+            out.append(a)
+        if (da >= 0) != (db >= 0):
+            k = da / (da - db)
+            out.append(a + (b - a) * k)
+    return out
+
+
+def tile_cells(face):
+    """the face cut along its texture's repeat lines: [(kx, ky, polygon rows x y z s t)], each polygon inside one texture repeat"""
+    th, tw = face.tex.shape[:2]
+    poly = np.hstack([face.pts, face.st])
+    smin, tmin = face.st.min(0)
+    smax, tmax = face.st.max(0)
+    kx0, ky0 = int(math.floor(smin / tw + 1e-9)), int(math.floor(tmin / th + 1e-9))
+    kx1, ky1 = max(kx0, int(math.ceil(smax / tw - 1e-9)) - 1), max(ky0, int(math.ceil(tmax / th - 1e-9)) - 1)
+    if kx0 == kx1 and ky0 == ky1:
+        return [(kx0, ky0, list(poly))]
+    cells = []
+    for kx in range(kx0, kx1 + 1):
+        col = clip_poly(list(poly), 3, kx * tw, True) if kx > kx0 else list(poly)
+        col = clip_poly(col, 3, (kx + 1) * tw, False) if kx < kx1 and len(col) > 2 else col
+        for ky in range(ky0, ky1 + 1):
+            if len(col) < 3:
+                break
+            cell = clip_poly(col, 4, ky * th, True) if ky > ky0 else col
+            cell = clip_poly(cell, 4, (ky + 1) * th, False) if ky < ky1 and len(cell) > 2 else cell
+            if len(cell) >= 3:
+                c = np.array(cell)
+                if np.ptp(c[:, 3]) + np.ptp(c[:, 4]) > 1e-3:
+                    cells.append((kx, ky, cell))
+    return cells
+
+
+def build_mesh(bsp, textures, ox, oy, max_pages):
+    """Geometry plus two kinds of images, none of them per-face copies of the textures:
+       * the texture atlas: every texture the map uses once (with a wrapped border), and small baked tiles for the masked
+         (cut-out) textures, which can't take a second layer;
+       * one lightmap page: the map's lightmaps, a texel each, with their gamma applied. The game draws every lit face twice,
+         the texture times OVERBRIGHT and then the lightmap multiplied over it (the same triangles, so the depth matches)."""
+    drawn = [(0, 0)]                                           # (model, door id; 0 = part of the static map)
+    door_of = {int(e['model'][1:]): n for n, e in door_entities(bsp)}
+    door_of.update({int(e['model'][1:]): BRK_BASE + n for n, e in breakable_entities(bsp)})
+    for e in bsp.entities:
+        m = e.get('model', '')
+        if m.startswith('*') and e.get('classname') in DRAWN_ENTS:
+            drawn.append((int(m[1:]), door_of.get(int(m[1:]), 0)))
+    faces, fdoor, sky = [], [], []
+    for model, door in drawn:
+        first, num = bsp.models[model][14], bsp.models[model][15]
+        for f in bsp.faces[first:first + num]:
+            name = textures[bsp.texinfo[f[4]][8]][0]
+            if name in INVISIBLE:
+                continue
+            if name == 'sky':
+                if not door:
+                    sky.append(bsp.face_points(f))
+                continue
+            faces.append(Face(bsp, f, textures))
+            fdoor.append(door)
+
+    masked = [f.tex.shape[2] == 4 and bool(f.tex[..., 3].min() < 255) for f in faces]
+    lit = [has_lightmap(bsp, f) for f in faces]
+
+    # ---- the texture atlas
+    uniq = {}
+    for f, m in zip(faces, masked):
+        if not m:
+            uniq.setdefault(id(f.tex), f.tex)
+    keys = list(uniq)
+    entries = [(uniq[k].shape[1] + 2 * PAD, uniq[k].shape[0] + 2 * PAD) for k in keys]
+    dens = {}
+    for i, (f, m) in enumerate(zip(faces, masked)):
+        if m:
+            dens[i] = min(1.0, 1000.0 / max(f.span.max(), 1.0))
+            entries.append(tuple(f.size(dens[i])))
+    best = best_side(entries, (1024, 2048, 4096), max_pages)
+    if best is None:
+        sys.exit('the textures do not fit the texture pages; raise --pages')
+    _, side, places, pages = best
+    heights = [0] * pages
+    for (w, h), (pg, x, y) in zip(entries, places):
+        heights[pg] = max(heights[pg], y + h)
+    heights = [min(side, (h + 3) // 4 * 4) for h in heights]
+    atlases = [np.zeros((h, side, 4), np.uint8) for h in heights]
+    where = {}
+    for k, (pg, x, y) in zip(keys, places):
+        t = uniq[k]
+        atlases[pg][y:y + t.shape[0] + 2 * PAD, x:x + t.shape[1] + 2 * PAD] = np.pad(t, ((PAD, PAD), (PAD, PAD), (0, 0)), mode='wrap')
+        where[k] = (pg, x + PAD, y + PAD)
+    baked = {}
+    for (i, d), (pg, x, y) in zip(dens.items(), places[len(keys):]):
+        tile = bake_face(bsp, faces[i], d)
+        atlases[pg][y:y + tile.shape[0], x:x + tile.shape[1]] = tile
+        baked[i] = (pg, x, y, d)
+
+    # ---- the lightmap page
+    lmx = {}
+    lm_entries = [(f.lsize[0] + 2, f.lsize[1] + 2) for f, l, m in zip(faces, lit, masked) if l and not m]
+    lm_ids = [i for i, (l, m) in enumerate(zip(lit, masked)) if l and not m]
+    lmpage = None
+    if lm_entries:
+        best = best_side(lm_entries, (512, 1024, 2048, 4096), 1)
+        if best is None:
+            sys.exit('the lightmaps do not fit one page')
+        _, lside, lplaces, _ = best
+        lheight = min(lside, (max(y + h for (w, h), (_, x, y) in zip(lm_entries, lplaces)) + 3) // 4 * 4)
+        lmpage = np.zeros((lheight, lside, 3), np.uint8)
+        for i, (w, h), (_, x, y) in zip(lm_ids, lm_entries, lplaces):
+            f = faces[i]
+            lw, lh = f.lsize
+            raw = bsp.light[f.lofs:f.lofs + lw * lh * 3].reshape(lh, lw, 3).astype(float)
+            tile = np.clip(np.power(raw / 255.0, LM_GAMMA) * 255 + 0.5, 0, 255).astype(np.uint8)
+            lmpage[y:y + h, x:x + w] = np.pad(tile, ((1, 1), (1, 1), (0, 0)), mode='edge')
+            lmx[i] = (x, y)
+        lmsize = (lside, lheight)
+
+    buffers = {}                                               # (kind, page, door) -> [(vertices, indices)] chunks
+
+    def add(kind, page, door, verts):                          # verts: x y z u v lu lv, a convex polygon fan
+        chunks = buffers.setdefault((kind, page, door), [])
+        if not chunks or len(chunks[-1][0]) // 7 + len(verts) > 20000:
+            chunks.append(([], []))
+        v, idx = chunks[-1]
+        base = len(v) // 7
+        for row in verts:
+            v.extend(row)
+        for k in range(1, len(verts) - 1):
+            idx.extend((base, base + k, base + k + 1))
+
+    for i, (face, door) in enumerate(zip(faces, fdoor)):
+        sx, sy = (0, 0) if 0 < door < BRK_BASE else (ox, oy)   # a door's vertices are relative to its origin (see @doors); a breakable's are not
+
+        def pos(p):                                            # world space for the renderer: X = port x, Y = up, Z = -port y
+            return [round(float(p[0] + sx), 2), round(float(p[2]), 2), round(float(p[1] - sy), 2)]
+
+        if i in baked:
+            pg, x, y, d = baked[i]
+            H = atlases[pg].shape[0]
+            rows = []
+            for p, st in zip(face.pts, face.st):
+                u = (x + 1 + (st[0] - face.lo[0]) * d) / side
+                v = (y + 1 + (st[1] - face.lo[1]) * d) / H
+                rows.append(pos(p) + [round(u, 5), round(v, 5), 0, 0])
+            add(0, pg, door, rows)
+            continue
+        pg, x, y = where[id(face.tex)]
+        H = atlases[pg].shape[0]
+        th, tw = face.tex.shape[:2]
+        for kx, ky, poly in tile_cells(face):
+            rows = []
+            for r in poly:
+                u = (x + (r[3] - kx * tw)) / side
+                v = (y + (r[4] - ky * th)) / H
+                if i in lmx:
+                    lx, ly = lmx[i]
+                    lu = (lx + 1 + (r[3] / 16 - face.lmin[0]) + 0.5) / lmsize[0]
+                    lv = (ly + 1 + (r[4] / 16 - face.lmin[1]) + 0.5) / lmsize[1]
+                else:
+                    lu = lv = 0
+                rows.append(pos(r[:3]) + [round(u, 5), round(v, 5), round(lu, 4), round(lv, 4)])
+            add(1 if i in lmx else 0, pg, door, rows)
+    sky_chunks = [([], [])]
+    for pts in sky:
+        v, idx = sky_chunks[-1]
+        base = len(v) // 7
+        for p in pts:
+            v.extend(pos_row(p, ox, oy) + [0, 0, 0, 0])
+        for k in range(1, len(pts) - 1):
+            idx.extend((base, base + k, base + k + 1))
+    chunks = sorted(buffers.items(), key=lambda kv: (kv[0][2], kv[0][0], kv[0][1]))
+    print(f'  {len(faces)} faces, texture page(s) {side}x{heights}, lightmap {"%dx%d" % lmsize if lmpage is not None else "none"}')
+    return atlases, lmpage, chunks, sky_chunks
+
+
+def num(x):
+    """shortest text for a coordinate (mesh.txt is the biggest file of a map)"""
+    t = ('%.6f' % x).rstrip('0').rstrip('.')
+    return '0' if t in ('', '-0') else t
+
+
+def pos_row(p, ox, oy):
+    return [round(float(p[0] + ox), 2), round(float(p[2]), 2), round(float(p[1] - oy), 2)]
+
+
+# ----- navigation mesh ----------------------------------------------------------------------------------------------------
+def read_nav(path):
+    d = Path(path).read_bytes()
+    pos = 0
+
+    def get(fmt):
+        nonlocal pos
+        v = struct.unpack_from('<' + fmt, d, pos)
+        pos += struct.calcsize('<' + fmt)
+        return v if len(v) > 1 else v[0]
+
+    if get('I') != 0xFEEDFACE:
+        sys.exit(f'{path} is not a nav mesh')
+    version = get('I')
+    if version != 5:
+        sys.exit(f'nav version {version} is not supported (CS 1.6 writes version 5)')
+    get('I')
+    places = []
+    for _ in range(get('H')):
+        n = get('H')
+        places.append(d[pos:pos + n].split(b'\0')[0].decode())
+        pos += n
+    areas = []
+    for _ in range(get('I')):
+        aid, attr = get('IB')
+        x0, y0, z0, x1, y1, z1, nez, swz = get('8f')
+        links = []
+        for _dir in range(4):
+            links += [get('I') for _ in range(get('I'))]
+        for _ in range(get('B')):                # hiding spots
+            get('I3fB')
+        for _ in range(get('B')):                # approach areas
+            get('IIBIB')
+        for _ in range(get('I')):                # encounter paths
+            get('IBIB')
+            for _ in range(get('B')):
+                get('IB')
+        place = get('H')
+        areas.append(dict(id=aid, attr=attr, lo=(x0, y0, z0), hi=(x1, y1, z1), nez=nez, swz=swz, links=links,
+                          place=places[place - 1] if place else ''))
+    return areas
+
+
+# ----- the data the Lua script reads -------------------------------------------------------------------------------------
+def num(v):
+    return f'{v:.6g}' if isinstance(v, float) else str(v)
+
+
+def buy_zone_rows(bsp, ox, oy):
+    """func_buyzone brushes as (team, x0, y0, z0, x1, y1, z1) in port space; team -1 both, 0 T, 1 CT."""
+    rows = []
+    for e in bsp.entities:
+        m = e.get('model', '')
+        if e.get('classname') != 'func_buyzone' or not m.startswith('*'):
+            continue
+        x0, y0, z0, x1, y1, z1 = bsp.models[int(m[1:])][:6]
+        team = {'1': 0, '2': 1}.get(e.get('team', '0').strip(), -1)
+        rows.append((team, round(x0 + ox, 2), round(oy - y1, 2), round(z0, 2), round(x1 + ox, 2), round(oy - y0, 2), round(z1, 2)))
+    return rows
+
+
+def ladder_rows(bsp, areas, index, ox, oy, box):
+    """func_ladder brushes as (x0, y0, z0, x1, y1, z1, axis, side, bottom area, top area), port space. The ladder is a thin
+    slab; axis is the direction (0 = x, 1 = y) it is thin in and side (+1 / -1) the side you climb it from. The nav mesh of
+    CS 1.6 (version 5) carries no ladder data, so the two areas it joins are found from the geometry."""
+    info = []
+    for a in areas:
+        (x0, y0, z0), (x1, y1, z1) = a['lo'], a['hi']
+        info.append((x0 + ox, oy - y1, x1 + ox, oy - y0, (z0 + a['nez'] + a['swz'] + z1) / 4))
+
+    def contains(i, x, y, slack):
+        a = info[i]
+        return a[0] - slack <= x <= a[2] + slack and a[1] - slack <= y <= a[3] + slack
+
+    rows = []
+    for e in bsp.entities:
+        m = e.get('model', '')
+        if e.get('classname') != 'func_ladder' or not m.startswith('*'):
+            continue
+        x0, y0, z0, x1, y1, z1 = box(int(m[1:]))
+        ax = 0 if (x1 - x0) < (y1 - y0) else 1
+        thin = (x1 - x0, y1 - y0)[ax]
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        best = None
+        for side in (1, -1):
+            fx = cx + (side * (thin / 2 + 22) if ax == 0 else 0)
+            fy = cy + (side * (thin / 2 + 22) if ax == 1 else 0)
+            for i, a in enumerate(info):
+                if contains(i, fx, fy, 16) and z0 - 70 <= a[4] <= z0 + 60:
+                    score = abs(a[4] - z0)
+                    if best is None or score < best[0]:
+                        best = (score, side, i)
+        if not best:
+            continue
+        _, side, bot = best
+        top, td = None, 1e9
+        for i, a in enumerate(info):
+            if i == bot or not (z1 - 55 <= a[4] <= z1 + 100):
+                continue
+            px, py = min(max(cx, a[0]), a[2]), min(max(cy, a[1]), a[3])          # the closest point of the area to the ladder
+            d = math.hypot(px - cx, py - cy)
+            if d < td and d <= 170:
+                top, td = i, d
+        if top is None:
+            continue
+        rows.append((round(x0, 2), round(y0, 2), round(z0, 2), round(x1, 2), round(y1, 2), round(z1, 2), ax, side, bot + 1, top + 1))
+    return rows
+
+
+def door_entities(bsp):
+    """[(door id, entity)]: every func_door / func_door_rotating with a brush model; ids start at 1, in entity order."""
+    out = []
+    for e in bsp.entities:
+        if e.get('classname') in DOOR_ENTS and e.get('model', '').startswith('*'):
+            out.append((len(out) + 1, e))
+    return out
+
+
+def breakable_entities(bsp):
+    """[(n, entity)]: every func_breakable a bullet can break (not "unbreakable glass", not "only trigger"); n starts at 1."""
+    out = []
+    for e in bsp.entities:
+        if e.get('classname') == 'func_breakable' and e.get('model', '').startswith('*') and e.get('material') != '7' \
+                and not int(float(e.get('spawnflags', 0) or 0)) & 1:
+            out.append((len(out) + 1, e))
+    return out
+
+
+def solid_rows(bsp, ox, oy):
+    """@models: the world, then every solid brush entity that doesn't move. Returns (rows, model number -> 1-based row)."""
+    def box(m):
+        x0, y0, z0, x1, y1, z1 = bsp.models[m][:6]
+        return (x0 + ox, oy - y1, z0, x1 + ox, oy - y0, z1)
+    rows, rowno = [(*bsp.models[0][9:13], *box(0))], {}
+    for e in bsp.entities:
+        m, cls = e.get('model', ''), e.get('classname', '')
+        if m.startswith('*') and cls in SOLID_ENTS and cls not in DOOR_ENTS:
+            rows.append((*bsp.models[int(m[1:])][9:13], *box(int(m[1:]))))
+            rowno[int(m[1:])] = len(rows)
+    return rows, rowno
+
+
+def breakable_rows(bsp, ox, oy):
+    """@breakables. Row: model row (in @models) health material flags id."""
+    rows, rowno = solid_rows(bsp, ox, oy)
+    out = []
+    for n, e in breakable_entities(bsp):
+        out.append((rowno[int(e['model'][1:])], max(1.0, float(e.get('health', 1) or 1)), int(e.get('material', 0) or 0),
+                    int(float(e.get('spawnflags', 0) or 0)), n))
+    return out
+
+
+def patch_breakables(bsp, ox, oy, path):
+    """Put @breakables into an existing world.txt, leaving everything else in it (hand edits) alone."""
+    if not path.exists():
+        return 'no world.txt to patch'
+    rows, _ = solid_rows(bsp, ox, oy)
+    lines = path.read_text().split('\n')
+    cur, have = None, []
+    for ln in lines:
+        if ln.startswith('@'):
+            cur = ln
+        elif cur == '@models' and ln:
+            have.append(ln)
+    if have != [' '.join(num(v) for v in (h0, h1, h2, h3, *b)) for h0, h1, h2, h3, *b in rows]:
+        return 'world.txt does not match this BSP (the @models differ): breakables NOT patched, run without --graphics-only'
+    out, skip = [], False
+    for ln in lines:
+        if ln.startswith('@'):
+            skip = ln == '@breakables'
+            if ln == '@meta':
+                out.append('@breakables')
+                out.extend(' '.join(num(v) for v in r) for r in breakable_rows(bsp, ox, oy))
+        if not skip:
+            out.append(ln)
+    path.write_text('\n'.join(out))
+    return f'{len(breakable_rows(bsp, ox, oy))} breakables written to world.txt'
+
+
+def vec3(s, default=(0.0, 0.0, 0.0)):
+    try:
+        v = [float(t) for t in s.split()]
+        return tuple(v) if len(v) == 3 else default
+    except (AttributeError, ValueError):
+        return default
+
+
+def door_rows(bsp, ox, oy):
+    """@doors. kind 0 slides, 1 swings about its origin (yaw), 2 stays put (a rotator about another axis, never triggered here).
+    Row: kind h0 h1 h2 h3 | px py pz (where the model's origin is, port space) | ox oy (the shift planes were given) |
+    mx my mz (displacement when open, slides) | turn (degrees swung, sign from BACKWARDS) | speed wait flags |
+    box x0 y0 z0 x1 y1 z1 (everything the door ever sweeps through, port space) | box again, door closed | name target (n_x, or - for none)."""
+    rows = []
+    for n, e in door_entities(bsp):
+        i = int(e['model'][1:])
+        mdl = bsp.models[i]
+        lx0, ly0, lz0, lx1, ly1, lz1 = mdl[:6]
+        Ob = vec3(e.get('origin'))
+        flags = int(float(e.get('spawnflags', 0) or 0))
+        speed = float(e.get('speed', 100) or 100)
+        wait = float(e.get('wait', 4) or 4) if e.get('wait', '') not in ('', None) else 4.0
+        lip = float(e.get('lip', 0) or 0)
+        px, py, pz = Ob[0] + ox, oy - Ob[1], Ob[2]
+        # sweep box in port space with the door at rest
+        bx0, bx1 = lx0 + Ob[0] + ox, lx1 + Ob[0] + ox
+        by0, by1 = oy - (ly1 + Ob[1]), oy - (ly0 + Ob[1])
+        bz0, bz1 = lz0 + Ob[2], lz1 + Ob[2]
+        rest = (bx0, by0, bz0, bx1, by1, bz1)
+        kind, mv, turn = 0, (0.0, 0.0, 0.0), 0.0
+        if e['classname'] == 'func_door':
+            ang = vec3(e.get('angles')) if e.get('angles') else (0.0, float(e.get('angle', 0) or 0), 0.0)
+            if ang[1] == -1:
+                d = (0.0, 0.0, 1.0)
+            elif ang[1] == -2:
+                d = (0.0, 0.0, -1.0)
+            else:
+                p, y = math.radians(ang[0]), math.radians(ang[1])
+                d = (math.cos(p) * math.cos(y), math.cos(p) * math.sin(y), -math.sin(p))
+            size = (lx1 - lx0 - 2, ly1 - ly0 - 2, lz1 - lz0 - 2)
+            dist = abs(d[0] * size[0]) + abs(d[1] * size[1]) + abs(d[2] * size[2]) - lip
+            dist = max(0.0, min(dist, 4096.0))
+            mv = (d[0] * dist, -d[1] * dist, d[2] * dist)           # port space: y is mirrored
+            bx0, bx1 = min(bx0, bx0 + mv[0]), max(bx1, bx1 + mv[0])
+            by0, by1 = min(by0, by0 + mv[1]), max(by1, by1 + mv[1])
+            bz0, bz1 = min(bz0, bz0 + mv[2]), max(bz1, bz1 + mv[2])
+        else:
+            if flags & (64 | 128):
+                kind = 2                                           # rotates about x or z (de_torn's falling pillar): stays closed
+            else:
+                kind = 1
+                turn = float(e.get('distance', 90) or 90) * (-1 if flags & 2 else 1)
+            r = max(math.hypot(a - px, b - py) for a in (bx0, bx1) for b in (by0, by1))
+            bx0, bx1, by0, by1 = px - r, px + r, py - r, py + r
+        name = e.get('targetname')
+        target = e.get('target')
+        rows.append((kind, *mdl[9:13], round(px, 2), round(py, 2), round(pz, 2), round(ox, 2), round(oy, 2),
+                     *(round(v, 3) for v in mv), round(turn, 3), speed, wait, flags,
+                     round(bx0, 2), round(by0, 2), round(bz0, 2), round(bx1, 2), round(by1, 2), round(bz1, 2),
+                     *(round(v, 2) for v in rest),
+                     'n_' + re.sub(r'\s+', '_', name) if name else '-', 'n_' + re.sub(r'\s+', '_', target) if target else '-'))
+    return rows
+
+
+def use_rows(bsp, ox, oy, door_names):
+    """@usables: things the player or a body can set off. kind 1 = button (use / touch), 2 = trigger volume.
+    Row: kind x0 y0 z0 x1 y1 z1 flags wait delay name target. Only those that lead to a door are kept."""
+    rows = []
+    for e in bsp.entities:
+        cls, m = e.get('classname'), e.get('model', '')
+        if cls not in ('func_button', 'trigger_multiple', 'trigger_once') or not m.startswith('*'):
+            continue
+        tgt = e.get('target')
+        if not tgt or tgt not in door_names:
+            continue
+        x0, y0, z0, x1, y1, z1 = bsp.models[int(m[1:])][:6]
+        flags = int(float(e.get('spawnflags', 0) or 0))
+        wait = float(e.get('wait', 1 if cls == 'func_button' else 0.2) or 0)
+        if cls == 'trigger_once':
+            wait = -1
+        delay = float(e.get('delay', 0) or 0)
+        name = e.get('targetname')
+        rows.append((1 if cls == 'func_button' else 2, round(x0 + ox, 2), round(oy - y1, 2), round(z0, 2),
+                     round(x1 + ox, 2), round(oy - y0, 2), round(z1, 2), flags, wait, delay,
+                     'n_' + re.sub(r'\s+', '_', name) if name else '-', 'n_' + re.sub(r'\s+', '_', tgt)))
+    return rows
+
+
+def write_world(bsp, areas, ox, oy, path, radar_scale):
+    out = []
+
+    def section(name, rows):
+        out.append('@' + name)
+        out.extend(' '.join(num(v) for v in r) for r in rows)
+
+    # planes, moved into port space: n' = (nx, -ny, nz), d' = d + nx*ox - ny*oy
+    section('planes', [(nx, -ny, nz, d + nx * ox + (-ny) * oy) for nx, ny, nz, d in bsp.planes])
+    section('clip', [(p, a, b) for p, a, b in bsp.clip])
+    contents = lambda c: c if c >= 0 else bsp.leafs[-1 - c]          # hull 0 from the drawing tree (Mod_MakeHull0)
+    section('nodes', [(p, a if a >= 0 else contents(a), b if b >= 0 else contents(b)) for p, a, b in bsp.nodes])
+
+    def box(m):
+        x0, y0, z0, x1, y1, z1 = bsp.models[m][:6]
+        return (x0 + ox, oy - y1, z0, x1 + ox, oy - y0, z1)
+
+    sites, rescue = [], []
+    for e in bsp.entities:
+        m, cls = e.get('model', ''), e.get('classname', '')
+        if not m.startswith('*'):
+            continue
+        i = int(m[1:])
+        if cls == 'func_bomb_target':
+            sites.append(box(i))
+        if cls == 'func_hostage_rescue':
+            rescue.append(box(i))
+    solid = solid_rows(bsp, ox, oy)[0]
+    section('models', solid)
+
+    spawns = []
+    for e in bsp.entities:
+        cls = e.get('classname')
+        if cls in ('info_player_start', 'info_player_deathmatch'):
+            x, y, z = map(float, e['origin'].split())
+            yaw = float(e.get('angles', f"0 {e.get('angle', 0)} 0").split()[1])
+            spawns.append((1 if cls == 'info_player_start' else 0, x + ox, oy - y, z - 36, -math.radians(yaw)))
+    section('spawns', spawns)
+
+    hostages = []
+    for e in bsp.entities:
+        cls = e.get('classname')
+        if cls == 'hostage_entity':
+            x, y, z = map(float, e['origin'].split())
+            yaw = float(e.get('angles', f"0 {e.get('angle', 0)} 0").split()[1])
+            hostages.append((x + ox, oy - y, z - 36, -math.radians(yaw)))
+        elif cls == 'info_hostage_rescue':                           # point entity: a 128 unit box around it
+            x, y, z = map(float, e['origin'].split())
+            rescue.append((x + ox - 64, oy - y - 64, z - 40, x + ox + 64, oy - y + 64, z + 88))
+    section('hostages', hostages)
+    section('rescue', rescue)
+    section('buyzones', buy_zone_rows(bsp, ox, oy))
+    vip = any(e.get('classname') == 'info_vip_start' for e in bsp.entities)
+
+    # bomb sites: named A / B after the nav places inside them
+    named = []
+    for b in sites:
+        cx, cy = (b[0] + b[3]) / 2, (b[1] + b[4]) / 2
+        letter = None
+        for a in areas:
+            if a['place'].startswith('Bombsite'):
+                ax, ay = (a['lo'][0] + a['hi'][0]) / 2 + ox, oy - (a['lo'][1] + a['hi'][1]) / 2
+                if b[0] <= ax <= b[3] and b[1] <= ay <= b[4]:
+                    letter = a['place'][-1]
+                    break
+        named.append((letter, b, cx, cy))
+    # one box per letter: duplicates and extra boxes are merged into the nearest site (a map may have more than two target brushes)
+    rows = {}
+    pending = []
+    for letter, b, cx, cy in named:
+        if letter and letter not in rows:
+            rows[letter] = list(b)
+        else:
+            pending.append((b, cx, cy))
+    for b, cx, cy in pending:
+        free = [c for c in 'AB' if c not in rows]
+        if free:
+            rows[free[0]] = list(b)
+            continue
+        best = min(rows.values(), key=lambda r: ((r[0] + r[3]) / 2 - cx) ** 2 + ((r[1] + r[4]) / 2 - cy) ** 2)
+        for i in range(3):
+            best[i] = min(best[i], b[i])
+            best[i + 3] = max(best[i + 3], b[i + 3])
+    rows = [(k,) + tuple(v[:6]) for k, v in rows.items()]
+    section('sites', sorted(rows))
+
+    # nav areas: x0 y0 x1 y1 (port), heights at the corners (x0y0, x1y0, x0y1, x1y1), attributes, links
+    index = {a['id']: i + 1 for i, a in enumerate(areas)}
+    nav = []
+    for a in areas:
+        (x0, y0, z0), (x1, y1, z1) = a['lo'], a['hi']
+        # lo is the north-west corner (min x, min y in bsp space); port y is flipped
+        h_lo_lo, h_hi_lo, h_lo_hi, h_hi_hi = z0, a['nez'], a['swz'], z1          # bsp (x0,y0) (x1,y0) (x0,y1) (x1,y1)
+        nav.append((x0 + ox, oy - y1, x1 + ox, oy - y0, h_lo_hi, h_hi_hi, h_lo_lo, h_hi_lo, a['attr'],
+                    *[index[l] for l in a['links'] if l in index]))
+    section('nav', nav)
+    section('ladders', ladder_rows(bsp, areas, index, ox, oy, box))
+    drows = door_rows(bsp, ox, oy)
+    section('doors', drows)
+    section('breakables', breakable_rows(bsp, ox, oy))
+    section('usables', use_rows(bsp, ox, oy, {e['targetname'] for _, e in door_entities(bsp) if e.get('targetname')}))
+    w = bsp.models[0][3] + ox
+    h = oy - bsp.models[0][1]
+    section('meta', [(float(w), float(h), radar_scale)])
+    mode = 'bomb' if sites else 'hostage' if (hostages or rescue) else 'vip' if vip else 'elim'
+    out.append('@mode')
+    out.append(mode)
+    path.write_text('\n'.join(out) + '\n')
+    return rows, mode
+
+
+def draw_radar(areas, ox, oy, scale, size, path, factor=1):   # factor 4 = the big copy the circular minimap zooms into
+    ss = 3 if factor == 1 else 2
+    scale, size = scale * factor, (size[0] * factor, size[1] * factor)
+    img = Image.new('RGBA', (size[0] * ss, size[1] * ss), (6, 30, 6, 160))
+    dr = ImageDraw.Draw(img)
+    zs = [a['lo'][2] for a in areas]
+    lo, hi = min(zs), max(zs)
+    for a in sorted(areas, key=lambda a: a['lo'][2]):
+        k = (a['lo'][2] - lo) / max(hi - lo, 1)
+        col = (int(30 + 60 * k), int(90 + 120 * k), int(30 + 60 * k), 225)
+        dr.rectangle([(a['lo'][0] + ox) * scale * ss, (oy - a['hi'][1]) * scale * ss,
+                      (a['hi'][0] + ox) * scale * ss, (oy - a['lo'][1]) * scale * ss], fill=col)
+    img.resize(size, Image.LANCZOS).save(path)
+
+
+CHART_SECTION = {'sectionNotes': [], 'sectionBeats': 4, 'typeOfSection': 0, 'mustHitSection': True, 'gfSection': False, 'bpm': 120,
+                 'changeBPM': False, 'altAnim': False}
+
+
+def make_chart(name):                                          # an empty chart: the "song" is only a way to start the map
+    return {'song': {'song': name, 'notes': [dict(CHART_SECTION) for _ in range(120)], 'events': [], 'bpm': 120, 'needsVoices': False,
+                     'speed': 1, 'offset': 0, 'player1': 'bf', 'player2': 'bf', 'gfVersion': 'gf', 'stage': 'bl', 'arrowSkin': '',
+                     'splashSkin': '', 'validScore': False}}
+
+
+def add_song(name, title=None):
+    d = OUT / 'data' / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f'{name}.json').write_text(json.dumps(make_chart(name)))
+    (OUT / 'songs' / name).mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(Path(__file__).with_name('silence.ogg'), OUT / 'songs' / name / 'Inst.ogg')
+    if OUT == ROOT:                                            # this mod's own scripts/ folder loads the game for every song
+        week = ROOT / 'weeks' / 'cs.json'
+        w = json.loads(week.read_text())
+    else:                                                      # a map pack starts the game from its song's script
+        shutil.copyfile(Path(__file__).with_name('map_pack_loader.lua'), d / 'script.lua')
+        (OUT / 'stages').mkdir(exist_ok=True)                  # the chart's blank stage; a pack has to bring its own
+        if not (OUT / 'stages' / 'bl.json').exists():
+            shutil.copyfile(ROOT / 'stages' / 'bl.json', OUT / 'stages' / 'bl.json')
+        pack = OUT / 'pack.json'
+        if not pack.exists():
+            pack.write_text(json.dumps({'name': title or OUT.name, 'description': 'Counter-Strike maps. Needs the Counter-Strike mod.',
+                                        'restart': False, 'runsGlobally': True, 'color': [255, 120, 40]}, indent=1))
+        (OUT / 'weeks').mkdir(exist_ok=True)
+        week = OUT / 'weeks' / f'{OUT.name}.json'
+        w = json.loads(week.read_text()) if week.exists() else {
+            'storyName': title or OUT.name, 'hideFreeplay': False, 'weekBackground': 'black', 'startUnlocked': True,
+            'weekCharacters': ['', '', ''], 'hideStoryMode': True, 'weekName': title or OUT.name, 'difficulties': 'Normal', 'songs': []}
+    if name not in [s[0] for s in w['songs']]:
+        w['songs'].append([name, 'face', [200, 170, 110]])
+    week.write_text(json.dumps(w, indent=1))
+
+
+def save_png(arr, path):
+    Image.fromarray(arr).save(path)
+    if shutil.which('pngquant'):
+        subprocess.run(['pngquant', '--force', '--skip-if-larger', '--ext', '.png', '256', str(path)])
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('bsp')
+    ap.add_argument('--wad', action='append', default=[], help='texture WAD (repeat for several)')
+    ap.add_argument('--nav', help='nav mesh (default: next to the bsp)')
+    ap.add_argument('--name', help='map name (default: the bsp file name)')
+    ap.add_argument('--world-only', action='store_true', help='only rewrite maps/<name>/world.txt (collision, nav, ladders...), not the textures')
+    ap.add_argument('--graphics-only', action='store_true', help='rewrite only the textures, lightmap and mesh.txt, and add the @breakables section to world.txt (keeps a hand-edited world.txt)')
+    ap.add_argument('--pages', type=int, default=3, help='maximum texture pages (default 3)')
+    ap.add_argument('--pack', help='write a map pack (a mod folder of its own, e.g. mods/MyMapPack) instead of adding the map to this mod')
+    ap.add_argument('--title', help='with --pack: the pack\'s display name (default: the folder name)')
+    args = ap.parse_args()
+    global OUT
+    name = re.sub(r'[^a-z0-9_]', '_', (args.name or Path(args.bsp).stem).lower())
+    if args.pack:
+        OUT = Path(args.pack).resolve()
+        if (ROOT / 'maps' / name / 'world.txt').exists() and OUT != ROOT:
+            sys.exit(f'The Counter-Strike mod already has a map called "{name}", and it would always win over yours. Pick another name with --name.')
+    nav = Path(args.nav) if args.nav else Path(args.bsp).with_suffix('.nav')
+    if not nav.exists():
+        sys.exit(f'No nav mesh at {nav}. Pass --nav. (CS writes one when you add a bot to the map.)')
+
+    bsp = Bsp(args.bsp)
+    textures, missing = load_textures(bsp, args.wad)
+    areas = read_nav(nav)
+    x0, y0, _, x1, y1, _ = bsp.models[0][:6]
+    ox, oy = 64 - x0, y1 + 64                                  # every port coordinate is positive
+    if args.world_only:
+        w, h = x1 + ox, oy - y0
+        sites, mode = write_world(bsp, areas, ox, oy, OUT / 'maps' / name / 'world.txt', 230 / max(w, h))
+        print(f'{name}: world.txt rewritten ({mode})')
+        return
+    (OUT / 'maps' / name).mkdir(parents=True, exist_ok=True)
+    img = OUT / 'images' / 'maps' / name
+    img.mkdir(parents=True, exist_ok=True)
+
+    print('geometry and lightmaps')
+    atlases, lmpage, buffers, sky = build_mesh(bsp, textures, ox, oy, args.pages)
+    for old in img.glob('atlas*.png'):                         # pages of an earlier conversion
+        old.unlink()
+    for i, atlas in enumerate(atlases):
+        save_png(atlas, img / f'atlas{i}.png')
+    (img / 'lightmap.png').unlink(missing_ok=True)
+    if lmpage is not None:
+        Image.fromarray(lmpage).save(img / 'lightmap.png', optimize=True)
+    meshes = []
+    for (kind, page, door), chunks in buffers:
+        meshes += [dict(tex=page, door=door, kind=kind, v=v, i=idx) for v, idx in chunks]
+    meshes += [dict(tex=-1, door=0, kind=0, v=v, i=idx) for v, idx in sky if idx]
+    skyc = SKY_COLOR[0] << 16 | SKY_COLOR[1] << 8 | SKY_COLOR[2]
+    # plain text: the game's scripting can't read JSON. Header: sky colour, texture pages, meshes, lightmap pages (1 = format 2)
+    out = [f'{skyc} {len(atlases)} {len(meshes)} {1 if lmpage is not None else 0}']
+    for m in meshes:                                           # kind 0: plain, 1: lit (texture x overbright, then the lightmap layer)
+        out += [f"{m['tex']} {len(m['v']) // 7} {len(m['i'])} {m['door']} {m['kind']}", ' '.join(num(x) for x in m['v']), ' '.join(map(str, m['i']))]
+    (OUT / 'maps' / name / 'mesh.txt').write_text('\n'.join(out) + '\n')
+
+    if args.graphics_only:
+        print(f'{name}: textures, lightmap and mesh.txt rewritten; {patch_breakables(bsp, ox, oy, OUT / "maps" / name / "world.txt")}; radar and song left alone')
+        return
+    print('collision, spawns, bomb sites, bot navigation')
+    w, h = x1 + ox, oy - y0
+    scale = 230 / max(w, h)
+    sites, mode = write_world(bsp, areas, ox, oy, OUT / 'maps' / name / 'world.txt', scale)
+    draw_radar(areas, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar.png')
+    draw_radar(areas, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar_hi.png', 4)
+    add_song(name, args.title)
+    print(f'done: song "{name}" added{" to the pack " + OUT.name if OUT != ROOT else ""}. Mode: {mode}. Bomb sites: {", ".join(s[0] for s in sites) or "none"}; {len(areas)} nav areas.')
+    wads = re.search(r'"wad" "([^"]*)"', bsp.raw(0).decode('latin1'))
+    if wads and missing:
+        have = {Path(w).name.lower() for w in args.wad}
+        need = [re.split(r'[\\/]', w)[-1].lower() for w in wads.group(1).split(';') if w]
+        absent = [w for w in need if w and w not in have]
+        print('WADS_MISSING: ' + ','.join(absent))
+    if missing:
+        print('Textures not found (flat colour used): ' + ', '.join(sorted(missing)))
+        print('Pass the WAD that has them with --wad (usually valve/halflife.wad).')
+
+
+if __name__ == '__main__':
+    main()

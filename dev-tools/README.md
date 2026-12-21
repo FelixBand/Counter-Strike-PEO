@@ -1,0 +1,171 @@
+# Asset tools
+
+These read assets from your own Counter-Strike 1.6 installation.
+
+## 1. Copy the models (PowerShell)
+
+```powershell
+.\dev-tools\prepare_goldsrc_assets.ps1 -SourceCstrikePath 'C:\Games\Counter-Strike\cstrike'
+```
+
+## 2. Bake the animation data
+
+```
+pip install numpy pillow
+python dev-tools/bake_assets.py
+```
+
+No Blender needed. The baker writes:
+
+- `images/cstrike/generated/fx/muzzle.png`
+- the sounds the weapon animations name
+- the block between the `GENERATED` markers in `scripts/counter-strike.lua` (the first-person clip table `VIEW_DATA` and `LEG_DZ`;
+  don't edit that block by hand)
+
+The players and weapons are 3D meshes, baked by the tools below.
+
+`ffmpeg` on
+PATH is needed for new sounds, read from `cstrike/sound/weapons/`. Existing
+`.ogg` files are left alone.
+
+## Converting the other sounds (PowerShell)
+
+```powershell
+.\dev-tools\convert_goldsrc_audio.ps1 -SourceCstrikePath 'C:\Games\Counter-Strike\cstrike'
+```
+
+## Converting maps
+
+    python dev-tools/bsp2port.py de_dust2.bsp --wad cs_dust.wad --wad halflife.wad [--nav de_dust2.nav]
+    python dev-tools/convert_all.py <folder with .bsp/.nav> <folder with .wad> [map names]
+
+`convert_all.py` converts every BSP below a folder with every WAD in another and writes `wads_needed.txt`. The game mode is read from
+the map's entities: bomb sites (de_), hostages + rescue zones (cs_), otherwise elimination (as_oilrig).
+
+## Weapons and players
+
+`bake_assets.py` rebakes view-model and player atlases (resumable: finished weapons are cached as `v_*.json`, `--force` redoes them).
+Weapon ids in `script.lua` follow the order of `WEAPONS` in that file. Third-person pose classes: 0 pistol, 1 rifle, 2 shotgun,
+3 sniper, 4 knife, 5 grenade; poses 52-61 are the two death animations, 62-65 the knife and grenade poses.
+
+## 3D player models (groundwork)
+
+    python dev-tools/bake_meshes.py
+
+Writes every pose of a team as a small indexed mesh (`models/players3d/*.txt`, one skin atlas per team). In game there is one shared
+Away3D geometry per pose, swapped on a soldier's two meshes (legs, body) when the pose changes. About 500
+triangles per pose, so ten players cost ~20 draw calls and no skinning. 
+
+## 3D weapons (first and third person)
+
+    python dev-tools/bake_weapons.py            # p_weapons, hand matrices, first-person view models
+    python dev-tools/bake_weapons.py --strip    # also cut the guns that are still baked into models/players3d/{t,ct}.txt
+    python dev-tools/bake_viewmodels.py [usp ak47 ...]   # only the first-person models
+
+Set `CS_MODELS=/path/to/cstrike/models` if the MDLs are not in `cstrike/models` of the mod folder.
+
+**Third person.** The torso meshes no longer contain a gun (they used to have one per pose class, so an M4A1 showed an AK-47). Every
+`p_*.mdl` is baked in the space of the player's right hand (`models/weapons3d/p_weapons.txt`, one atlas `p_weapons.png`), and
+`models/weapons3d/hands_{t,ct}.txt` holds where the hand is for each of the 32 torso poses and each of the 25 pitch samples. The renderer
+(`w3Body` in `maps/bsp_world.lua`) parents the weapon mesh of the soldier's weapon id to the torso mesh. The weapon id is the weapons
+table index - 1 (stab counts as the knife), so adding a weapon means adding it to `WEAPONS` in `bake_assets.py` too. `--strip` checks
+that every gun vertex it removes sits where the new weapon will be (the 0.1 unit tolerance is the vertex merging of `bake_meshes.py`).
+`bake_meshes.py` writes gun-less torsos; the 7th number in the header of a player file marks that.
+
+**First person.** `bake_viewmodels.py` writes `models/weapons3d/v_<key>.txt` and the atlas `v3d_<key>.png`. A GoldSrc vertex has one bone, but
+about a third of the triangles join different bones, so the mesh cannot be cut into rigid pieces; instead the final vertex positions of
+each animation frame are baked and the game copies one row into the vertex buffer per frame (no skinning at runtime). The frames are
+those of `bake_assets.clip_frames` (the clips of `VIEW`, the same `first`/`count` as `VIEW_DATA`), which `updateViewModel` plays. The mesh
+sits at the eye and is scaled by 0.5, with the lens' near plane lowered to 1 while a 3D weapon is shown (so it does not poke through walls).
+
+## Smooth animation (in-between poses)
+
+    python dev-tools/bake_blends.py
+
+The models only have 6-8 keyframes per stride, so `bake_blends.py` appends linearly blended poses after the keyframes in
+`models/players3d/{t,ct,h0,h1}.txt` (3-5 per keyframe pair for the walk, crouch-walk and run cycles, both death animations and the
+hostage cycles). The in-between poses reuse their keyframe's triangle list (`=N` instead of the index list). `script.lua` (`BL.*`)
+then picks the pose nearest to the exact phase of the cycle every frame, so a stride is 24-48 steps instead of 6-8 and costs nothing
+extra at runtime (still just a geometry swap). `bake_meshes.py` and `bake_hostages.py` run it for you. The pose layout in the script
+and in `bake_blends.py` must stay in sync. Without the extra poses the game falls back to the keyframes on its own.
+
+## Circular minimap
+
+    python dev-tools/make_radars.py
+
+The minimap is a circle that scrolls and turns with you (`shaders/radar.frag`, `updateRadar` in script.lua). It zooms out while you run
+and eases back in when you stop. It samples `images/maps/<map>/radar_hi.png`, a 4x copy of `radar.png` that this script draws from the
+nav rectangles in each `world.txt` (`bsp2port.py` writes it for new conversions too). Without that file, or without the shader, the old
+fixed radar picture is used.
+
+## Hostage models
+
+    python dev-tools/bake_hostages.py <cstrike>/models/hostage.mdl
+
+Bakes the real hostage model (two skins, so hostages alternate between them) into `models/players3d/h0.txt`, `h1.txt` and
+`images/cstrike/generated/models/h0.png`, `h1.png`: 18 poses (crouching while waiting, standing idle, walking). Hostages are only
+drawn as 3D models. `hostage01-08.mdl` are animation data and not needed.
+
+## Bot AI (scripts/counter-strike.lua, section "bot AI")
+
+One global table `AI`.
+
+- **Team plans** (`AI.newRound`, rerolled every round): Terrorists on bomb maps rush / execute (stage, then go together, flashes first) /
+  split / default (map control, then execute) with a carrier, escorts and sometimes a lurker; Counter-Terrorists spread over A, B and
+  mid with distinct hold spots, rotate on contact, and retake together (stage, smoke + flash, one defuser, the rest cover).
+  Hostage maps: Terrorists guard / ambush / cover the rescue zone / hunt and chase a taken hostage; Counter-Terrorists rush or sweep,
+  with one rescuer per hostage and escorts. Other modes: hold or hunt.
+- **Tasks** (`AI.runTask`): route, goto, hold, wait, plant, defuse, hostage, lead, escort, roam. Plans only hand out tasks; the team
+  brain (`AI.tick`, 4x a second) releases staged groups, replaces a dead carrier or defuser and reacts to the bomb going down.
+- **Senses**: field of view, `AI.noise` (hooked into gunfire, running footsteps, grenades, plant and defuse), radio sharing.
+- **Combat** (`AI.fight`): reaction time, aim error, burst control, counter-strafing, pistol swap, retreat to cover, all scaled by
+  the bot's skill; `/bot_difficulty 0-3`.
+- **Navigation helpers** in `maps/bsp_world.lua`: `routes` (alternative routes by penalising used areas), `holdSpots` (places with a
+  view of a point), `coverSpot`, `siteSpots`, `randomSpot`, `pathDist`, and `markBad` (a stuck bot makes routes avoid that area).
+- **The bomb is an item**: one Terrorist carries it (picked at round start), `G` drops it, a dead carrier drops it where he died, any
+  Terrorist (bots too) picks it up by walking over it, and only the carrier can plant. Bots pick up and re-plant a dropped bomb.
+- **Ladders**: `func_ladder` brushes are exported into `maps/<map>/world.txt` (`@ladders`, written by `bsp2port.py`; `--world-only`
+  regenerates just that file). CS 1.6 nav files carry no ladders, so each ladder is joined to the nav areas at its two ends and
+  bots path over it. Players walk into a ladder facing it: W climbs up when you look up and down when you look down, S reverses,
+  Space jumps off. Ladders whose top has no standable spot are for players only.
+
+- **Doors, buttons, triggers**: `func_door` (sliding, incl. elevators with angle -1/-2) and `func_door_rotating` (swinging about their
+  `origin`) are no longer baked into the static map. `mesh.txt` tags their geometry with a door id (4th header field, vertices relative to
+  the door's origin) and `world.txt` gets `@doors` (hull heads, pivot, travel, speed, wait, flags, sweep and rest boxes, name/target) and
+  `@usables` (`func_button` and `trigger_multiple/once` that lead to a door). `--mesh-only` rewrites just those two files and keeps the
+  atlases. In game: doors without a name open when touched, `use only` doors and buttons open with E, named doors are opened by their
+  button/trigger, `wait` closes them (-1 stays open), a door that hits somebody reverses, elevators carry whoever stands on them, bots
+  use buttons when they get stuck. Every client simulates the doors itself; E presses go over the network (`O|U|...`) and the host sends a
+  snapshot every 2 s (`O|S|...`) to correct drift. Not done: door sounds, shoot-to-open doors, `multi_manager` chains (de_torn's pillar), pushables.
+- **Bots are the host's**: `/bot_add [n] [ct|t]`, `/bot_kick [ct|t|all]`, `/bot_stop [0|1]`, `/bot_status`, `/bot_difficulty 0-3`,
+  `/bot_info`. The room's host simulates them and sends snapshots, shots, grenades and deaths to everybody else.
+- Known limits: no VIP logic, hostages cannot be shot.
+
+## Bomb models
+
+    python dev-tools/bake_bomb.py <cstrike>/models
+
+Bakes `w_c4.mdl` (the planted bomb) and `w_backpack.mdl` (the bomb lying on the ground) into `models/players3d/c4.txt`, `pack.txt` and
+`images/cstrike/generated/models/c4.png`, `pack.png`. Without them no bomb is drawn.
+
+## Textures and lightmaps (format 2)
+
+A map's images are no longer baked per face. `images/maps/<map>/atlas*.png` holds every texture the map uses **once** (with a wrapped
+border) plus small baked tiles for cut-out textures (`{` fences and grates), and `lightmap.png` holds the BSP lightmaps, one texel each.
+Faces that repeat a texture are cut along the repeat lines instead, so the texture is not copied. In game every lit face is drawn twice
+with identical triangles: the texture times 1.75 (the overbright), then the lightmap multiplied over it. `/lightmap 0` turns the second
+layer off. `mesh.txt` stores `x y z u v lu lv` per vertex and a per-mesh `kind` (0 plain, 1 lit). Maps converted before this change
+(format 1, 13 floats per vertex) still load. Use `--graphics-only` to redo just the images and `mesh.txt` of a map whose `world.txt`
+you have edited by hand, e.g. `python dev-tools/bsp2port.py de_dust.bsp --wad cs_dust.wad --graphics-only`.
+
+## Breakables (func_breakable)
+
+Vent grates, window glass and crates are `func_breakable` brushes. The converter writes each one that bullets can break (not "unbreakable glass", not "only trigger") into `@breakables` in `world.txt` (model row in `@models`, health, material, flags, id) and tags its mesh faces `1000 + id` in `mesh.txt`. The game damages them with bullets, the knife and HE grenades, hides the mesh and drops the collision when one breaks, and puts them all back each round. `--graphics-only` adds the section to an existing `world.txt` (it refuses if that file's `@models` differ from the BSP).
+
+## Map packs (`--pack`)
+
+`python dev-tools/bsp2port.py my.bsp --wad ... --name my_map --pack MyMapPack` writes the map into a mod folder of its own instead of this
+mod. `map_pack_loader.lua` is copied into it as `data/<map>/script.lua`: a pack's song starts with the pack as the current mod, so the loader
+finds this mod, keeps the pack reachable as a global mod, makes this mod current and starts `scripts/counter-strike.lua`.
+See `MAP_PACKS.md` for the player-facing guide. Without `--pack`, `add_song` now writes an empty chart itself (it used to copy
+`data/counter-strike/counter-strike.json` and write a `script.lua`, both gone since the scripts/ change).
