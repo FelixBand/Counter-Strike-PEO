@@ -161,3 +161,11 @@ you have edited by hand, e.g. `python dev-tools/bsp2port.py de_dust.bsp --wad cs
 ## Breakables (func_breakable)
 
 Vent grates, window glass and crates are `func_breakable` brushes. The converter writes each one that bullets can break (not "unbreakable glass", not "only trigger") into `@breakables` in `world.txt` (model row in `@models`, health, material, flags, id) and tags its mesh faces `1000 + id` in `mesh.txt`. The game damages them with bullets, the knife and HE grenades, hides the mesh and drops the collision when one breaks, and puts them all back each round. `--graphics-only` adds the section to an existing `world.txt` (it refuses if that file's `@models` differ from the BSP).
+
+## Map packs (`--pack`)
+
+`python dev-tools/bsp2port.py my.bsp --wad ... --name my_map --pack MyMapPack` writes the map into a mod folder of its own instead of this
+mod. `map_pack_loader.lua` is copied into it as `data/<map>/script.lua`: a pack's song starts with the pack as the current mod, so the loader
+finds this mod, keeps the pack reachable as a global mod, makes this mod current and starts `scripts/counter-strike.lua`.
+See `MAP_PACKS.md` for the player-facing guide. Without `--pack`, `add_song` now writes an empty chart itself (it used to copy
+`data/counter-strike/counter-strike.json` and write a `script.lua`, both gone since the scripts/ change).

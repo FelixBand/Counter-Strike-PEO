@@ -1,0 +1,116 @@
+# Making custom map packs
+
+A **map pack** is a small Psych Online mod that carries one or more Counter-Strike 1.6 maps. You make it from an ordinary `.bsp`,
+play it, and share it as a download link. When someone in an online room picks one of your maps, everybody who doesn't have the
+pack yet gets Psych Online's normal "Do you want to download this mod?" prompt, and then everybody plays the map.
+
+> **Supported maps:** GoldSrc maps, the kind Counter-Strike 1.6 and Half-Life 1 use (BSP version 30). **Source engine maps
+> (CS:S, CS:GO, HL2...) cannot be converted**: that is a different file format, with different textures and geometry.
+
+Everyone playing needs the **Counter-Strike** mod installed too. A map pack only contains maps. The game itself stays in
+the Counter-Strike mod.
+
+---
+
+## 1. What you need
+
+| | |
+|---|---|
+| The map | `yourmap.bsp` from Counter-Strike 1.6 (`cstrike/maps/`) or downloaded. |
+| Its bot navigation | `yourmap.nav`, next to the `.bsp`. Counter-Strike 1.6 writes one into `cstrike/maps/` when you load the map with bots (`bot_add`). The bots here use it to walk. |
+| Its textures | Most maps use textures stored in `.wad` files. The converter tells you which ones it is missing. They are in `cstrike/` and `valve/` (`halflife.wad`, `cs_dust.wad`, ...) or come with the map download. |
+| Python 3 | with `pip install numpy pillow`. Optional: `pngquant` on your PATH makes the pack smaller. |
+
+## 2. Make the pack
+
+Open a terminal and run the converter that comes with the Counter-Strike mod:
+
+```
+python Counter-Strike/dev-tools/bsp2port.py yourmap.bsp --wad halflife.wad --wad cs_dust.wad --name my_map --pack MyMapPack
+```
+
+- `--wad` : once for every WAD the map needs.
+- `--name` : the map's name. **Lowercase letters, digits and `_` only**, and it must not be the name of a map that already comes
+  with the Counter-Strike mod (the converter refuses those, because the built-in one would always win).
+- `--pack` : the folder to create. This is your mod's folder name. Pick something short without spaces or dots.
+- Optional: `--title "Nice Name"` is how the pack shows up in the Mods menu. `--nav other.nav` if the `.nav` isn't beside the `.bsp`.
+
+Run it again with another `.bsp` and the same `--pack` folder to put more maps in the same pack.
+
+The converter prints the game mode it detected (bomb, hostage or elimination; VIP maps load but have no VIP rules) and, if textures were missing, which WAD to
+add. When it finishes you have this folder, a complete Psych Online mod:
+
+```
+MyMapPack/
+  pack.json                       the mod's name; "runsGlobally": true
+  weeks/MyMapPack.json            puts the map in Freeplay and the room's song list
+  data/my_map/my_map.json         an empty chart. The "song" is only the way a map gets started
+  data/my_map/script.lua          the loader: finds the Counter-Strike mod and starts the game (the same file for every map)
+  songs/my_map/Inst.ogg           silence
+  stages/bl.json                  the blank stage the chart asks for
+  maps/my_map/world.txt           collision, spawns, bomb sites, bot navigation
+  maps/my_map/mesh.txt            what you see
+  images/maps/my_map/             atlas0.png (textures), lightmap.png, radar.png, radar_hi.png
+```
+
+## 3. Try it on your own computer
+
+1. Copy the `MyMapPack` folder into Psych Online's `mods/` folder, next to `Counter-Strike`.
+2. Start the game, open the **Mods** menu and check that **both** mods are enabled.
+3. Go to **Freeplay**. Your map is listed under its name. Start it like any other map.
+
+Bots, buying and everything else work as on the built-in maps. To play it online, open a room and choose your map as the song.
+
+**If something is wrong**, the game prints a red message at the top of the screen:
+
+| Message | What to do |
+|---|---|
+| `the Counter-Strike mod is not installed` | Install the Counter-Strike mod into `mods/` (and enable it). |
+| `maps/<name>/world.txt was not found` | The song, `maps/<name>/` and `images/maps/<name>/` must all have exactly the same name. |
+| `could not switch to the Counter-Strike mod` | Tell the Counter-Strike mod's author. Your Psych Online build handles mods differently from what this was written for. |
+| Black screen, or flat-coloured walls | Convert again and read what the converter says about missing textures: add the WADs it names. |
+
+## 4. Share it so other players get it automatically
+
+1. **Zip the pack.** Zip the `MyMapPack` folder itself, so the zip has the folder at its top (`MyMapPack/pack.json`, `MyMapPack/data/...`).
+   Name the zip exactly like the folder: **`MyMapPack.zip`**. Psych Online takes the folder name from the zip, and it has to match
+   the name on the host's computer. Don't put the folder inside another `mods/` folder in the zip: Psych Online skips anything
+   under `mods/`. Don't put dots or spaces in the name either.
+2. **Upload it** somewhere with a direct download: a GitHub release, GameBanana, or a Google Drive / MediaFire *file* link
+   (Psych Online understands those). Drive *folder* links don't work.
+3. **Put the link in `mod_url.txt`** inside your pack folder: a single line with the URL, nothing else. Re-zip and upload again.
+   The link in the **host's** `mod_url.txt` is the one everybody is sent to.
+
+Now when a host picks one of your maps in a room, players who don't have the pack see the download prompt. After they accept,
+they're in. (Psych Online's "disable auto downloads" option, if somebody turned it on, makes them use the room's
+"Download/Verify" button instead.)
+
+**Updating a pack:** upload the new zip. Psych Online replaces a mod's whole folder when it downloads it again, so anything you changed
+by hand inside the installed copy is gone: make your changes in your source folder.
+
+*Optional trick, not tested:* Psych Online also downloads the mod of whatever **skin** a player wears. If the same mod folder also
+contains a character skin, anyone wearing that skin makes the others fetch the pack ahead of time.
+
+## 5. What the converter handles
+
+Works: collision and movement, the textures with baked lighting, sky colour, bomb sites, hostages and rescue zones, buy
+zones, ladders, doors, elevators and buttons, breakable glass, grates and crates, and the bots.
+
+Not supported yet: moving trains and platforms other than doors and elevators, pushable crates (they are solid), scripted
+sequences (`multi_manager` and trigger chains), `env_*` effects, custom sounds and models, skybox pictures (the sky is one flat
+colour) and water physics.
+
+## 6. Good to know
+
+- **Trust.** A pack contains one script, `data/<map>/script.lua`, and it runs on every player's computer inside Psych Online's
+  script sandbox, like any other mod's. For packs from the converter it is **always the same file**
+  (`Counter-Strike/dev-tools/map_pack_loader.lua`). A pack with any other `.lua` or `.hx` file in it, or a different loader, is doing
+  something extra: only download those from people you trust.
+- **Your pack is global.** `pack.json` says `"runsGlobally": true`, which is how the game finds the map's files while it
+  runs the Counter-Strike mod. Anything else you put in the pack (menu pictures, sounds, characters) is visible to every other mod too.
+- **A map from the Counter-Strike mod as a pack:** copy `maps/<name>/`, `images/maps/<name>/`, `data/<name>/`, `songs/<name>/` into a new
+  folder, add `pack.json`, `stages/bl.json`, a week file and `data/<name>/script.lua` from `dev-tools/map_pack_loader.lua`.
+  Running the converter on the original `.bsp` with `--pack` does all of that for you.
+- **Freeplay icon:** the converter uses the default face. To use your own, add `images/icons/icon-<name>.png` to the pack
+  and put `<name>` in `weeks/<pack>.json` where it says `"face"`.
+- **Size:** a typical map pack is 1 to 10 MB.

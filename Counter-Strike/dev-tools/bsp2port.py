@@ -6,6 +6,11 @@
 The .nav file next to the .bsp (or --nav) is what the bots walk on. Needs numpy and Pillow; pngquant is optional.
 Writes maps/<name>/, images/maps/<name>/, data/<name>/, songs/<name>/ and adds the map to weeks/cs.json.
 
+    python dev-tools/bsp2port.py my_map.bsp --wad ... --name my_map --pack mods/MyMapPack
+
+writes the same files into a map pack of its own instead (a separate mod folder: pack.json, weeks/, data/, songs/, maps/, images/ and the
+small loader script that starts this port's game script). See MAP_PACKS.md.
+
 Port coordinates: x = bsp x + ox, y = oy - bsp y (so y grows "down", like the rest of the script), z = bsp z.
 """
 import argparse, json, math, re, shutil, struct, subprocess, sys
@@ -13,7 +18,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1]                 # this mod (templates are read from here)
+OUT = ROOT                                                 # where the map is written: this mod, or a map pack (--pack)
 SKY_COLOR = (150, 176, 205)
 INVISIBLE = {'aaatrigger', 'clip', 'null', 'origin', 'hint', 'skip', 'bevel'}
 SOLID_ENTS = {'func_wall', 'func_breakable', 'func_door', 'func_door_rotating', 'func_button', 'func_pushable'}
@@ -786,19 +792,39 @@ def draw_radar(areas, ox, oy, scale, size, path, factor=1):   # factor 4 = the b
     img.resize(size, Image.LANCZOS).save(path)
 
 
-def add_song(name):
-    base = ROOT / 'data' / 'counter-strike' / 'counter-strike.json'
-    chart = json.loads(base.read_text())
-    chart['song']['song'] = name
-    d = ROOT / 'data' / name
+CHART_SECTION = {'sectionNotes': [], 'sectionBeats': 4, 'typeOfSection': 0, 'mustHitSection': True, 'gfSection': False, 'bpm': 120,
+                 'changeBPM': False, 'altAnim': False}
+
+
+def make_chart(name):                                          # an empty chart: the "song" is only a way to start the map
+    return {'song': {'song': name, 'notes': [dict(CHART_SECTION) for _ in range(120)], 'events': [], 'bpm': 120, 'needsVoices': False,
+                     'speed': 1, 'offset': 0, 'player1': 'bf', 'player2': 'bf', 'gfVersion': 'gf', 'stage': 'bl', 'arrowSkin': '',
+                     'splashSkin': '', 'validScore': False}}
+
+
+def add_song(name, title=None):
+    d = OUT / 'data' / name
     d.mkdir(parents=True, exist_ok=True)
-    (d / f'{name}.json').write_text(json.dumps(chart))
-    (d / 'script.lua').write_text("-- the game itself lives in one place; maps/%s/ is picked by the song name\n"
-                                  "addLuaScript('data/counter-strike/script')\n" % name)
-    (ROOT / 'songs' / name).mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(ROOT / 'songs' / 'counter-strike' / 'Inst.ogg', ROOT / 'songs' / name / 'Inst.ogg')
-    week = ROOT / 'weeks' / 'cs.json'
-    w = json.loads(week.read_text())
+    (d / f'{name}.json').write_text(json.dumps(make_chart(name)))
+    (OUT / 'songs' / name).mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ROOT / 'songs' / 'counter-strike' / 'Inst.ogg', OUT / 'songs' / name / 'Inst.ogg')
+    if OUT == ROOT:                                            # this mod's own scripts/ folder loads the game for every song
+        week = ROOT / 'weeks' / 'cs.json'
+        w = json.loads(week.read_text())
+    else:                                                      # a map pack starts the game from its song's script
+        shutil.copyfile(Path(__file__).with_name('map_pack_loader.lua'), d / 'script.lua')
+        (OUT / 'stages').mkdir(exist_ok=True)                  # the chart's blank stage; a pack has to bring its own
+        if not (OUT / 'stages' / 'bl.json').exists():
+            shutil.copyfile(ROOT / 'stages' / 'bl.json', OUT / 'stages' / 'bl.json')
+        pack = OUT / 'pack.json'
+        if not pack.exists():
+            pack.write_text(json.dumps({'name': title or OUT.name, 'description': 'Counter-Strike maps. Needs the Counter-Strike mod.',
+                                        'restart': False, 'runsGlobally': True, 'color': [255, 120, 40]}, indent=1))
+        (OUT / 'weeks').mkdir(exist_ok=True)
+        week = OUT / 'weeks' / f'{OUT.name}.json'
+        w = json.loads(week.read_text()) if week.exists() else {
+            'storyName': title or OUT.name, 'hideFreeplay': False, 'weekBackground': 'black', 'startUnlocked': True,
+            'weekCharacters': ['', '', ''], 'hideStoryMode': True, 'weekName': title or OUT.name, 'difficulties': 'Normal', 'songs': []}
     if name not in [s[0] for s in w['songs']]:
         w['songs'].append([name, 'face', [200, 170, 110]])
     week.write_text(json.dumps(w, indent=1))
@@ -819,8 +845,15 @@ def main():
     ap.add_argument('--world-only', action='store_true', help='only rewrite maps/<name>/world.txt (collision, nav, ladders...), not the textures')
     ap.add_argument('--graphics-only', action='store_true', help='rewrite only the textures, lightmap and mesh.txt, and add the @breakables section to world.txt (keeps a hand-edited world.txt)')
     ap.add_argument('--pages', type=int, default=3, help='maximum texture pages (default 3)')
+    ap.add_argument('--pack', help='write a map pack (a mod folder of its own, e.g. mods/MyMapPack) instead of adding the map to this mod')
+    ap.add_argument('--title', help='with --pack: the pack\'s display name (default: the folder name)')
     args = ap.parse_args()
+    global OUT
     name = re.sub(r'[^a-z0-9_]', '_', (args.name or Path(args.bsp).stem).lower())
+    if args.pack:
+        OUT = Path(args.pack).resolve()
+        if (ROOT / 'maps' / name / 'world.txt').exists() and OUT != ROOT:
+            sys.exit(f'The Counter-Strike mod already has a map called "{name}", and it would always win over yours. Pick another name with --name.')
     nav = Path(args.nav) if args.nav else Path(args.bsp).with_suffix('.nav')
     if not nav.exists():
         sys.exit(f'No nav mesh at {nav}. Pass --nav. (CS writes one when you add a bot to the map.)')
@@ -832,11 +865,11 @@ def main():
     ox, oy = 64 - x0, y1 + 64                                  # every port coordinate is positive
     if args.world_only:
         w, h = x1 + ox, oy - y0
-        sites, mode = write_world(bsp, areas, ox, oy, ROOT / 'maps' / name / 'world.txt', 230 / max(w, h))
+        sites, mode = write_world(bsp, areas, ox, oy, OUT / 'maps' / name / 'world.txt', 230 / max(w, h))
         print(f'{name}: world.txt rewritten ({mode})')
         return
-    (ROOT / 'maps' / name).mkdir(parents=True, exist_ok=True)
-    img = ROOT / 'images' / 'maps' / name
+    (OUT / 'maps' / name).mkdir(parents=True, exist_ok=True)
+    img = OUT / 'images' / 'maps' / name
     img.mkdir(parents=True, exist_ok=True)
 
     print('geometry and lightmaps')
@@ -857,19 +890,19 @@ def main():
     out = [f'{skyc} {len(atlases)} {len(meshes)} {1 if lmpage is not None else 0}']
     for m in meshes:                                           # kind 0: plain, 1: lit (texture x overbright, then the lightmap layer)
         out += [f"{m['tex']} {len(m['v']) // 7} {len(m['i'])} {m['door']} {m['kind']}", ' '.join(num(x) for x in m['v']), ' '.join(map(str, m['i']))]
-    (ROOT / 'maps' / name / 'mesh.txt').write_text('\n'.join(out) + '\n')
+    (OUT / 'maps' / name / 'mesh.txt').write_text('\n'.join(out) + '\n')
 
     if args.graphics_only:
-        print(f'{name}: textures, lightmap and mesh.txt rewritten; {patch_breakables(bsp, ox, oy, ROOT / "maps" / name / "world.txt")}; radar and song left alone')
+        print(f'{name}: textures, lightmap and mesh.txt rewritten; {patch_breakables(bsp, ox, oy, OUT / "maps" / name / "world.txt")}; radar and song left alone')
         return
     print('collision, spawns, bomb sites, bot navigation')
     w, h = x1 + ox, oy - y0
     scale = 230 / max(w, h)
-    sites, mode = write_world(bsp, areas, ox, oy, ROOT / 'maps' / name / 'world.txt', scale)
+    sites, mode = write_world(bsp, areas, ox, oy, OUT / 'maps' / name / 'world.txt', scale)
     draw_radar(areas, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar.png')
     draw_radar(areas, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar_hi.png', 4)
-    add_song(name)
-    print(f'done: song "{name}" added. Mode: {mode}. Bomb sites: {", ".join(s[0] for s in sites) or "none"}; {len(areas)} nav areas.')
+    add_song(name, args.title)
+    print(f'done: song "{name}" added{" to the pack " + OUT.name if OUT != ROOT else ""}. Mode: {mode}. Bomb sites: {", ".join(s[0] for s in sites) or "none"}; {len(areas)} nav areas.')
     wads = re.search(r'"wad" "([^"]*)"', bsp.raw(0).decode('latin1'))
     if wads and missing:
         have = {Path(w).name.lower() for w in args.wad}
