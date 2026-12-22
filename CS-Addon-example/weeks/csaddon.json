@@ -11,15 +11,5 @@
  "hideStoryMode": true,
  "weekName": "csaddon",
  "difficulties": "Normal",
- "songs": [
-  [
-   "test_italy",
-   "hlmod-pixel",
-   [
-    200,
-    170,
-    110
-   ]
-  ]
- ]
+ "songs": []
 }

@@ -10,6 +10,14 @@ pack yet gets Psych Online's normal "Do you want to download this mod?" prompt, 
 Everyone playing needs the **Counter-Strike** mod installed too. A map pack only contains maps. The game itself stays in
 the Counter-Strike mod.
 
+## The easy way: GoldSrc Studio
+
+Run **GoldSrc Studio** (the app, or `python dev-tools/studio.py`). Pick your addon folder (or press **New addon…**), press **Add maps…**,
+pick your `.bsp`, press **Convert and install**. It finds the `.nav` and the textures (`.wad` files) by itself, asks only when something is
+missing (no `.nav`: convert without bots or pick one; missing textures: point it at the `.wad`; several week files: which one), and adds
+the map to the right week file. **Installed maps & sharing** removes maps again and makes the zip for you. Everything below is what it
+does for you, and what to do by hand.
+
 ---
 
 ## 1. What you need
@@ -23,19 +31,22 @@ the Counter-Strike mod.
 
 ## 2. Make the pack
 
-Open a terminal and run the converter that comes with the Counter-Strike mod:
+From a terminal (the window does the same):
 
 ```
-python dev-tools/bsp2port.py yourmap.bsp --wad halflife.wad --wad cs_dust.wad --name my_map --pack MyMapPack
+python dev-tools/studio.py map add yourmap.bsp --mod MyMapPack --name my_map --wad-dir <folder with the .wad files>
 ```
 
-- `--wad` : once for every WAD the map needs.
+- `--mod` : your addon's folder (make it first with `python dev-tools/studio.py addon new MyMapPack --parent <Psych Online>/mods`).
+  Pick something short without spaces or dots.
+- `--wad-dir` : a folder with the `.wad` files (repeat for several). It also looks next to the map and in the Steam game folders.
+  `--wad file.wad` names one file.
 - `--name` : the map's name. **Lowercase letters, digits and `_` only**, and it must not be the name of a map that already comes
-  with the Counter-Strike mod (the converter refuses those, because the built-in one would always win).
-- `--pack` : the folder to create. This is your mod's folder name. Pick something short without spaces or dots.
-- Optional: `--title "Nice Name"` is how the pack shows up in the Mods menu. `--nav other.nav` if the `.nav` isn't beside the `.bsp`.
+  with the Counter-Strike mod (it refuses those, because the built-in one would always win).
+- `--nav other.nav` if the `.nav` isn't beside the `.bsp`, `--no-nav` for a map without bots. `--week file.json` picks the week file
+  when the addon has more than one.
 
-Run it again with another `.bsp` and the same `--pack` folder to put more maps in the same pack.
+Run it again with another `.bsp` and the same `--mod` folder to put more maps in the same addon.
 
 The converter prints the game mode it detected (bomb, hostage or elimination; VIP maps load but have no VIP rules) and, if textures were missing, which WAD to
 add. When it finishes you have this folder, a complete Psych Online mod:
@@ -45,8 +56,7 @@ MyMapPack/
   pack.json                       the mod's name; "runsGlobally": true
   weeks/MyMapPack.json            puts the map in Freeplay and the room's song list
   data/my_map/my_map.json         an empty chart. The "song" is only the way a map gets started
-  data/my_map/script.lua          the loader: finds the Counter-Strike mod and starts the game (the same file for every map)
-  songs/my_map/Inst.ogg           silence
+  data/my_map/load-cs.lua         the loader: finds the Counter-Strike mod and starts the game (the same file for every map)
   stages/bl.json                  the blank stage the chart asks for
   maps/my_map/world.txt           collision, spawns, bomb sites, bot navigation
   maps/my_map/mesh.txt            what you see
@@ -120,15 +130,15 @@ colour) and water physics.
 
 ## 6. Good to know
 
-- **Trust.** A pack contains one script, `data/<map>/script.lua`, and it runs on every player's computer inside Psych Online's
+- **Trust.** A pack contains one script, `data/<map>/load-cs.lua`, and it runs on every player's computer inside Psych Online's
   script sandbox, like any other mod's. For packs from the converter it is **always the same file**
   (`dev-tools/map_pack_loader.lua`). A pack with any other `.lua` or `.hx` file in it, or a different loader, is doing
   something extra: only download those from people you trust.
 - **Your pack is global.** `pack.json` says `"runsGlobally": true`, which is how the game finds the map's files while it
   runs the Counter-Strike mod. Anything else you put in the pack (menu pictures, sounds, characters) is visible to every other mod too.
-- **A map from the Counter-Strike mod as a pack:** copy `maps/<name>/`, `images/maps/<name>/`, `data/<name>/`, `songs/<name>/` into a new
-  folder, add `pack.json`, `stages/bl.json`, a week file and `data/<name>/script.lua` from `dev-tools/map_pack_loader.lua`.
-  Running the converter on the original `.bsp` with `--pack` does all of that for you.
+- **A map from the Counter-Strike mod as a pack:** copy `maps/<name>/`, `images/maps/<name>/`, `data/<name>/` into a new
+  folder, add `pack.json`, `stages/bl.json`, a week file and `data/<name>/load-cs.lua` from `dev-tools/map_pack_loader.lua`.
+  Converting the original `.bsp` into the addon with GoldSrc Studio does all of that for you.
 - **Freeplay icon:** the converter uses the default face. To use your own, add `images/icons/icon-<name>.png` to the pack
   and put `<name>` in `weeks/<pack>.json` where it says `"face"`.
 - **Size:** a typical map pack is 1 to 10 MB.

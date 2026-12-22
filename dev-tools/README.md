@@ -1,12 +1,32 @@
+# GoldSrc Studio
+
+`studio.py` is the one tool for everything here: a window for people making addons, and the same functions on the command line for
+development. The other scripts in this folder (`bsp2port.py`, `bake_*.py`...) are its parts; you can still run them directly.
+
+    python dev-tools/studio.py                                    the window
+    python dev-tools/studio.py map add my_map.bsp --mod mods/MyAddon [--nav f.nav | --no-nav] [--wad-dir DIR]
+    python dev-tools/studio.py map list | map remove NAME
+    python dev-tools/studio.py addon new MyAddon --parent mods/   | addon zip --mod mods/MyAddon --url https://...
+    python dev-tools/studio.py task list                          import-assets, bake-all, make-radars, convert-folder ...
+    python dev-tools/studio.py doctor                             what is installed
+
+Needs `pip install numpy pillow` (and tkinter for the window: on Debian/Ubuntu `sudo apt install python3-tk`). With no `--mod` the
+Counter-Strike mod next to dev-tools is used. **First setup for the model bakers:** `task run import-assets --param cstrike=<your
+Counter-Strike 1.6 cstrike folder>` (replaces the old PowerShell scripts), then `task run bake-all`.
+
+The app finds the map's `.nav` next to the `.bsp` (the window asks what to do when there is none: convert without bots, or pick one),
+looks for the `.wad` texture files beside the map and in the usual Steam folders, finds the mod's week file (asks which when there are
+several), and writes the map, the chart, the loader and the Freeplay entry. `studio.py` exits 0 when fine, 1 on an error, 2 when it needs
+an answer it cannot ask for.
+
+**Stand-alone app for players:** `python dev-tools/build_app.py` (needs `pip install pyinstaller`) makes a Windows exe / macOS app / Linux
+binary, on whichever system you run it. PyInstaller does not cross-compile, so build on each system (a GitHub Actions matrix does this).
+
+---
+
 # Asset tools
 
 These read assets from your own Counter-Strike 1.6 installation.
-
-## 1. Copy the models (PowerShell)
-
-```powershell
-.\dev-tools\prepare_goldsrc_assets.ps1 -SourceCstrikePath 'C:\Games\Counter-Strike\cstrike'
-```
 
 ## 2. Bake the animation data
 
@@ -28,18 +48,12 @@ The players and weapons are 3D meshes, baked by the tools below.
 PATH is needed for new sounds, read from `cstrike/sound/weapons/`. Existing
 `.ogg` files are left alone.
 
-## Converting the other sounds (PowerShell)
-
-```powershell
-.\dev-tools\convert_goldsrc_audio.ps1 -SourceCstrikePath 'C:\Games\Counter-Strike\cstrike'
-```
-
 ## Converting maps
 
     python dev-tools/bsp2port.py de_dust2.bsp --wad cs_dust.wad --wad halflife.wad [--nav de_dust2.nav]
-    python dev-tools/convert_all.py <folder with .bsp/.nav> <folder with .wad> [map names]
+    python dev-tools/studio.py task run convert-folder --param folder=<maps> --param wads=<wad folder>
 
-`convert_all.py` converts every BSP below a folder with every WAD in another and writes `wads_needed.txt`. The game mode is read from
+The `convert-folder` task converts every BSP below a folder. The game mode is read from
 the map's entities: bomb sites (de_), hostages + rescue zones (cs_), otherwise elimination (as_oilrig) or, for a map that is not a CS map at all, sandbox.
 The `.nav` is optional: without it the map converts without bots and the radar is drawn from the floor geometry. Spawns: `info_player_deathmatch` = T, `info_player_start` = CT; maps without a proper set of both have their spawn points split between the teams (see `MAP_PACKS.md`).
 

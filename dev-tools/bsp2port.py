@@ -20,6 +20,19 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1] / 'Counter-Strike'                 # this mod (templates are read from here)
 OUT = ROOT                                                 # where the map is written: this mod, or a map pack (--pack)
+HERE = Path(__file__).resolve().parent                     # the loader script, icons... that come with the tools
+
+
+def _fail(msg):
+    raise ConvertError(msg)
+
+
+class ConvertError(Exception):
+    """Something the person converting can fix (a wrong file, a name that is taken...). The message says what."""
+
+
+LOG = print                                                # convert() points this at the caller's log (the GUI's log pane, say)
+
 SKY_COLOR = (150, 176, 205)
 INVISIBLE = {'aaatrigger', 'clip', 'null', 'origin', 'hint', 'skip', 'bevel'}
 SOLID_ENTS = {'func_wall', 'func_breakable', 'func_door', 'func_door_rotating', 'func_button', 'func_pushable'}
@@ -33,7 +46,7 @@ class Bsp:
     def __init__(self, path):
         self.d = d = Path(path).read_bytes()
         if struct.unpack_from('<i', d)[0] != 30:
-            sys.exit(f'{path} is not a GoldSrc (version 30) BSP')
+            _fail(f'{path} is not a GoldSrc (version 30) BSP')
         self.lumps = [struct.unpack_from('<ii', d, 4 + 8 * i) for i in range(15)]
         ent = self.raw(0).decode('latin1')
         self.entities = [dict(re.findall(r'"([^"]*)"\s+"([^"]*)"', b)) for b in re.findall(r'\{(.*?)\}', ent, re.S)]
@@ -78,7 +91,7 @@ def read_wad(path):
     d = Path(path).read_bytes()
     magic, n, diroff = struct.unpack_from('<4sii', d)
     if magic != b'WAD3':
-        sys.exit(f'{path} is not a WAD3 file')
+        _fail(f'{path} is not a WAD3 file')
     out = {}
     for i in range(n):
         pos, _, _, kind = struct.unpack_from('<3iB', d, diroff + 32 * i)
@@ -292,7 +305,7 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
             entries.append(tuple(f.size(dens[i])))
     best = best_side(entries, (1024, 2048, 4096), max_pages)
     if best is None:
-        sys.exit('the textures do not fit the texture pages; raise --pages')
+        _fail('the textures do not fit the texture pages; raise --pages')
     _, side, places, pages = best
     heights = [0] * pages
     for (w, h), (pg, x, y) in zip(entries, places):
@@ -318,7 +331,7 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
     if lm_entries:
         best = best_side(lm_entries, (512, 1024, 2048, 4096), 1)
         if best is None:
-            sys.exit('the lightmaps do not fit one page')
+            _fail('the lightmaps do not fit one page')
         _, lside, lplaces, _ = best
         lheight = min(lside, (max(y + h for (w, h), (_, x, y) in zip(lm_entries, lplaces)) + 3) // 4 * 4)
         lmpage = np.zeros((lheight, lside, 3), np.uint8)
@@ -385,7 +398,7 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
         for k in range(1, len(pts) - 1):
             idx.extend((base, base + k, base + k + 1))
     chunks = sorted(buffers.items(), key=lambda kv: (kv[0][2], kv[0][0], kv[0][1]))
-    print(f'  {len(faces)} faces, texture page(s) {side}x{heights}, lightmap {"%dx%d" % lmsize if lmpage is not None else "none"}')
+    LOG(f'  {len(faces)} faces, texture page(s) {side}x{heights}, lightmap {"%dx%d" % lmsize if lmpage is not None else "none"}')
     return atlases, lmpage, chunks, sky_chunks
 
 
@@ -411,10 +424,10 @@ def read_nav(path):
         return v if len(v) > 1 else v[0]
 
     if get('I') != 0xFEEDFACE:
-        sys.exit(f'{path} is not a nav mesh')
+        _fail(f'{path} is not a nav mesh')
     version = get('I')
     if version != 5:
-        sys.exit(f'nav version {version} is not supported (CS 1.6 writes version 5)')
+        _fail(f'nav version {version} is not supported (CS 1.6 writes version 5)')
     get('I')
     places = []
     for _ in range(get('H')):
@@ -929,32 +942,70 @@ def make_chart(name):                                          # an empty chart:
                      'splashSkin': '', 'validScore': False}}
 
 
-def add_song(name, title=None):
+BLANK_STAGE = {'directory': '', 'defaultZoom': 1, 'isPixelStage': False, 'boyfriend': [770, 100], 'girlfriend': [400, 130], 'opponent': [100, 100],
+               'hide_girlfriend': True, 'camera_boyfriend': [0, 0], 'camera_opponent': [0, 0], 'camera_girlfriend': [0, 0], 'camera_speed': 1}
+LOADER_HEADER = '-- DO NOT DELETE. This loads the actual game of Counter-Strike.\n\n'
+
+
+def is_game_mod(path):
+    """The Counter-Strike mod itself (it has the game script) as opposed to an addon, a mod that only brings content."""
+    return (Path(path) / 'scripts' / 'counter-strike.lua').exists()
+
+
+def list_weeks(mod):
+    """The week files of a mod folder (these are what put songs in Freeplay)."""
+    return sorted((Path(mod) / 'weeks').glob('*.json'))
+
+
+class NeedsChoice(ConvertError):
+    """More than one week file: the caller has to say which one the map goes in (options: the file names)."""
+    def __init__(self, options):
+        super().__init__('This mod has several week files (' + ', '.join(options) + '). Say which one the map goes in.')
+        self.options = options
+
+
+def add_song(name, title=None, week=None):
+    """Everything a map needs besides its own files: the empty chart (a "song" is only the way a map gets started), the freeplay entry
+    and, in an addon, the loader that starts the Counter-Strike mod's game script."""
     d = OUT / 'data' / name
     d.mkdir(parents=True, exist_ok=True)
     (d / f'{name}.json').write_text(json.dumps(make_chart(name)))
-    (OUT / 'songs' / name).mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(Path(__file__).with_name('silence.ogg'), OUT / 'songs' / name / 'Inst.ogg')
-    if OUT == ROOT:                                            # this mod's own scripts/ folder loads the game for every song
-        week = ROOT / 'weeks' / 'cs.json'
-        w = json.loads(week.read_text())
-    else:                                                      # a map pack starts the game from its song's script
-        shutil.copyfile(Path(__file__).with_name('map_pack_loader.lua'), d / 'script.lua')
-        (OUT / 'stages').mkdir(exist_ok=True)                  # the chart's blank stage; a pack has to bring its own
+    game = is_game_mod(OUT)
+    weeks = list_weeks(OUT)
+    if week:
+        week = OUT / 'weeks' / (Path(week).name if str(week).endswith('.json') else f'{week}.json')
+        if not week.exists():
+            _fail(f'There is no week file {week.name} in {OUT.name}/weeks.')
+    elif len(weeks) > 1:
+        raise NeedsChoice([w.name for w in weeks])
+    elif weeks:
+        week = weeks[0]
+    if not game:                                               # an addon starts the game from its song's script
+        (d / 'script.lua').unlink(missing_ok=True)             # (what older converters called the loader)
+        (d / 'load-cs.lua').write_text(LOADER_HEADER + (HERE / 'map_pack_loader.lua').read_text())
+        (OUT / 'stages').mkdir(exist_ok=True)                  # the chart's blank stage; an addon has to bring its own
         if not (OUT / 'stages' / 'bl.json').exists():
-            shutil.copyfile(ROOT / 'stages' / 'bl.json', OUT / 'stages' / 'bl.json')
+            (OUT / 'stages' / 'bl.json').write_text(json.dumps(BLANK_STAGE, indent=1))
         pack = OUT / 'pack.json'
         if not pack.exists():
-            pack.write_text(json.dumps({'name': title or OUT.name, 'description': 'Counter-Strike maps. Needs the Counter-Strike mod.',
+            pack.write_text(json.dumps({'name': title or OUT.name, 'description': 'Counter-Strike addon. Needs the Counter-Strike mod.',
                                         'restart': False, 'runsGlobally': True, 'color': [255, 120, 40]}, indent=1))
+        icon = OUT / 'images' / 'icons' / 'icon-hlmod-pixel.png'
+        if not icon.exists() and (HERE / 'icon-hlmod.png').exists():
+            icon.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(HERE / 'icon-hlmod.png', icon)
+    if week is None:                                           # a new addon: its first week file
         (OUT / 'weeks').mkdir(exist_ok=True)
-        week = OUT / 'weeks' / f'{OUT.name}.json'
-        w = json.loads(week.read_text()) if week.exists() else {
-            'storyName': title or OUT.name, 'hideFreeplay': False, 'weekBackground': 'black', 'startUnlocked': True,
-            'weekCharacters': ['', '', ''], 'hideStoryMode': True, 'weekName': title or OUT.name, 'difficulties': 'Normal', 'songs': []}
+        week = OUT / 'weeks' / ((re.sub(r'[^a-z0-9_-]', '', OUT.name.lower()) or 'maps') + '.json')
+        w = {'storyName': title or OUT.name, 'hideFreeplay': False, 'weekBackground': 'black', 'startUnlocked': True,
+             'weekCharacters': ['', '', ''], 'hideStoryMode': True, 'weekName': re.sub(r'[^a-z0-9_-]', '', OUT.name.lower()) or 'maps',
+             'difficulties': 'Normal', 'songs': []}
+    else:
+        w = json.loads(week.read_text())
     if name not in [s[0] for s in w['songs']]:
-        w['songs'].append([name, 'face', [200, 170, 110]])
+        w['songs'].append([name, 'cstrike-pixel' if game else 'hlmod-pixel', [200, 170, 110]])
     week.write_text(json.dumps(w, indent=1))
+    return week
 
 
 def save_png(arr, path):
@@ -963,46 +1014,78 @@ def save_png(arr, path):
         subprocess.run(['pngquant', '--force', '--skip-if-larger', '--ext', '.png', '256', str(path)])
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('bsp')
-    ap.add_argument('--wad', action='append', default=[], help='texture WAD (repeat for several)')
-    ap.add_argument('--nav', help='nav mesh (default: next to the bsp)')
-    ap.add_argument('--name', help='map name (default: the bsp file name)')
-    ap.add_argument('--world-only', action='store_true', help='only rewrite maps/<name>/world.txt (collision, nav, ladders...), not the textures')
-    ap.add_argument('--graphics-only', action='store_true', help='rewrite only the textures, lightmap and mesh.txt, and add the @breakables section to world.txt (keeps a hand-edited world.txt)')
-    ap.add_argument('--pages', type=int, default=3, help='maximum texture pages (default 3)')
-    ap.add_argument('--pack', help='write a map pack (a mod folder of its own, e.g. mods/MyMapPack) instead of adding the map to this mod')
-    ap.add_argument('--title', help='with --pack: the pack\'s display name (default: the folder name)')
-    args = ap.parse_args()
-    global OUT
-    name = re.sub(r'[^a-z0-9_]', '_', (args.name or Path(args.bsp).stem).lower())
-    if args.pack:
-        OUT = Path(args.pack).resolve()
-        if (ROOT / 'maps' / name / 'world.txt').exists() and OUT != ROOT:
-            sys.exit(f'The Counter-Strike mod already has a map called "{name}", and it would always win over yours. Pick another name with --name.')
-    nav = Path(args.nav) if args.nav else Path(args.bsp).with_suffix('.nav')
-    if args.nav and not nav.exists():
-        sys.exit(f'No nav mesh at {nav}.')
+def bsp_wads(path):
+    """The WAD files a map asks for (from the worldspawn's "wad" key), lower case, without folders."""
+    m = re.search(r'"wad"\s+"([^"]*)"', Bsp(path).raw(0).decode('latin1'))
+    return [re.split(r'[\\/]', w)[-1].lower() for w in (m.group(1).split(';') if m else []) if w.strip()]
 
-    bsp = Bsp(args.bsp)
-    textures, missing = load_textures(bsp, args.wad)
+
+def inspect_bsp(path):
+    """A quick look at a map before converting it: what the entities say it is."""
+    bsp = Bsp(path)
+    classes = [e.get('classname', '') for e in bsp.entities]
+    spawns, cs = spawn_rows(bsp, 0, 0)
+    sites = sum(1 for c in classes if c == 'func_bomb_target' or c == 'info_bomb_target')
+    hostages = sum(1 for c in classes if c == 'hostage_entity')
+    kind = 'bomb defusal' if sites else 'hostage rescue' if hostages else 'elimination' if cs else 'sandbox (not a CS map)'
+    return dict(wads=bsp_wads(path), spawns=len(spawns), cs_spawns=cs, bomb_sites=sites, hostages=hostages, mode=kind,
+                doors=sum(1 for c in classes if c in DOOR_ENTS), breakables=classes.count('func_breakable'), name=Path(path).stem)
+
+
+def clean_name(text):
+    return re.sub(r'[^a-z0-9_]', '_', str(text).lower()).strip('_') or 'map'
+
+
+def convert(bsp_path, name=None, wads=(), nav=None, out=None, title=None, pages=3, world_only=False, graphics_only=False,
+            week=None, game_root=None, log=None):
+    """Convert one map into the mod folder `out` (default: this repo's Counter-Strike mod). The same thing the command line does.
+    nav: a .nav path, or None to look next to the .bsp (no file: the map works without bots). Raises ConvertError for anything the person
+    can fix. Returns a dict: name, mode, sites, nav_areas, missing_textures, wads_missing."""
+    global OUT, LOG, ROOT
+    old = OUT, LOG, ROOT
+    OUT = Path(out).resolve() if out else ROOT
+    if game_root:
+        ROOT = Path(game_root).resolve()
+    if log:
+        LOG = log
+    try:
+        return _convert(Path(bsp_path), clean_name(name or Path(bsp_path).stem), list(wads), nav, title, pages, world_only, graphics_only, week)
+    finally:
+        OUT, LOG, ROOT = old
+
+
+def _convert(bsp_path, name, wads, nav, title, pages, world_only, graphics_only, week):
+    if not bsp_path.exists():
+        _fail(f'{bsp_path} does not exist.')
+    if OUT != ROOT and (ROOT / 'maps' / name / 'world.txt').exists():
+        _fail(f'The Counter-Strike mod already has a map called "{name}", and it would always win over yours. Pick another name.')
+    nav = Path(nav) if nav else bsp_path.with_suffix('.nav')
+    explicit_nav = nav != bsp_path.with_suffix('.nav')
+    if explicit_nav and not nav.exists():
+        _fail(f'No nav mesh at {nav}.')
+
+    bsp = Bsp(bsp_path)
+    textures, missing = load_textures(bsp, wads)
     areas = read_nav(nav) if nav.exists() else []
     if not areas:
-        print(f'no nav mesh at {nav.name}: the map works without bots (add one with --nav to give it bot navigation)')
+        LOG(f'no nav mesh at {nav.name}: the map works without bots (add one with --nav to give it bot navigation)')
     x0, y0, _, x1, y1, _ = bsp.models[0][:6]
     ox, oy = 64 - x0, y1 + 64                                  # every port coordinate is positive
-    if args.world_only:
+    result = dict(name=name, nav_areas=len(areas), missing_textures=sorted(missing), wads_missing=[], mode=None, sites=[], out=OUT)
+    if world_only:
         w, h = x1 + ox, oy - y0
         sites, mode = write_world(bsp, areas, ox, oy, OUT / 'maps' / name / 'world.txt', 230 / max(w, h))
-        print(f'{name}: world.txt rewritten ({mode})')
-        return
+        LOG(f'{name}: world.txt rewritten ({mode})')
+        result.update(mode=mode, sites=[s[0] for s in sites])
+        return result
+    if not graphics_only and not week and len(list_weeks(OUT)) > 1:     # (before the slow part)
+        raise NeedsChoice([w.name for w in list_weeks(OUT)])
     (OUT / 'maps' / name).mkdir(parents=True, exist_ok=True)
     img = OUT / 'images' / 'maps' / name
     img.mkdir(parents=True, exist_ok=True)
 
-    print('geometry and lightmaps')
-    atlases, lmpage, buffers, sky = build_mesh(bsp, textures, ox, oy, args.pages)
+    LOG('geometry and lightmaps')
+    atlases, lmpage, buffers, sky = build_mesh(bsp, textures, ox, oy, pages)
     for old in img.glob('atlas*.png'):                         # pages of an earlier conversion
         old.unlink()
     for i, atlas in enumerate(atlases):
@@ -1021,27 +1104,46 @@ def main():
         out += [f"{m['tex']} {len(m['v']) // 7} {len(m['i'])} {m['door']} {m['kind']}", ' '.join(num(x) for x in m['v']), ' '.join(map(str, m['i']))]
     (OUT / 'maps' / name / 'mesh.txt').write_text('\n'.join(out) + '\n')
 
-    if args.graphics_only:
-        print(f'{name}: textures, lightmap and mesh.txt rewritten; {patch_breakables(bsp, ox, oy, OUT / "maps" / name / "world.txt")}; radar and song left alone')
-        return
-    print('collision, spawns, bomb sites, bot navigation')
+    if graphics_only:
+        LOG(f'{name}: textures, lightmap and mesh.txt rewritten; {patch_breakables(bsp, ox, oy, OUT / "maps" / name / "world.txt")}; radar and song left alone')
+        return result
+    LOG('collision, spawns, bomb sites, bot navigation')
     w, h = x1 + ox, oy - y0
     scale = 230 / max(w, h)
     sites, mode = write_world(bsp, areas, ox, oy, OUT / 'maps' / name / 'world.txt', scale)
     ra = radar_areas(bsp, areas)
     draw_radar(ra, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar.png')
     draw_radar(ra, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar_hi.png', 4)
-    add_song(name, args.title)
-    print(f'done: song "{name}" added{" to the pack " + OUT.name if OUT != ROOT else ""}. Mode: {mode}. Bomb sites: {", ".join(s[0] for s in sites) or "none"}; {len(areas) or 'no'} nav areas{'' if areas else ' (bots off)'}.')
-    wads = re.search(r'"wad" "([^"]*)"', bsp.raw(0).decode('latin1'))
-    if wads and missing:
-        have = {Path(w).name.lower() for w in args.wad}
-        need = [re.split(r'[\\/]', w)[-1].lower() for w in wads.group(1).split(';') if w]
-        absent = [w for w in need if w and w not in have]
-        print('WADS_MISSING: ' + ','.join(absent))
+    wk = add_song(name, title, week)
+    LOG(f'done: "{name}" added to {OUT.name} ({wk.name}). Mode: {mode}. Bomb sites: {", ".join(s[0] for s in sites) or "none"}; {len(areas) or "no"} nav areas{"" if areas else " (bots off)"}.')
+    result.update(mode=mode, sites=[s[0] for s in sites], week=wk.name)
+    have = {Path(w).name.lower() for w in wads}
+    result['wads_missing'] = [w for w in bsp_wads(bsp_path) if w not in have] if missing else []
+    if result['wads_missing']:
+        LOG('WADS_MISSING: ' + ','.join(result['wads_missing']))
     if missing:
-        print('Textures not found (flat colour used): ' + ', '.join(sorted(missing)))
-        print('Pass the WAD that has them with --wad (usually valve/halflife.wad).')
+        LOG('Textures not found (flat colour used): ' + ', '.join(sorted(missing)))
+        LOG('Pass the WAD that has them (usually valve/halflife.wad).')
+    return result
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('bsp')
+    ap.add_argument('--wad', action='append', default=[], help='texture WAD (repeat for several)')
+    ap.add_argument('--nav', help='nav mesh (default: next to the bsp)')
+    ap.add_argument('--name', help='map name (default: the bsp file name)')
+    ap.add_argument('--world-only', action='store_true', help='only rewrite maps/<name>/world.txt (collision, nav, ladders...), not the textures')
+    ap.add_argument('--graphics-only', action='store_true', help='rewrite only the textures, lightmap and mesh.txt, and add the @breakables section to world.txt (keeps a hand-edited world.txt)')
+    ap.add_argument('--pages', type=int, default=3, help='maximum texture pages (default 3)')
+    ap.add_argument('--pack', help='write into this mod folder (an addon) instead of the Counter-Strike mod')
+    ap.add_argument('--title', help='a new addon\'s display name (default: the folder name)')
+    ap.add_argument('--week', help='which week file of the mod the map goes in (when it has several)')
+    args = ap.parse_args()
+    try:
+        convert(args.bsp, args.name, args.wad, args.nav, args.pack, args.title, args.pages, args.world_only, args.graphics_only, args.week)
+    except ConvertError as e:
+        sys.exit(str(e))
 
 
 if __name__ == '__main__':
