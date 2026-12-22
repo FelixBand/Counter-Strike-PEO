@@ -806,31 +806,39 @@ local function ladderTick(s, dt, wantDuck, jump, hull, half, x, y, z)
         if not cand then return false end
         local dir = 0
         local li = s.ladderIn
-        if li then                                                  -- a human: walk into it facing it
-            if li.fw ~= 0 then
-                local fx, fy = cos(li.yaw), sin(li.yaw)
-                local into = -(fx * cand.nx + fy * cand.ny)           -- facing the ladder from the front
-                if into > 0.3 then dir = li.fw * (li.pitch > -0.35 and 1 or -1)
-                end
-            end
-            if fromTop then dir = -1 end
-        else
+        -- func_ladder brushes are climbable from either face. The exported side is only a
+        -- preferred normal (useful for bot/nav data), not a restriction on player approach.
+        local face = 1
+        if li and li.fw ~= 0 then
+            local facing = cos(li.yaw) * cand.nx + sin(li.yaw) * cand.ny
+            if facing > 0 then face = -1 end
+            local into = -(cos(li.yaw) * cand.nx * face + sin(li.yaw) * cand.ny * face)
+            if into > 0.3 then dir = li.fw * (li.pitch > -0.35 and 1 or -1) end
+        elseif not li then
             dir = s.ladderWant or 0
+            local side = (x - cand.cx) * cand.nx + (y - cand.cy) * cand.ny
+            if side < 0 then face = -1 end
         end
+        if fromTop then dir, face = -1, 1 end
         if dir == 0 then return false end
         L = cand
+        local nx, ny = L.nx * face, L.ny * face
+        s.ladderNX, s.ladderNY = nx, ny
         s.ladder, s.ladderDir, s.ladderLastZ, s.ladderStall = L, dir, nil, 0
         s.onGround, s.vx, s.vy, s.jumpVZ = false, 0, 0, 0
         if fromTop then z, x, y = L.topZ + half - 14, L.cx, L.cy end
         if fromTop or (x - L.cx) ^ 2 + (y - L.cy) ^ 2 < 60 * 60 then   -- hang on its face, as close to the wall as the hull allows
-            for d = 0, L.thin / 2 + 20 do
-                local ex, ey = L.cx + L.nx * d, L.cy + L.ny * d
+            for d = 0, L.thin / 2 + 32 do
+                local ex, ey = L.cx + nx * d, L.cy + ny * d
                 if free(hull, ex, ey, z) then x, y = ex, ey break end
             end
+            -- If the preferred face is obstructed, keep the player's actual approach
+            -- position; never snap them into the train/carriage collision hull.
         end
         if L.axis == 0 then y = max(L.y0, min(L.y1, y)) else x = max(L.x0, min(L.x1, x)) end
         feet = z - half
     end
+    local nx, ny = s.ladderNX or L.nx, s.ladderNY or L.ny
     local dir
     local li = s.ladderIn
     if li then
@@ -841,28 +849,16 @@ local function ladderTick(s, dt, wantDuck, jump, hull, half, x, y, z)
         dir = s.ladderWant or 0
     end
     if dir == nil or not touchLadder(x, y, feet, 28) then               -- let go (jump off, or slid out of reach)
-        if dir == nil then s.vx, s.vy, s.jumpVZ = L.nx * 270, L.ny * 270, 150 else s.vx, s.vy, s.jumpVZ = 0, 0, 0 end
-        s.ladder, s.ladderCool = nil, 0.45
+        if dir == nil then s.vx, s.vy, s.jumpVZ = nx * 270, ny * 270, 150 else s.vx, s.vy, s.jumpVZ = 0, 0, 0 end
+        s.ladder, s.ladderCool, s.ladderNX, s.ladderNY = nil, 0.45, nil, nil
         s.x, s.y, s.jumpZ = x, y, feet
         return false, true
     end
     s.ladderDir = dir ~= 0 and dir or s.ladderDir
-    local topZ = L.topZ or L.z1
-    local land = L.land
-    local rose = feet - (s.ladderLastZ or feet)
-    s.ladderLastZ = feet
-    s.ladderStall = (dir > 0 and rose < dt * CLIMB * 0.3) and (s.ladderStall or 0) + 1 or 0
-    if dir > 0 and (feet >= topZ - 12 or (s.ladderStall >= 3 and feet >= topZ - 90)) then   -- over the top
-        s.ladder, s.ladderCool = nil, 0.6
-        s.vx, s.vy, s.jumpVZ, s.onGround = -L.nx * 150, -L.ny * 150, 230, false
-        s.x, s.y, s.jumpZ = x, y, feet
-        if land then                                                  -- step out onto the platform
-            s.x, s.y, s.jumpZ, s.vx, s.vy, s.jumpVZ, s.onGround = land[1], land[2], land[3] + 1, 0, 0, 0, false
-        end
-        s.ladderStall = 0
-        return false, true
-    end
-    if free(hull, x - L.nx * 2, y - L.ny * 2, z) then x, y = x - L.nx * 2, y - L.ny * 2 end     -- keep hugging the wall
+    -- GoldSrc-style ladder exit: let normal movement and collision carry the player off the ladder.
+    -- The ladder ends when touchLadder() no longer finds it; gravity and the
+    -- ordinary hull collision then determine whether the player reaches the platform.
+    if free(hull, x - nx * 2, y - ny * 2, z) then x, y = x - nx * 2, y - ny * 2 end     -- keep hugging the wall
     local nx2, ny2, nz2 = flyMove(hull, x, y, z, 0, 0, dir * CLIMB * (wantDuck and 0.34 or 1), dt)
     if dir < 0 then
         local g = trace(hull, nx2, ny2, nz2, nx2, ny2, nz2 - 3)

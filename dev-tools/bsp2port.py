@@ -628,6 +628,16 @@ def ladder_rows(bsp, areas, index, ox, oy, box):
             rows.append((round(x0, 2), round(y0, 2), round(z0, 2), round(x1, 2), round(y1, 2), round(z1, 2), ax, side, 0, 0))
             continue
         if not best:
+            # A ladder can be valid even when no nav polygon touches its foot (common on
+            # train cars and narrow props). Keep it for player physics; bot areas are optional.
+            side = 1
+            for sd in (1, -1):
+                fx = cx + (sd * (thin / 2 + 22) if ax == 0 else 0)
+                fy = cy + (sd * (thin / 2 + 22) if ax == 1 else 0)
+                if point_contents(bsp, fx - ox, oy - fy, z0 + 40) == -1:
+                    side = sd
+                    break
+            rows.append((round(x0, 2), round(y0, 2), round(z0, 2), round(x1, 2), round(y1, 2), round(z1, 2), ax, side, 0, 0))
             continue
         _, side, bot = best
         top, td = None, 1e9
@@ -638,9 +648,10 @@ def ladder_rows(bsp, areas, index, ox, oy, box):
             d = math.hypot(px - cx, py - cy)
             if d < td and d <= 170:
                 top, td = i, d
-        if top is None:
-            continue
-        rows.append((round(x0, 2), round(y0, 2), round(z0, 2), round(x1, 2), round(y1, 2), round(z1, 2), ax, side, bot + 1, top + 1))
+        # Missing a top nav polygon must not remove a perfectly usable player ladder.
+        # A zero top index simply means bots have no nav link for this ladder.
+        rows.append((round(x0, 2), round(y0, 2), round(z0, 2), round(x1, 2), round(y1, 2), round(z1, 2), ax, side,
+                     bot + 1, (top + 1) if top is not None else 0))
     return rows
 
 
