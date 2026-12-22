@@ -279,8 +279,8 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
         m = e.get('model', '')
         if m.startswith('*') and e.get('classname') in DRAWN_ENTS:
             drawn.append((int(m[1:]), door_of.get(int(m[1:]), 0)))
-    faces, fdoor, sky, falpha = [], [], [], []
-    water, buried_faces = water_models(bsp), 0
+    faces, fdoor, sky, falpha, ftrans = [], [], [], [], []
+    water, buried_faces, trans = water_models(bsp), 0, render_models(bsp)
     for model, door in drawn:
         first, num = bsp.models[model][14], bsp.models[model][15]
         for f in bsp.faces[first:first + num]:
@@ -297,7 +297,10 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
             faces.append(Face(bsp, f, textures))
             fdoor.append(door)
             alpha = water[model][1] if model in water and name.startswith('!') else 255      # blended water surface
+            if model in trans:                                                             # glass and other see-through brush entities
+                alpha = trans[model]
             falpha.append(alpha)
+            ftrans.append(model in trans)
 
     masked = [f.tex.shape[2] == 4 and bool(f.tex[..., 3].min() < 255) for f in faces]
     lit = [has_lightmap(bsp, f) for f in faces]
@@ -368,7 +371,7 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
         for k in range(1, len(verts) - 1):
             idx.extend((base, base + k, base + k + 1))
 
-    for i, (face, door, fa) in enumerate(zip(faces, fdoor, falpha)):
+    for i, (face, door, fa, ft) in enumerate(zip(faces, fdoor, falpha, ftrans)):
         sx, sy = (0, 0) if 0 < door < BRK_BASE else (ox, oy)   # a door's vertices are relative to its origin (see @doors); a breakable's are not
 
         def pos(p):                                            # world space for the renderer: X = port x, Y = up, Z = -port y
@@ -400,7 +403,7 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
                     lu = lv = 0
                 rows.append(pos(r[:3]) + [round(u, 5), round(v, 5), round(lu, 4), round(lv, 4)])
             if fa < 255:
-                add(2, pg, door, rows, fa)                  # kind 2: translucent water (never lightmapped), its own material per alpha
+                add(3 if ft else 2, pg, door, rows, fa)     # kind 2: translucent water, kind 3: glass (never lightmapped), a material per alpha
             else:
                 add(1 if i in lmx else 0, pg, door, rows)
     sky_chunks = [([], [])]
@@ -502,6 +505,23 @@ def model_contents(bsp, model, x, y, z):
 def point_contents(bsp, x, y, z):
     """The contents of a point in BSP space in the world model."""
     return model_contents(bsp, 0, x, y, z)
+
+
+def render_models(bsp):
+    """{model: alpha 0-254} of the brush entities drawn see-through (glass, windows): rendermode 2 (texture) or 5 (additive) with a
+    renderamt below 255. func_water has its own rule, water_models."""
+    out = {}
+    for e in bsp.entities:
+        m = e.get('model', '')
+        if not m.startswith('*') or e.get('classname') not in DRAWN_ENTS or e.get('classname') == 'func_water':
+            continue
+        try:
+            mode, amt = int(e.get('rendermode', '0')), int(float(e.get('renderamt', '255')))
+        except ValueError:
+            continue
+        if mode in (2, 5) and amt < 255:
+            out[int(m[1:])] = max(0, amt)
+    return out
 
 
 def water_models(bsp):
@@ -658,12 +678,17 @@ def solid_rows(bsp, ox, oy):
 
 
 def breakable_rows(bsp, ox, oy):
-    """@breakables. Row: model row (in @models) health material flags id."""
+    """@breakables. Row: model row (in @models) health material flags id alpha directed magnitude. alpha is the renderamt (255 unless
+    it is drawn see-through), directed 1 when the shards fly relative to the attack (explosion "directed"), magnitude the explosion it
+    makes (explodemagnitude)."""
     rows, rowno = solid_rows(bsp, ox, oy)
+    trans = render_models(bsp)
     out = []
     for n, e in breakable_entities(bsp):
+        alpha = trans.get(int(e["model"][1:]), 255)
+        directed = 1 if str(e.get('explosion', '')).lower() == 'directed' else 0
         out.append((rowno[int(e['model'][1:])], max(1.0, float(e.get('health', 1) or 1)), int(e.get('material', 0) or 0),
-                    int(float(e.get('spawnflags', 0) or 0)), n))
+                    int(float(e.get('spawnflags', 0) or 0)), n, alpha, directed, int(float(e.get('explodemagnitude', 0) or 0))))
     return out
 
 
@@ -1205,7 +1230,7 @@ def _convert(bsp_path, name, wads, nav, title, pages, world_only, graphics_only,
     skyc = SKY_COLOR[0] << 16 | SKY_COLOR[1] << 8 | SKY_COLOR[2]
     # plain text: the game's scripting can't read JSON. Header: sky colour, texture pages, meshes, lightmap pages (1 = format 2)
     out = [f'{skyc} {len(atlases)} {len(meshes)} {1 if lmpage is not None else 0}']
-    for m in meshes:                                           # kind 0: plain, 1: lit (texture x overbright, then the lightmap layer), 2: translucent water (alpha 0-255 in the 6th number)
+    for m in meshes:                                           # kind 0: plain, 1: lit (texture x overbright, then the lightmap layer), 2: translucent water, 3: glass (alpha 0-255 in the 6th number)
         out += [f"{m['tex']} {len(m['v']) // 7} {len(m['i'])} {m['door']} {m['kind']} {m['alpha']}", ' '.join(num(x) for x in m['v']), ' '.join(map(str, m['i']))]
     (OUT / 'maps' / name / 'mesh.txt').write_text('\n'.join(out) + '\n')
 

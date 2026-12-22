@@ -314,6 +314,10 @@ function updateWorld(dt)
     if BSP and BSP.doorTick then                                -- doors, buttons, triggers; we move the bodies we simulate ourselves
         BSP.doorTick(dt, order, function(s) return s == me or (s.isBot and botHost) end)
     end
+    if BSP and BSP.gibTick then
+        BSP.gibTick(dt)                                         -- break debris
+        BSP.breakTick(dt, order, function(s) return s == me or (s.isBot and botHost) end)      -- breakables that break when touched or stood on
+    end
     if botHost and BSP and not CHEATS.botStop then AI.tick(dt) end
     local k = min(1, dt * 24)                                   -- how fast other players' bodies catch up with their last packet
     for _, s in ipairs(order) do

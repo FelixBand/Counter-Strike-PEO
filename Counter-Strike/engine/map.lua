@@ -7,6 +7,16 @@ function loadMap()
     local chunk, err = loadstring(getTextFromFile('maps/bsp_world.lua'), 'bsp_world')
     if not chunk then debugPrint(tostring(err)) return end
     BSP = chunk({ PHYS = PHYS, map = name })
-    if BSP then BSP.sound = WTR.sound end
+    if BSP then
+        BSP.sound = WTR.sound
+        local have = {}
+        BSP.playAt = function(path, x, y, dist, volume, pitch)         -- break debris sounds (dev-tools/bake_gibs.py imports them)
+            if have[path] == nil then have[path] = checkFileExists('sounds/' .. path .. '.ogg') and true or false end
+            if have[path] then playAt(path, x, y, dist, volume, pitch) end
+        end
+        BSP.onBreak = function(x, y, z) aiNoise(x, y, z, 1100, -1, 'break') end    -- EVENT_BREAK_*: every bot within 1100 units hears it
+        BSP.onExplode = worldExplosion
+        BSP.onTouchHurt = function(s, amount) hurt(s, amount, 1, 'chest', s.sid, 0) end
+    end
     game.mode = BSP and BSP.mode or 'bomb'
 end

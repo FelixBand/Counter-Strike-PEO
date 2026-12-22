@@ -30,6 +30,23 @@ function blindFrom(x, y, z, s, eyeZ)                     -- seconds a flash at (
     return 5.5 * (1 - d / 1800) * (0.3 + 0.7 * facing)
 end
 
+-- ExplosionCreate (env_explosion) of an exploding crate or barrel: RadiusDamage over magnitude * 2.5 units that hurts everybody, the
+-- thrower's team too, with the damage falling off to nothing at the edge.
+function worldExplosion(x, y, z, magnitude)
+    local radius = magnitude * 2.5
+    aiNoise(x, y, z, 1500, -1, 'nade')
+    playAt('cstrike/weapons/hegrenade-1', x, y, 6000)
+    for _, t in ipairs(order) do
+        if t.alive and (t.isLocal or (t.isBot and isBotAuthority())) and t.x > -400 then
+            local d = sqrt((t.x - x) ^ 2 + (t.y - y) ^ 2 + (t.jumpZ + 30 - z) ^ 2)
+            if d < radius and (not BSP or BSP.los(x, y, z, t.x, t.y, t.jumpZ + 36)) then
+                hurt(t, max(1, magnitude * (1 - d / radius)), 1.0, 'chest', t.sid, 0)
+            end
+        end
+    end
+    if me and me.alive and sqrt((me.x - x) ^ 2 + (me.y - y) ^ 2) < radius + 150 then V.punchUp = V.punchUp + 4 V.dmg = max(V.dmg, 0.3) end
+end
+
 function explodeNade(n)
     n.dead = true
     local x, y, z = n.x, n.y, n.z
@@ -81,6 +98,7 @@ function nadeMove(n, dt)
     if t.fraction < 1 or t.startsolid then
         hit, hx, hy, hz, nxn, nyn, nzn = true, t.x, t.y, t.z, t.nx, t.ny, t.nz
         if t.startsolid then hx, hy, hz, nxn, nyn, nzn = n.x, n.y, n.z, 0, 0, 1 end
+        if t.brk and BSP.nadeTouch then BSP.nadeTouch(t.brk, t.x, t.y, t.z) end      -- a grenade shatters glass it touches
     end
     if not hit then n.x, n.y, n.z = nx, ny, nz return end
     n.x, n.y, n.z = hx + nxn * 2, hy + nyn * 2, hz + nzn * 2      -- half the 4 unit box off the surface

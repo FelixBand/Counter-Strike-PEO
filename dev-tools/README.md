@@ -135,6 +135,26 @@ Bakes the real hostage model (two skins, so hostages alternate between them) int
 `images/cstrike/generated/models/h0.png`, `h1.png`: 18 poses (crouching while waiting, standing idle, walking). Hostages are only
 drawn as 3D models. `hostage01-08.mdl` are animation data and not needed.
 
+## Breakables (glass, vent grates, crates)
+
+`func_breakable` follows `CBreakable` of the GameDLL: bullets, knife and explosions hurt it, a shot goes on through it once it breaks,
+and every break plays the material's bust sound and throws `TE_BREAKMODEL` debris exactly like the engine's `R_BreakModel`
+(a shard per 12x12 units of surface, at most 100, random spin and speed, slow gravity, bounce, rest on the floor, fade out after 2.5
+to 3.5 s; glass shards half transparent). Also from the game: the shard sound on every hit that does not break it, spawnflag 2 (breaks
+when run into) and 4 (breaks when stood on, after 0.1 s), grenades shatter anything see-through they touch, `explosion directed`
+and `explodemagnitude` (an exploding crate), and every bot within 1100 units hears a break. Bots shoot or knife a breakable that is in
+their way, and see through glass like in the game (`ignore_glass`); unbreakable glass still blocks sight.
+
+Glass is drawn see-through: `bsp2port.py` gives every brush entity with rendermode texture/additive and a renderamt below 255 the
+mesh kind 3 (the translucent water path), and the breakables row of world.txt carries that alpha, so **re-convert a map to get its
+glass transparent** (maps converted before show it opaque, and treat material 0 breakables as glass for bots).
+
+    python dev-tools/bake_gibs.py [Half-Life or cstrike folder]
+
+Bakes `*gibs.mdl` into `models/gibs/<name>gibs.txt` + `images/cstrike/generated/models/gib_<name>.png` and converts `sound/debris/*.wav`
+to `sounds/cstrike/debris/*.ogg` (needs ffmpeg). The dev app does it in "Bake break debris" (Import game files copies the sounds).
+Without the models plain coloured shards fly instead; without the sounds a break is silent.
+
 ## Bot AI (gamemodes/counter-strike/ai.lua)
 
 One global table `AI`.

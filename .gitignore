@@ -4,3 +4,4 @@ dev-tools/cstrike
 __pycache__
 dist
 build
+update.sh

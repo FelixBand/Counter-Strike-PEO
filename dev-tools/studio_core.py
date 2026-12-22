@@ -357,7 +357,7 @@ def import_assets(cstrike, log=log_print):
         if (cstrike / src).exists():
             shutil.copyfile(cstrike / src, dst / 'models' / to)
             n += 1
-    for sub in ('weapons', 'player'):
+    for sub in ('weapons', 'player', 'debris'):
         for f in (cstrike / 'sound' / sub).glob('*.wav') if (cstrike / 'sound' / sub).is_dir() else []:
             (dst / 'sound' / sub).mkdir(parents=True, exist_ok=True)
             shutil.copyfile(f, dst / 'sound' / sub / f.name)
@@ -406,7 +406,7 @@ def _task_convert_folder(ctx, folder='', mod='', wads='', **_):
 
 
 def _task_bake_all(ctx, **_):
-    for step in ('bake-meshes', 'bake-hostages', 'bake-bomb', 'bake-weapons', 'bake-assets', 'make-radars'):
+    for step in ('bake-meshes', 'bake-hostages', 'bake-bomb', 'bake-weapons', 'bake-gibs', 'bake-assets', 'make-radars'):
         ctx.log(f'--- {step}')
         TASKS[step]['run'](ctx)
 
@@ -428,6 +428,8 @@ TASKS = {
                         help='The 3D player poses (models/players3d).', params=[]),
     'bake-hostages': dict(title='Bake hostage models', group='Models', run=_task_bake('bake_hostages', '{models}/hostage.mdl'), help='The hostage meshes.', params=[]),
     'bake-bomb': dict(title='Bake the bomb models', group='Models', run=_task_bake('bake_bomb', '{models}'), help='The planted C4 and the backpack.', params=[]),
+    'bake-gibs': dict(title='Bake break debris', group='Models', run=_task_bake('bake_gibs', '{models}/..'),
+                      help='The shards and sounds of breaking glass, crates, metal, concrete (needs the gibs models and sounds/debris of the game).', params=[]),
     'bake-weapons': dict(title='Bake weapon models', group='Models', run=_task_bake('bake_weapons'), help='First and third person weapon meshes.', params=[]),
     'bake-assets': dict(title='Bake animation data', group='Models', run=_task_bake('bake_assets'),
                         help='View model clips, leg heights, muzzle flash, sounds; rewrites the generated block in the game script.', params=[]),

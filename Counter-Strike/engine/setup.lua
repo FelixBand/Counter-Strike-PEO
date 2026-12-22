@@ -113,10 +113,10 @@ function onCreate()
         // mouse wheel ticks since the last frame (up is positive)
         createCallback('csWheel', function() { return FlxG.mouse.wheel; });
         // positional sound: pan is -1 (left) .. 1 (right). The CS sounds are mono, so the engine can pan them.
-        createCallback('csSound', function(path:String, vol:Float, pan:Float) {
+        createCallback('csSound', function(path:String, vol:Float, pan:Float, pitch:Float) {
             try {
                 var snd = FlxG.sound.play(Paths.sound(path), vol);
-                if (snd != null) snd.pan = pan;
+                if (snd != null) { snd.pan = pan; snd.pitch = pitch; }
             } catch (e:Dynamic) {}
         });
     ]])

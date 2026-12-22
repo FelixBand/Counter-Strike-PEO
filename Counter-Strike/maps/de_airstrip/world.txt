@@ -65549,6 +65549,8 @@ B 656 5568 0 1200 6016 64
 @ladders
 @doors
 @usables
+@breakables
+@water
 @meta
 4352 6816 0.0337441
 @mode

@@ -91,14 +91,14 @@ local models = sec.models                                  -- world first, then 
 local MARGIN = { [0] = 1, [1] = 40, [3] = 24 }
 
 -- hull 0 = a point, 1 = standing player, 3 = ducked player. Coordinates are the hull's centre.
-local function trace(hull, x1, y1, z1, x2, y2, z2)
+local function trace(hull, x1, y1, z1, x2, y2, z2, worldOnly, skipGlass)
     local best = { fraction = 1, x = x2, y = y2, z = z2, nx = 0, ny = 0, nz = 0, startsolid = false, allsolid = false }
     local lox, hix, loy, hiy, loz, hiz = min(x1, x2), max(x1, x2), min(y1, y2), max(y1, y2), min(z1, z2), max(z1, z2)
     local m = MARGIN[hull] + 24
     T = hull == 0 and drawTree or clipTree
-    for i = 1, #models do
+    for i = 1, worldOnly and 1 or #models do
         local r = models[i]
-        if i == 1 or (not r.broken and hix > r[5] - m and lox < r[8] + m and hiy > r[6] - m and loy < r[9] + m and hiz > r[7] - 48
+        if i == 1 or (not r.broken and not (skipGlass and r.glass) and hix > r[5] - m and lox < r[8] + m and hiy > r[6] - m and loy < r[9] + m and hiz > r[7] - 48
                 and loz < r[10] + 48) then
             head = r[hull + 1]
             tr = { fraction = 1, x = x2, y = y2, z = z2, nx = 0, ny = 0, nz = 0, startsolid = false, allsolid = true }
@@ -115,7 +115,7 @@ local function trace(hull, x1, y1, z1, x2, y2, z2)
         end
     end
     local ds = D.list                                       -- doors: traced in their own space, where the brush model is at rest
-    for i = 1, #ds do
+    for i = 1, worldOnly and 0 or #ds do
         local d = ds[i]
         if not d.passable and hix > d.bx0 - m and lox < d.bx1 + m and hiy > d.by0 - m and loy < d.by1 + m and hiz > d.bz0 - 48
                 and loz < d.bz1 + 48 then
@@ -142,6 +142,8 @@ W.trace = trace
 
 function W.trace(h, x1, y1, z1, x2, y2, z2) return trace(h, x1, y1, z1, x2, y2, z2) end
 function W.los(x1, y1, z1, x2, y2, z2) return trace(0, x1, y1, z1, x2, y2, z2).fraction >= 1 end
+-- what the bots see with (UTIL_TraceLine ignore_glass): translucent breakables do not block it. Unbreakable glass is FL_WORLDBRUSH and does.
+function W.sight(x1, y1, z1, x2, y2, z2) return trace(0, x1, y1, z1, x2, y2, z2, false, true).fraction >= 1 end
 
 -- horizontal distance a bullet flies before it meets the map
 function W.bulletDistance(x, y, z, dx, dy, slope, flat)
@@ -430,13 +432,15 @@ W.useById = D.useById
 -- A breakable is a solid brush model (one of @models) with health. Bullets, the knife and grenades hurt it; when it breaks it leaves
 -- the collision (the trace skips it) and the screen. Every client runs the same shots, so they break it together, and the host's
 -- snapshot (added to the door snapshot) catches anyone who disagreed. A new round puts them all back.
-local B = { list = {}, byId = {} }
+local B = { list = {}, byId = {}, clock = 0 }
 
 for _, r in ipairs(sec.breakables or {}) do
     local m = models[r[1]]
     if m then
-        local b = { id = r[5], m = m, hp0 = r[2], hp = r[2], material = r[3], flags = r[4] }
+        local b = { id = r[5], m = m, hp0 = r[2], hp = r[2], material = r[3], flags = r[4], alpha = r[6], directed = r[7] == 1,
+            magnitude = r[8] or 0 }
         m.brk = b.id
+        m.glass = (b.alpha ~= nil and b.alpha < 255) or (b.alpha == nil and b.material == 0)   -- rendermode texture/additive: you see through it
         B.list[#B.list + 1] = b
         B.byId[b.id] = b
     end
@@ -447,32 +451,45 @@ function B.show(b, on)
 end
 
 function B.reset()
+    if W.gibs then W.gibs.list = {} end
     for _, b in ipairs(B.list) do
         if b.m.broken then b.m.broken = false B.show(b, true) end
         b.hp = b.hp0
     end
 end
 
-function B.hurt(id, amount)                                -- true when this broke it
+-- CBreakable::TakeDamage + Die. (ox, oy, oz): where the damage came from (the shooter, the explosion).
+function B.hurt(id, amount, ox, oy, oz)                    -- true when this broke it
     local b = B.byId[id]
     if not b or b.m.broken or not amount or amount <= 0 then return false end
     b.hp = b.hp - amount
-    if b.hp > 0 then return false end
-    b.m.broken = true
+    if b.hp > 0 then
+        W.gibs.sndDamage(b)
+        return false
+    end
+    local m = b.m
+    m.broken = true
     B.show(b, false)
+    W.gibs.burst(b, ox, oy, oz)
+    local cx, cy, cz = (m[5] + m[8]) / 2, (m[6] + m[9]) / 2, (m[7] + m[10]) / 2
+    if b.material ~= 5 and W.onBreak then W.onBreak(cx, cy, cz, b.material) end      -- TheBots->OnEvent(EVENT_BREAK_*): not for ceiling tiles
+    if b.magnitude > 0 then                                -- explodemagnitude: an env_explosion where it stood (ExplosionCreate)
+        W.explode(cx, cy, cz, b.magnitude * 2.5, b.magnitude)
+        if W.onExplode then W.onExplode(cx, cy, cz, b.magnitude) end
+    end
     return true
 end
 
 -- a bullet from (x, y, z): how far it flies before the map stops it. It hurts a breakable it meets (damage) and goes on through it
 -- once that breaks.
 function W.shoot(x, y, z, dx, dy, slope, flat, damage)
-    local used = 0
+    local used, ox, oy, oz = 0, x, y, z
     for _ = 1, 4 do
         local rem = flat - used
         if rem <= 0 then return flat end
         local t = trace(0, x, y, z, x + dx * rem, y + dy * rem, z + slope * rem)
         local dist = used + rem * t.fraction
-        if not t.brk or not damage or damage <= 0 or not B.hurt(t.brk, damage) then return dist end
+        if not t.brk or not damage or damage <= 0 or not B.hurt(t.brk, damage, ox, oy, oz) then return dist end
         x, y, z, used = t.x, t.y, t.z, dist
     end
     return used
@@ -486,7 +503,45 @@ function W.explode(x, y, z, radius, damage)                  -- an explosion: ev
             local d = sqrt((px - x) ^ 2 + (py - y) ^ 2 + (pz - z) ^ 2)
             if d < radius then
                 local t = trace(0, x, y, z, px, py, pz)
-                if t.fraction >= 1 or t.brk == b.id then B.hurt(b.id, damage * (1 - d / radius)) end
+                if t.fraction >= 1 or t.brk == b.id then B.hurt(b.id, damage * (1 - d / radius), x, y, z) end
+            end
+        end
+    end
+end
+
+-- CBreakable::BreakTouch for a grenade: anything see-through breaks when a grenade touches it
+function W.nadeTouch(id, x, y, z)
+    local b = B.byId[id]
+    if b and b.m.glass then B.hurt(id, 1e9, x, y, z) end
+end
+
+-- spawnflags 2 ("touch"): run into it fast enough (speed * 0.01 >= its health) and it breaks, cutting you for a quarter of that;
+-- spawnflags 4 ("pressure"): stand on top of it and it creaks, then breaks 0.1 s later. bodies: everybody; own(s): ours to hurt.
+function W.breakTick(dt, bodies, own)
+    B.clock = B.clock + dt
+    for _, b in ipairs(B.list) do
+        local m = b.m
+        if b.fall and B.clock >= b.fall then
+            b.fall = nil
+            B.hurt(b.id, 1e9)
+        elseif not m.broken and not b.fall and (bit(b.flags, 2) or bit(b.flags, 4)) then
+            for _, s in ipairs(bodies) do
+                if s.alive and s.x > m[5] - 17 and s.x < m[8] + 17 and s.y > m[6] - 17 and s.y < m[9] + 17 and s.jumpZ < m[10] + 1
+                        and s.jumpZ + 72 > m[7] - 1 then
+                    if bit(b.flags, 2) and own(s) then
+                        local dmg = sqrt((s.vx or 0) ^ 2 + (s.vy or 0) ^ 2 + (s.jumpVZ or 0) ^ 2) * 0.01
+                        if dmg >= b.hp then
+                            B.hurt(b.id, dmg, s.x, s.y, s.jumpZ + 36)
+                            if W.onTouchHurt then W.onTouchHurt(s, dmg / 4) end
+                            break
+                        end
+                    end
+                    if bit(b.flags, 4) and s.jumpZ >= m[10] - 2 then
+                        W.gibs.sndDamage(b)
+                        b.fall = B.clock + 0.1
+                        break
+                    end
+                end
             end
         end
     end
@@ -503,6 +558,144 @@ function B.apply(str)
 end
 
 W.breakables = B
+
+-- ===== break debris: TE_BREAKMODEL as R_BreakModel spawns it and HUD_TempEntUpdate moves it ==================================
+local G = { list = {}, loaded = {}, clock = 0, drawn = false, MAX = 160 }
+local GIB_NAMES = { [0] = 'glass', 'wood', 'metalplate', 'flesh', 'cinder', 'ceiling', 'computer', 'glass', 'rock' }
+local BUST = { [0] = { 'bustglass1', 'bustglass2' }, { 'bustcrate1', 'bustcrate2' }, { 'bustmetal1', 'bustmetal2' },
+    { 'bustflesh1', 'bustflesh2' }, { 'bustconcrete1', 'bustconcrete2' }, { 'bustceiling' }, { 'bustmetal1', 'bustmetal2' },
+    { 'bustglass1', 'bustglass2' }, { 'bustconcrete1', 'bustconcrete2' } }
+local GLASS, WOOD, METAL = { 'glass1', 'glass2', 'glass3' }, { 'wood1', 'wood2', 'wood3' }, { 'metal1', 'metal2', 'metal3' }
+local FLESH = { 'flesh1', 'flesh2', 'flesh3', 'flesh5', 'flesh6', 'flesh7' }
+local CONCRETE = { 'concrete1', 'concrete2', 'concrete3' }
+local HITS = { [0] = GLASS, WOOD, METAL, FLESH, CONCRETE, {}, GLASS, GLASS, CONCRETE }           -- DamageSound
+local BOUNCE = { [0] = GLASS, WOOD, METAL, FLESH, CONCRETE, {}, METAL, GLASS, CONCRETE }         -- BREAK_* of Die()
+
+local function rnd(a, b) return a + (b - a) * math.random() end
+
+local function gibSound(list, x, y, dist, volume, pitch)
+    if #list > 0 and W.playAt then W.playAt('cstrike/debris/' .. list[math.random(#list)], x, y, dist, volume, pitch) end
+end
+
+function G.load(material)                                   -- the baked gib model, or plain coloured shards without one
+    if G.loaded[material] then return G.loaded[material] end
+    if type(w3GibLoad) ~= 'function' then return 0 end
+    local n = GIB_NAMES[material] or 'glass'
+    local file, img = 'models/gibs/' .. n .. 'gibs.txt', 'cstrike/generated/models/gib_' .. n
+    local text = ''
+    if checkFileExists(file) and checkFileExists('images/' .. img .. '.png') then text = getTextFromFile(file) end
+    local colors = { [0] = 0xA8C8D0, 0x8A6236, 0x70747A, 0x8A2020, 0x8C8880, 0xC8C4B4, 0x50545A, 0xA8C8D0, 0x6E645A }
+    G.loaded[material] = w3GibLoad(material, text, img, colors[material] or 0x808080) or 0
+    return G.loaded[material]
+end
+
+function G.sndDamage(b)
+    if b.hitAt == G.clock then return end                   -- one sound per volley (shotgun pellets)
+    b.hitAt = G.clock
+    local m = b.m
+    local pitch = math.random(0, 2) > 0 and 100 or 95 + math.random(0, 34)
+    gibSound(HITS[b.material] or {}, (m[5] + m[8]) / 2, (m[6] + m[9]) / 2, 1500, rnd(0.75, 1), pitch / 100)
+end
+
+function G.burst(b, ox, oy, oz)
+    local m, mat = b.m, b.material
+    local sx, sy, sz = m[8] - m[5], m[9] - m[6], m[10] - m[7]
+    local cx, cy, cz = m[5] + sx / 2, m[6] + sy / 2, m[7] + sz / 2
+    local pitch = 95 + math.random(0, 29)
+    if pitch > 97 and pitch < 103 then pitch = 100 end
+    gibSound(BUST[mat] or {}, cx, cy, 2000, min(1, rnd(0.85, 1) + abs(b.hp) / 100), pitch / 100)
+    local dvx, dvy, dvz = 0, 0, 0                           -- explosion "directed": Die() gives the shards g_vecAttackDir * 200, which
+    if b.directed and ox then                               -- TakeDamage set to (attacker origin - centre of the breakable)
+        local dx, dy, dz = ox - cx, oy - cy, oz - cz
+        local l = sqrt(dx * dx + dy * dy + dz * dz)
+        if l > 0 then dvx, dvy, dvz = dx / l * 200, dy / l * 200, dz / l * 200 end
+    end
+    local bodies = G.load(mat)
+    if bodies < 1 then return end
+    local count = min(100, floor((sx * sy + sy * sz + sx * sz) / (3 * 12 * 12)))      -- SHARD_VOLUME 12
+    for _ = 1, count do
+        local x, y, z, ok
+        for _ = 1, 32 do                                    -- a spot in the box that is not inside the world
+            x, y, z = cx + rnd(-0.5, 0.5) * sx, cy + rnd(-0.5, 0.5) * sy, cz + rnd(-0.5, 0.5) * sz
+            if not trace(0, x, y, z, x, y, z + 0.1, true).startsolid then ok = true break end
+        end
+        if ok then
+            if #G.list >= G.MAX then table.remove(G.list, 1) end
+            local p = { x = x, y = y, z = z, vx = dvx + rnd(-100, 100), vy = dvy + rnd(-100, 100), vz = dvz + rnd(0, 100),
+                rx = 0, ry = 0, rz = 0, ax = 0, ay = 0, az = 0, mat = mat, body = math.random(0, bodies - 1),
+                base = (mat == 0 or mat == 7) and 128 / 255 or 1, die = G.clock + 2.5 + rnd(0, 1), live = true }
+            if math.random(0, 255) < 200 then p.ax, p.ay, p.az = rnd(-256, 255), rnd(-256, 255), rnd(-256, 255) end
+            G.list[#G.list + 1] = p
+        end
+    end
+end
+
+local function gibMove(p, dt)
+    local px, py, pz = p.x, p.y, p.z
+    p.x, p.y, p.z = px + p.vx * dt, py + p.vy * dt, pz + p.vz * dt
+    p.rx, p.ry, p.rz = p.rx + p.ax * dt, p.ry + p.ay * dt, p.rz + p.az * dt
+    local t = trace(0, px, py, pz, p.x, p.y, p.z, true)
+    if t.fraction < 1 then
+        p.x, p.y, p.z = t.x, t.y, t.z
+        local damp, zvel = 0.5, abs(p.vz)
+        if t.nz > 0.9 and p.vz <= 0 and p.vz >= -dt * 800 * 3 then          -- come to rest on the floor
+            damp, p.live, p.rx, p.rz, p.ax, p.ay, p.az = 0, false, 0, 0, 0, 0, 0
+        end
+        if damp > 0 and math.random(0, 5) == 0 then
+            gibSound(BOUNCE[p.mat] or {}, p.x, p.y, 1200, 0.8 * min(1, zvel / 450),
+                math.random(0, 3) == 0 and math.random(95, 105) / 100 or 1)
+        end
+        if damp ~= 0 then
+            local d = (p.vx * t.nx + p.vy * t.ny + p.vz * t.nz) * 2
+            p.vx, p.vy, p.vz = p.vx - t.nx * d, p.vy - t.ny * d, p.vz - t.nz * d
+            p.ry = -p.ry
+        end
+        p.vx, p.vy, p.vz = p.vx * damp, p.vy * damp, p.vz * damp
+        p.rx, p.ry, p.rz = p.rx * 0.9, p.ry * 0.9, p.rz * 0.9
+    end
+    if p.live then p.vz = p.vz - 800 * 0.5 * dt end          -- FTENT_SLOWGRAVITY
+end
+
+function W.gibTick(dt)
+    G.clock = G.clock + dt
+    local out, k = {}, 0
+    for i = #G.list, 1, -1 do
+        local p = G.list[i]
+        local life = p.die - G.clock
+        local alpha = life < 0 and p.base * (1 + life * 0.5) or p.base                -- FTENT_FADEOUT, fadeSpeed 0.5
+        if alpha <= 0 then table.remove(G.list, i)
+        elseif p.live then gibMove(p, dt) end
+    end
+    for _, p in ipairs(G.list) do
+        local alpha = p.base * min(1, 1 + (p.die - G.clock) * 0.5)
+        local v = { p.x, p.z, -p.y, p.rx, p.ry, p.rz, p.mat, p.body, max(1, math.ceil(alpha * 8)) }
+        for j = 1, 9 do out[k + j] = v[j] end
+        k = k + 9
+    end
+    if (k > 0 or G.drawn) and type(w3Gibs) == 'function' then w3Gibs(out) end
+    G.drawn = k > 0
+end
+W.gibs = G
+
+
+-- the breakable in a walker's way: (x, y, feet z), walking towards (dx, dy). Returns its id and a point on it.
+function W.blocker(x, y, z, dx, dy, goingDown)
+    for _, h in ipairs({ 24, 44, 8, 60 }) do
+        for _, side in ipairs({ 0, -12, 12 }) do
+            local sx, sy = x - dy * side, y + dx * side
+            local t = trace(0, sx, sy, z + h, sx + dx * 56, sy + dy * 56, z + h)
+            if t.brk and t.fraction < 1 and W.breakableUp(t.brk) then return t.brk, t.x + dx, t.y + dy, t.z end
+        end
+    end
+    if goingDown then                                        -- a grate or pane under our feet, on the way down
+        local t = trace(0, x + dx * 12, y + dy * 12, z + 8, x + dx * 12, y + dy * 12, z - 32)
+        if t.brk and t.fraction < 1 and W.breakableUp(t.brk) then return t.brk, t.x, t.y, t.z - 1 end
+    end
+end
+
+-- worth shooting at: still there, and not one of the "breakables" a map gives 100000000 health so that only a trigger breaks it
+function W.breakableUp(id) local b = B.byId[id] return b ~= nil and not b.m.broken and b.hp0 < 10000 end
+
 do
     local doorSnapshot, doorApply, doorReset = D.snapshot, D.apply, D.reset
     function W.doorSnapshot() return doorSnapshot() .. '~' .. B.snapshot() end
@@ -1556,23 +1749,25 @@ function W.createView()
                 W3.skyMeshes = [];
                 W3.pages = pages;
                 W3.world = [];
-                // translucent water (kind 2): the page's texture drawn blended at the brush's renderamt. Blended materials are drawn after the
+                // translucent water (kind 2) and glass (kind 3, any brush entity with rendermode texture/additive): the page's texture drawn
+                // blended at the brush's renderamt. Blended materials are drawn after the
                 // opaque ones and do not write depth, so the floor shows through and nothing z-fights with it.
                 var waterMats = new haxe.ds.StringMap();
-                function waterMat(page:Int, alpha:Int) {
-                    var key = page + ':' + alpha;
+                function waterMat(page:Int, alpha:Int, glass:Bool) {
+                    var key = (glass ? 'g' : '') + page + ':' + alpha;
                     var wm = waterMats.get(key);
                     if (wm == null) {
                         wm = new TextureMaterial(pageTex[page], true, false, false);
                         wm.alphaBlending = true;
-                        wm.alpha = alpha / 255;
+                        // glass (kind 3) is a brush with a face on both sides and the material draws both: each layer takes half the blend
+                        wm.alpha = glass ? 1 - Math.sqrt(1 - alpha / 255) : alpha / 255;
                         wm.bothSides = true;
                         waterMats.set(key, wm);
                     }
                     return wm;
                 }
                 for (m in data.meshes) {
-                    var mat = m.tex < 0 ? sky : (m.kind == 2 ? waterMat(Std.int(m.tex), m.alpha) : (m.kind == 1 && lightMat != null ? litPages[Std.int(m.tex)] : pages[Std.int(m.tex)]));
+                    var mat = m.tex < 0 ? sky : (m.kind >= 2 ? waterMat(Std.int(m.tex), m.alpha, m.kind == 3) : (m.kind == 1 && lightMat != null ? litPages[Std.int(m.tex)] : pages[Std.int(m.tex)]));
                     var made = mesh(data.v2 ? expand(m.v, false) : m.v, m.i, mat);
                     W3.world.push(made.mesh);
                     var parts = [made.mesh];
@@ -1980,6 +2175,69 @@ function W.createView()
                 m.visible = on && (W3.lightOn != false || W3.lightMeshes.indexOf(m) < 0);
             }
         });
+        // break debris: one set of shapes and eight opacity steps per material, meshes are pooled
+        createCallback('w3GibLoad', function(mat:Int, text:String, img:String, color:Int) {
+            if (W3.gibs == null) { W3.gibs = []; W3.gibPool = []; }
+            var shapes = [];
+            var mats = [];
+            if (text != '') {
+                var lines = text.split('\n');
+                var n = Std.parseInt(lines[0]);
+                for (b in 0...n) {
+                    var f = lines[1 + b * 2].split(' ');
+                    var v = [];
+                    var idx = [];
+                    for (k in 0...Std.int(f.length / 5)) {
+                        v.push(Std.parseFloat(f[k * 5])); v.push(Std.parseFloat(f[k * 5 + 1])); v.push(Std.parseFloat(f[k * 5 + 2]));
+                        v.push(0); v.push(1); v.push(0); v.push(1); v.push(0); v.push(0);
+                        v.push(Std.parseFloat(f[k * 5 + 3])); v.push(Std.parseFloat(f[k * 5 + 4])); v.push(0); v.push(0);
+                    }
+                    for (s in lines[2 + b * 2].split(' ')) idx.push(Std.parseInt(s));
+                    shapes.push({ v: v, idx: idx });
+                }
+                for (a in 1...9) { var m = textured(img, false); m.alpha = a / 8; mats.push(m); }
+            } else {
+                for (size in [3.0, 4.5, 6.0]) {
+                    var v = [];
+                    for (p in [[-size, 0.0, -size * 0.6], [size, 0.0, -size * 0.3], [0.0, 1.0, size]]) {
+                        v.push(p[0]); v.push(p[1]); v.push(p[2]);
+                        v.push(0); v.push(1); v.push(0); v.push(1); v.push(0); v.push(0); v.push(0); v.push(0); v.push(0); v.push(0);
+                    }
+                    shapes.push({ v: v, idx: [0, 1, 2] });
+                }
+                for (a in 1...9) { var m = new ColorMaterial(color, a / 8); m.bothSides = true; mats.push(m); }
+            }
+            var geoms = [];
+            for (s in shapes) {
+                var g = new Geometry();
+                g.addSubGeometry(subGeometry(s.v, s.idx));
+                geoms.push(g);
+            }
+            W3.gibs[mat] = { geoms: geoms, mats: mats };
+            return geoms.length;
+        });
+        createCallback('w3Gibs', function(d) {
+            if (W3.gibPool == null) return;
+            var n = Std.int(d.length / 9);
+            for (i in 0...n) {
+                var o = i * 9;
+                var set = W3.gibs[Std.int(d[o + 6])];
+                var geo = set.geoms[Std.int(d[o + 7])];
+                var mat = set.mats[Std.int(d[o + 8]) - 1];
+                var m = W3.gibPool[i];
+                if (m == null) {
+                    m = new Mesh(geo, mat);
+                    W3.view.scene.addChild(m);
+                    W3.gibPool[i] = m;
+                }
+                if (m.geometry != geo) m.geometry = geo;
+                if (m.material != mat) m.material = mat;
+                m.x = d[o]; m.y = d[o + 1]; m.z = d[o + 2];
+                m.rotationX = d[o + 3]; m.rotationY = d[o + 4]; m.rotationZ = d[o + 5];
+                m.visible = true;
+            }
+            for (i in n...W3.gibPool.length) W3.gibPool[i].visible = false;
+        });
         createCallback('w3Sky', function(on:Bool) {
             for (m in W3.skyMeshes) m.visible = on;
         });
@@ -2004,7 +2262,11 @@ function W.createView()
     if type(w3Init) ~= 'function' then return 'the 3D setup script did not run' end
     local result = w3Init(name, meshText)
     debugPrint('3D view: ' .. tostring(result))
-    if type(result) == 'string' and string.sub(result, 1, 2) == 'ok' then W.doors.drawAll() return '', result end
+    if type(result) == 'string' and string.sub(result, 1, 2) == 'ok' then
+        W.doors.drawAll()
+        for _, b in ipairs(B.list) do W.gibs.load(b.material) end       -- now, not at the first break
+        return '', result
+    end
     return tostring(result)
 end
 

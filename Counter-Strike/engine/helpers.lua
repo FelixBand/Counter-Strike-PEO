@@ -22,12 +22,12 @@ end
 
 -- Directional audio: the sound is panned left/right by where it is relative to where we look, quieter with distance and a bit duller
 -- behind us. The CS sounds are mono, which is what lets the engine pan them. csSound is set up in onCreate (falls back to playSound).
-function playAt(path, x, y, maxDist)
+function playAt(path, x, y, maxDist, gain, pitch)
     if not me then return end
     local lx, ly = me.x, me.y
     local d = sqrt((lx - x) ^ 2 + (ly - y) ^ 2)
     if d >= maxDist then return end
-    local volume = max(0.08, 1 - d / maxDist)
+    local volume = max(0.08, 1 - d / maxDist) * (gain or 1)
     local pan = 0
     if d > 24 then
         local ux, uy = (x - lx) / d, (y - ly) / d
@@ -36,7 +36,7 @@ function playAt(path, x, y, maxDist)
         local ahead = cos(a) * ux + sin(a) * uy
         if ahead < 0 then volume = volume * (1 + ahead * 0.28) end
     end
-    if type(_G.csSound) == 'function' then csSound(path, volume, pan) else playCsSound(path, volume) end
+    if type(_G.csSound) == 'function' then csSound(path, volume, pan, pitch or 1) else playCsSound(path, volume) end
 end
 
 function setText(tag, text)                      -- text rendering is costly: only touch it when it changes
@@ -114,7 +114,7 @@ end
 function sees(a, b)
     if a.blind and a.blind > clock then return false end
     if #smokes > 0 and smokeBlocks(a.x, a.y, b.x, b.y) then return false end
-    return BSP.los(a.x, a.y, a.jumpZ + (a.duck and 30 or 53), b.x, b.y, b.jumpZ + (b.duck and 24 or 45))
+    return (BSP.sight or BSP.los)(a.x, a.y, a.jumpZ + (a.duck and 30 or 53), b.x, b.y, b.jumpZ + (b.duck and 24 or 45))   -- glass does not hide you
 end
 
 function angDiff(a, b)

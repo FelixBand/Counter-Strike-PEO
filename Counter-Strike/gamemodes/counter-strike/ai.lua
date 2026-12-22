@@ -91,6 +91,7 @@ function AI.moveTo(b, x, y, z, frac, dt, arrive)
     if dx ~= 0 or dy ~= 0 then
         b.wx, b.wy, b.wspeed, b.wjump, b.wduck = dx, dy, weapons[b.weapon].speed * frac, jump, duck
         a.moveYaw = atan2(dy, dx)
+        a.walkT = clock
     end
     return false
 end
@@ -646,6 +647,50 @@ function AI.noEnemy(b, dt)
 end
 
 -- ---------- the per-bot update -----------------------------------------------------------------------------------------------
+-- shoot or knife a breakable (glass, vent grate, crate) that blocks the way. The shot is an ordinary replicated one, so it
+-- breaks for everybody.
+function AI.breakAhead(b)
+    local a = b.ai
+    if not (BSP and BSP.blocker) or a.walkT ~= clock then a.brk = nil return end
+    if a.brk and not BSP.breakableUp(a.brk.id) then a.brk = nil end
+    if not a.brk and clock >= (a.brkScan or 0) then
+        a.brkScan = clock + 0.15
+        local n = b.nav
+        local nxt = n and n.path and n.path[n.at + 1]
+        local id, x, y, z = BSP.blocker(b.x, b.y, b.jumpZ, cos(a.moveYaw), sin(a.moveYaw), nxt and nxt.cz < b.jumpZ - 40)
+        if id and not (a.badBrk and a.badBrk.id == id and clock < a.badBrk.untilT) then a.brk = { id = id, x = x, y = y, z = z, t0 = clock } end
+    end
+    local k = a.brk
+    if not k then return end
+    if clock - k.t0 > 4 then                                    -- not breaking: give up on it for a while instead of shooting forever
+        a.badBrk, a.brk = { id = k.id, untilT = clock + 30 }, nil
+        return
+    end
+    local dist = AI.d2(b.x, b.y, k.x, k.y)
+    if dist > 110 then a.brk = nil return end
+    local w = weapons[b.weapon]
+    local want = atan2(k.y - b.y, k.x - b.x)
+    local eyeZ = b.jumpZ + (b.wduck and EYE_DUCK or EYE_STAND)
+    local knife = w.kind == 'knife'
+    if not knife and not w.mag then return end
+    a.look, b.pitch = want, atan((k.z - eyeZ) / max(dist, 1))
+    a.sT, a.stuck = 0, 0                                        -- waiting for it to break is not being stuck
+    if b.nav then b.nav.check = clock end
+    if dist < (knife and 36 or 56) then b.wspeed, b.wjump = 0, false end
+    if b.fireT > 0 or b.reloadUntil > clock or abs(angDiff(b.ang, want)) > 0.35 then return end
+    if knife then
+        if dist > w.range * 0.9 then return end
+    elseif b.clip <= 0 then
+        b.reloadUntil, b.clip = clock + (w.shells and 3 or w.reload), w.mag
+        return
+    else
+        b.clip = b.clip - 1
+    end
+    b.shotAt, b.fireT = clock, w.cycle + 0.05
+    fireShot(b.sid, b.team, b.weapon, b.x, b.y, eyeZ, want, b.pitch, 0, getRandomInt(1, 99999))
+    if not knife then playAt(w.sound, b.x, b.y, 2400) end
+end
+
 function AI.update(b, dt)
     if not b.alive or game.phase ~= PH_LIVE then return end
     AI.init(b)
@@ -714,6 +759,7 @@ function AI.update(b, dt)
     else
         AI.noEnemy(b, dt)
         AI.nadeAtMemory(b)
+        AI.breakAhead(b)
     end
     AI.applyLook(b, dt)
 end
