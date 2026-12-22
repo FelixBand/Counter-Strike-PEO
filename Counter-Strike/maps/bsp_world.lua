@@ -1712,7 +1712,7 @@ function W.createView()
                 var rows = [];
                 for (r in 0...nf) rows.push(lines[3 + r]);
                 if (W3.vm == null) W3.vm = [];
-                W3.vm[i] = { mesh: vm, sub: sub, v: v, map: map, nv: nv, rows: rows, cache: [], nf: nf, frame: -1, s: 0.0, shift: 0.0, parsed: 0 };
+                W3.vm[i] = { mesh: vm, sub: sub, v: v, map: map, nv: nv, rows: rows, cache: [], blend: [], nf: nf, frame: -1, parsed: 0 };
                 return 'ok ' + nv + ' vertices, ' + nf + ' frames';
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
         });
@@ -1722,35 +1722,38 @@ function W.createView()
             var e = W3.vm[i];
             if (e == null) return false;
             for (o in W3.vm) if (o != null && o != e) o.mesh.visible = false;
-            // CS_FIRSTPERSON_VM_INTERPOLATION_V1: continuous frame position; blend neighbouring baked poses.
-            // This is the viewmodel equivalent of bake_blends.py's character poses,
-            // but avoids storing extra copies of every weapon animation frame.
-            frame = Math.max(0.0, Math.min(e.nf - 1.0, frame));
-            var frameA = Std.int(Math.floor(frame));
-            var frameB = Std.int(Math.min(e.nf - 1, frameA + 1));
-            var frameT = frame - frameA;
-            if (e.cache[frameA] == null) vmParse(e, frameA);
-            if (e.cache[frameB] == null) vmParse(e, frameB);
-            if (e.frame != frame || e.s != s || e.shift != shift) {
-                var pa = e.cache[frameA];
-                var pb = e.cache[frameB];
-                var v = e.v;
-                var map = e.map;
-                for (k in 0...e.nv) {
-                    var o = map[k] * 3;
-                    var x = pa[o] + (pb[o] - pa[o]) * frameT;
-                    var y = pa[o + 1] + (pb[o + 1] - pa[o + 1]) * frameT;
-                    var z = pa[o + 2] + (pb[o + 2] - pa[o + 2]) * frameT;
-                    var b = k * 13;
-                    v[b] = x * s;
-                    v[b + 1] = y * s - shift * z;
-                    v[b + 2] = z;
+            // Poses between baked frames are blended in VM_STEPS sub-steps. This script is interpreted, so looping over every
+            // vertex is slow: each blended pose is built once, kept, and only uploaded again afterwards. Bob is not baked into
+            // the vertices (it is applied to the mesh below), so moving does not rebuild anything.
+            var VM_STEPS = 3;
+            var key = Std.int(Math.floor(Math.max(0.0, Math.min(e.nf - 1.0, frame)) * VM_STEPS + 0.5));
+            if (e.frame != key) {
+                var buf = e.blend[key];
+                if (buf == null) {
+                    var frameA = Std.int(key / VM_STEPS);
+                    var frameB = Std.int(Math.min(e.nf - 1, frameA + 1));
+                    var frameT = key / VM_STEPS - frameA;
+                    if (e.cache[frameA] == null) vmParse(e, frameA);
+                    if (e.cache[frameB] == null) vmParse(e, frameB);
+                    var pa = e.cache[frameA];
+                    var pb = e.cache[frameB];
+                    var v = e.v;
+                    var map = e.map;
+                    for (k in 0...e.nv) {
+                        var o = map[k] * 3;
+                        var b = k * 13;
+                        v[b] = pa[o] + (pb[o] - pa[o]) * frameT;
+                        v[b + 1] = pa[o + 1] + (pb[o + 1] - pa[o + 1]) * frameT;
+                        v[b + 2] = pa[o + 2] + (pb[o + 2] - pa[o + 2]) * frameT;
+                    }
+                    buf = new FloatVector(0, false, v, true);
+                    e.blend[key] = buf;
                 }
-                e.sub.updateData(new FloatVector(0, false, v, true));
-                e.frame = frame; e.s = s; e.shift = shift;
+                e.sub.updateData(buf);
+                e.frame = key;
             }
-            var n = 0;                                                  // parse the other frames a few at a time so playing them later does not stutter
-            while (e.parsed < e.nf && n < 3) {
+            var n = 0;                                                  // parse the other frames one per update so playing them later does not stutter
+            while (e.parsed < e.nf && n < 1) {
                 if (e.cache[e.parsed] == null) vmParse(e, e.parsed);
                 e.parsed++;
                 n++;
@@ -1758,8 +1761,9 @@ function W.createView()
             var cam = W3.view.camera;
             var m = e.mesh;
             m.x = cam.x; m.y = cam.y; m.z = cam.z;
-            m.rotationX = cam.rotationX; m.rotationY = cam.rotationY; m.rotationZ = cam.rotationZ;
-            m.scaleX = scale; m.scaleY = scale; m.scaleZ = scale;
+            // bob: the downward shift is a slight pitch of the weapon about the eye, the sprite scale a scale in x and y
+            m.rotationX = cam.rotationX + Math.atan(shift) * 57.29578; m.rotationY = cam.rotationY; m.rotationZ = cam.rotationZ;
+            m.scaleX = scale * s; m.scaleY = scale * s; m.scaleZ = scale;
             m.visible = true;
             return true;
         });
