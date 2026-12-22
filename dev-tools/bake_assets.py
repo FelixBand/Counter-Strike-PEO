@@ -8,7 +8,7 @@
 Reads cstrike/models/*.mdl and writes:
   images/cstrike/generated/fx/muzzle.png              muzzle flash sprite
   sounds/cstrike/weapons/*.ogg                        sounds named by the MDL events
-  the GENERATED block of scripts/counter-strike.lua   VIEW_DATA (clips, events, muzzle positions of the first-person weapons), LEG_DZ
+  the GENERATED block of engine/generated.lua  VIEW_DATA (clips, events, muzzle positions of the first-person weapons), LEG_DZ
 
 The players, hostages, bomb and weapons are 3D meshes: bake_meshes.py, bake_hostages.py, bake_bomb.py, bake_weapons.py, bake_viewmodels.py.
 This module also holds what those share: the animation set of every team (TEAMS), the pitch blending and the triangle export.
@@ -25,7 +25,7 @@ from goldsrc_mdl import Mdl, concat, slerp
 ROOT = Path(__file__).resolve().parents[1] / 'Counter-Strike'
 MODELS = Path(os.environ.get('CS_MODELS', Path(__file__).resolve().parent / 'cstrike' / 'models'))
 OUT = ROOT/'images/cstrike/generated'
-SCRIPT = ROOT/'scripts/counter-strike.lua'
+SCRIPT = ROOT/'engine/generated.lua'
 W, H, FOCAL = 1280, 720, 640.0          # tan(horizontal fov / 2) = 1, i.e. default_fov 90
 
 # ------------------------------------------------------------------ first-person clips
@@ -279,8 +279,8 @@ def main():
     bake_muzzle()
     print('sounds'); convert_sounds(sounds)
     block = ('-- BEGIN GENERATED (dev-tools/bake_assets.py)\n'
-             f"local VIEW_DATA = {lua([views[w] for w in WEAPONS])}\n"
-             f"local LEG_DZ = {{ [0] = {lua(dz['t'])}, [1] = {lua(dz['ct'])} }}\n"
+             f"VIEW_DATA = {lua([views[w] for w in WEAPONS])}\n"
+             f"LEG_DZ = {{ [0] = {lua(dz['t'])}, [1] = {lua(dz['ct'])} }}\n"
              '-- END GENERATED')
     text = SCRIPT.read_text()
     new, n = re.subn(r'-- BEGIN GENERATED.*?-- END GENERATED', lambda _: block, text, flags=re.S)

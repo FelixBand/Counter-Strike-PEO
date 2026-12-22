@@ -1,0 +1,175 @@
+-- (engine/gamemode split) shared-state module: its top-level names are real globals, loaded by scripts/counter-strike.lua.
+local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
+
+-- ===== first-person view model ===============================================================================================
+function setAnimation(action)
+    V.anim = { action = action, elapsed = 0, weapon = me.weapon, sound = 1 }
+end
+
+function deploy(slot)
+    if ammo[me.weapon] then ammo[me.weapon].burstLeft = 0 end
+    if slot ~= me.weapon then V.lastWeapon = me.weapon end
+    me.weapon = slot
+    V.nade, V.nadeSpawned = nil, false
+    V.zoom, V.resumeZoom = 0, 0
+    V.nextAttack = clock + weapons[slot].deploy
+    ammo[slot].shots = 0
+    ammo[slot].accuracy = weapons[slot].accuracy
+    me.reloadUntil = 0
+    setAnimation('draw')
+end
+
+function isReloading()
+    local a = V.anim.action
+    return a == 'reload' or a == 'reloadStart' or a == 'reloadInsert' or a == 'reloadEnd'
+end
+
+function beginReload()
+    local w, a = weapons[me.weapon], ammo[me.weapon]
+    if w.kind or a.clip >= w.mag or a.reserve <= 0 or isReloading() or clock < V.nextAttack then return end
+    V.zoom, V.resumeZoom = 0, 0
+    a.accuracy, a.shots = w.accuracy, 0
+    setAnimation(w.shells and 'reloadStart' or 'reload')
+end
+
+function transferAmmo(amount)
+    local w, a = weapons[me.weapon], ammo[me.weapon]
+    local loaded = min(w.mag - a.clip, a.reserve, amount or w.mag)
+    a.clip, a.reserve = a.clip + loaded, a.reserve - loaded
+end
+
+function spawnMyNade()                          -- the moment the grenade leaves the hand
+    V.nadeSpawned = true
+    local id = me.weapon
+    local yaw = me.ang + math.rad(V.punchSide)
+    local pitch = V.pitch
+    local vx, vy, vz, fx, fy, fz = nadeVelocity(yaw, pitch, me.vx, me.vy, me.jumpVZ)
+    local ex, ey, ez = me.x, me.y, me.jumpZ + me.eye                  -- from the eye, 16 units along the throw (stopping short of a wall)
+    local x, y, z = ex + fx * 16, ey + fy * 16, ez + fz * 16
+    if BSP then
+        local t = BSP.trace(0, ex, ey, ez, x, y, z)
+        if t.fraction < 1 then
+            local d = max(0, t.fraction * 16 - 2)
+            x, y, z = ex + fx * d, ey + fy * d, ez + fz * d
+        end
+    end
+    throwNade(id, me.sid, me.team, x, y, z, vx, vy, vz)
+    net(string.format('N|%d|%d|%d|%d|%d|%d|%d', id, floor(x), floor(y), floor(z), floor(vx), floor(vy), floor(vz)))
+end
+
+function finishThrow()
+    local id = me.weapon
+    local a = ammo[id]
+    a.clip = a.clip - 1
+    V.nade, V.nadeSpawned = nil, false
+    if a.clip <= 0 then
+        me.inv[id] = nil
+        deploy(bestWeapon(me))
+    else
+        V.nextAttack = clock + 0.5
+        setAnimation('draw')
+    end
+end
+
+function updateWeaponAnimation(dt)
+    local anim = V.anim
+    local clip = VIEW_DATA[me.weapon].clips[anim.action]
+    local w = weapons[me.weapon]
+    anim.elapsed = anim.elapsed + dt
+    local events = clip.events                              -- sounds at the exact frames the MDL specifies
+    while events[anim.sound] and anim.elapsed >= events[anim.sound][1] do
+        if me.alive then playCsSound('cstrike/weapons/' .. events[anim.sound][2]) end
+        anim.sound = anim.sound + 1
+    end
+    me.reloadUntil = isReloading() and clock + 0.1 or 0
+    if anim.action == 'idle' then return end
+    if anim.action == 'pullpin' then
+        if anim.elapsed >= clip.dur then anim.elapsed = clip.dur V.nade = V.nade == 'pin' and 'ready' or V.nade end
+    elseif anim.action == 'throw' then
+        if V.nade == 'throwing' and not V.nadeSpawned and anim.elapsed >= 0.28 then spawnMyNade() end
+        if anim.elapsed >= clip.dur then
+            if V.nade == 'throwing' and not V.nadeSpawned then spawnMyNade() end
+            finishThrow()
+        end
+    elseif anim.action == 'reload' then
+        if anim.elapsed >= w.reload then transferAmmo(); setAnimation('idle') end
+    elseif anim.action == 'reloadStart' then
+        if anim.elapsed >= 0.55 then setAnimation('reloadInsert') end
+    elseif anim.action == 'reloadInsert' then
+        if anim.elapsed >= 0.45 then
+            transferAmmo(1)
+            local a = ammo[me.weapon]
+            setAnimation((a.clip < w.mag and a.reserve > 0) and 'reloadInsert' or 'reloadEnd')
+        end
+    elseif anim.elapsed >= clip.dur then
+        setAnimation('idle')
+    end
+end
+
+function createMuzzleFlash()              -- the first-person weapon is a 3D model (BSP.vm); only the muzzle flash is a sprite
+    makeLuaSprite('csFlash', 'cstrike/generated/fx/muzzle', 0, 0)
+    setObjectCamera('csFlash', 'other')
+    setBlendMode('csFlash', 'add')
+    setProperty('csFlash.visible', false)
+    addLuaSprite('csFlash', true)
+end
+
+function updateViewModel(dt)
+    local spec = (not me.alive and clock - me.deadAt >= 2.0 and V.specTarget and V.specTarget.alive) and V.specTarget or nil
+    local slot = spec and spec.weapon or me.weapon
+    if slot == W_STAB then slot = W_KNIFE end
+    local zoom = spec and (spec.zoom or 0) or V.zoom
+    local show = (me.alive or spec ~= nil) and zoom == 0 and V.shader and not V.buyOpenHide
+    -- the 3D view model (models/weapons3d, dev-tools/bake_weapons.py)
+    if not (show and BSP.vmLoad(slot)) then
+        BSP.vmHide()
+        setProperty('csFlash.visible', false)
+        return
+    end
+
+    local data = VIEW_DATA[slot] or VIEW_DATA[W_KNIFE]
+    local action, elapsed
+    if spec then
+        local anim = spec.specAnim
+        if anim and anim.weapon == spec.weapon then
+            action = anim.action
+            elapsed = anim.elapsed + max(0, clock - anim.receivedAt)
+        else
+            action = (spec.reloadUntil > clock and data.clips.reload and 'reload') or
+                (clock - (spec.shotAt or -10) < 0.22 and data.clips.shoot and 'shoot') or 'idle'
+            elapsed = action == 'shoot' and max(0, clock - (spec.shotAt or clock)) or 0
+        end
+    else
+        action, elapsed = V.anim.action, V.anim.elapsed
+    end
+    local clip = data.clips[action]
+    if not clip then action, elapsed, clip = 'idle', 0, data.clips.idle end
+    -- CS_FIRSTPERSON_VM_INTERPOLATION_V1: keep sub-frame progress instead of snapping to the nearest baked sample;
+    -- w3VM blends the adjacent vertex poses in the Away3D geometry.
+    local frameOffset = 0
+    if clip.count > 1 then frameOffset = min(clip.count - 1, max(0, elapsed / clip.dur * (clip.count - 1))) end
+    local frame = clip.first + frameOffset
+
+    -- V_CalcBob: in-eye spectators inherit the target's movement bob as well.
+    local speed = spec and (spec.speed or 0) or (me.onGround and sqrt(me.vx * me.vx + me.vy * me.vy) or 0)
+    V.bobTime = V.bobTime + dt
+    local bob = speed * 0.01 * (0.3 + 0.7 * sin(V.bobTime / 0.8 * 2 * PI))
+    bob = max(0, min(4, bob))
+    local s = 1.035 - bob * 0.012
+    local ox, oy = VIEW_W / 2 * (1 - s), VIEW_H / 2 * (1 - s) + 13 + bob * 3
+    BSP.vm(slot, frame, s, 13 + bob * 3)
+
+    local weapon = weapons[slot] or weapons[W_KNIFE]
+    local flash = spec and (clock - (spec.shotAt or -10) < 0.06 and weapon.flash > 0) or
+        (not spec and clock < V.flashUntil and weapon.flash > 0)
+    setProperty('csFlash.visible', flash)
+    local shoot = data.clips[action] or data.clips.shoot or data.clips.shootlast
+    if flash and shoot and shoot.muzzle then
+        local size = weapon.flash
+        setGraphicSize('csFlash', size, size)
+        updateHitbox('csFlash')
+        setProperty('csFlash.x', ox + shoot.muzzle[1] * s - size / 2)
+        setProperty('csFlash.y', oy + shoot.muzzle[2] * s - size / 2)
+        setProperty('csFlash.angle', (V.shotCount * 67) % 360)
+    end
+end

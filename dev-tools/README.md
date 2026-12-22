@@ -28,6 +28,20 @@ binary, on whichever system you run it. PyInstaller does not cross-compile, so b
 
 These read assets from your own Counter-Strike 1.6 installation.
 
+## Code layout (engine / gamemode)
+
+`Counter-Strike/scripts/counter-strike.lua` is only a loader (keep its name: addons start the game through it). It reads the modules
+below with `getTextFromFile` and runs them in ONE Lua state, in the order listed in its `MODULES` table; their top-level names are
+shared globals, which is how they see each other (PEO's own `require` would start a new state).
+
+- `engine/` is the GoldSrc/Source side: constants, state, helpers, players, first-person view model, replays, map loading, chat and
+  commands, setup and the frame loop. `engine/generated.lua` is rewritten by `bake_assets.py`.
+- `gamemodes/counter-strike/` is Counter-Strike on top: rules, weapons, economy, grenades, rounds, combat, damage, hostages, bot AI
+  and the CS network messages.
+
+Adding a file: put it in the folder and add its path (without `.lua`) to `MODULES`. Write top-level names without `local`
+(a `local` is private to its file). Step 1 of the split only moved code; the gamemode hooks come next.
+
 ## 2. Bake the animation data
 
 ```
@@ -39,7 +53,7 @@ No Blender needed. The baker writes:
 
 - `images/cstrike/generated/fx/muzzle.png`
 - the sounds the weapon animations name
-- the block between the `GENERATED` markers in `scripts/counter-strike.lua` (the first-person clip table `VIEW_DATA` and `LEG_DZ`;
+- the block between the `GENERATED` markers in `engine/generated.lua` (the first-person clip table `VIEW_DATA` and `LEG_DZ`;
   don't edit that block by hand)
 
 The players and weapons are 3D meshes, baked by the tools below.
@@ -121,7 +135,7 @@ Bakes the real hostage model (two skins, so hostages alternate between them) int
 `images/cstrike/generated/models/h0.png`, `h1.png`: 18 poses (crouching while waiting, standing idle, walking). Hostages are only
 drawn as 3D models. `hostage01-08.mdl` are animation data and not needed.
 
-## Bot AI (scripts/counter-strike.lua, section "bot AI")
+## Bot AI (gamemodes/counter-strike/ai.lua)
 
 One global table `AI`.
 

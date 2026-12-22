@@ -1,0 +1,324 @@
+-- (engine/gamemode split) shared-state module: its top-level names are real globals, loaded by scripts/counter-strike.lua.
+local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
+
+-- ===== inventory, money and the buy menu =====================================================================================
+function bestWeapon(s)                           -- primary, then pistol, then knife
+    for _, slot in ipairs({ 1, 2, 3 }) do
+        local pick
+        for id, w in ipairs(weapons) do if s.inv[id] and w.slot == slot and not pick then pick = id end end
+        if pick then return pick end
+    end
+    return W_KNIFE
+end
+
+function ownsWeapon(s, id)
+    local w = weapons[id]
+    if not (s.inv[id] and w) then return false end
+    if w.kind == 'nade' then return s == me and ammo[id] and ammo[id].clip > 0 or s ~= me end
+    return true
+end
+
+function ownedList(s)                            -- in slot order, for the mouse wheel and the number keys
+    local list = {}
+    for slot = 1, 4 do
+        for id, w in ipairs(weapons) do
+            if w.slot == slot and ownsWeapon(s, id) then list[#list + 1] = id end
+        end
+    end
+    return list
+end
+
+function giveWeapon(s, id)                       -- returns false when it does not fit
+    local w = weapons[id]
+    if w.kind == 'nade' then
+        if s == me then
+            local a = ammo[id]
+            if a.clip >= (w.max or 1) then return false end
+            a.clip = a.clip + 1
+        end
+        s.inv[id] = true
+        return true
+    end
+    if w.slot == 1 or w.slot == 2 then                 -- a new primary / pistol replaces the old one
+        for oid, ow in ipairs(weapons) do if ow.slot == w.slot then s.inv[oid] = nil end end
+    end
+    s.inv[id] = true
+    if s == me then
+        local a = ammo[id]
+        a.clip, a.reserve, a.accuracy, a.shots = w.mag, w.reserve, w.accuracy, 0
+        a.burstMode, a.burstLeft, a.dualSide = w.defaultBurst or false, 0, false
+    end
+    return true
+end
+
+function giveKit(s)                              -- what you have at the start of a match or after dying
+    s.inv = { [W_KNIFE] = true }
+    s.inv[s.team == 1 and W_USP or W_GLOCK] = true
+    s.armor, s.helmet = 0, false
+    if s == me then
+        for id, w in ipairs(weapons) do if w.kind == 'nade' then ammo[id].clip = 0 end end
+        resetLocalAmmo(true)
+    end
+    s.weapon = bestWeapon(s)
+end
+
+BUY_TREE = {
+    { label = 'Handguns', items = { W_USP, W_GLOCK, W_DEAGLE, W_P228, W_FIVESEVEN, W_ELITE } },
+    { label = 'Shotguns', items = { W_M3, W_XM1014 } },
+    { label = 'Sub-Machine Guns', items = { W_MP5, W_TMP, W_MAC10, W_UMP45, W_P90 } },
+    { label = 'Rifles', items = { W_AK, W_M4, W_GALIL, W_FAMAS, W_SG552, W_AUG } },
+    { label = 'Sniper Rifles', items = { W_AWP, W_SCOUT, W_SG550, W_G3SG1 } },
+    { label = 'Machine Guns', items = { W_M249 } },
+    { label = 'Equipment', items = { 'kevlar', 'helmet', W_HE, W_FLASH, W_SMOKE } },
+}
+EQUIP = { kevlar = { name = 'Kevlar Vest', price = 650 }, helmet = { name = 'Kevlar + Helmet', price = 1000 } }
+
+function buyOptions(s, page)                    -- the entries shown for a menu page, for this player's team
+    local out = {}
+    for _, it in ipairs(BUY_TREE[page].items) do
+        local w, e = weapons[it], EQUIP[it]
+        if e then out[#out + 1] = { id = it, name = e.name, price = e.price }
+        elseif w and (w.team == nil or w.team == s.team) then out[#out + 1] = { id = it, name = w.name, price = w.price } end
+    end
+    return out
+end
+
+-- returns true on success, or false and the reason
+function buyItem(s, id)
+    local price
+    if EQUIP[id] then price = EQUIP[id].price else price = weapons[id].price end
+    if s.money < price then return false, 'Not enough money' end
+    if EQUIP[id] then
+        local wantHelmet = id == 'helmet'
+        if s.armor >= 100 and (s.helmet or not wantHelmet) then return false, 'You already have that' end
+        if s.armor >= 100 and wantHelmet then price = 350 end                 -- the helmet alone
+        if s.money < price then return false, 'Not enough money' end
+        s.armor, s.helmet = 100, s.helmet or wantHelmet
+    else
+        local w = weapons[id]
+        if w.team ~= nil and w.team ~= s.team then return false, 'Not for your team' end
+        if s.inv[id] and w.kind ~= 'nade' then return false, 'You already have that' end
+        if not giveWeapon(s, id) then return false, 'You cannot carry more' end
+    end
+    s.money = s.money - price
+    return true
+end
+
+-- BEGIN CS SOURCE-STYLE BOT AI (port_cs16_bot_ai.py)
+-- Weapon pools and preference flags are adapted from ReGameDLL_CS's CS bot BuyState.
+-- Team 0 = Terrorists; team 1 = Counter-Terrorists.
+BOT_PRIMARY_BUY = {
+    [0] = { -- Terrorists
+        { W_M3,       'shotgun', false }, { W_XM1014, 'shotgun', false },
+        { W_MAC10,    'smg',     false }, { W_MP5,    'smg',     false },
+        { W_UMP45,    'smg',     false }, { W_P90,    'smg',     false },
+        { W_GALIL,    'rifle',   true  }, { W_AK,     'rifle',   true  },
+        { W_SCOUT,    'sniper',  false }, { W_SG552,  'rifle',   true  },
+        { W_AWP,      'sniper',  true  }, { W_G3SG1,  'sniper',  true  },
+        { W_M249,     'machine', false },
+    },
+    [1] = { -- Counter-Terrorists
+        { W_M3,       'shotgun', false }, { W_XM1014, 'shotgun', false },
+        { W_TMP,      'smg',     false }, { W_MP5,    'smg',     false },
+        { W_UMP45,    'smg',     false }, { W_P90,    'smg',     false },
+        { W_FAMAS,    'rifle',   true  }, { W_SCOUT,  'sniper',  false },
+        { W_M4,       'rifle',   true  }, { W_AUG,    'rifle',   false },
+        { W_SG550,    'sniper',  true  }, { W_AWP,    'sniper',  true  },
+        { W_M249,     'machine', false },
+    },
+}
+BOT_PISTOL_BUY = {
+    [0] = { W_P228, W_DEAGLE, W_ELITE },
+    [1] = { W_P228, W_DEAGLE, W_FIVESEVEN },
+}
+
+function botHasSlot(s, slot)
+    for id, w in ipairs(weapons) do
+        if w.slot == slot and s.inv and s.inv[id] then return id end
+    end
+    return nil
+end
+
+function botBuyPreferences(b)
+    -- Keep one preference profile for the life of the bot, as in CS botprofile weapon preferences.
+    if b.botBuyPrefs then return b.botBuyPrefs end
+    local style
+    if b.aggr > 0.72 then style = 'aggressive'
+    elseif b.skill > 0.70 and b.aggr < 0.38 then style = 'marksman'
+    elseif b.teamwork > 0.78 then style = 'team'
+    else style = 'balanced' end
+    b.botBuyStyle = style
+
+    local scored = {}
+    for _, row in ipairs(BOT_PRIMARY_BUY[b.team] or BOT_PRIMARY_BUY[0]) do
+        local id, class, preferred = row[1], row[2], row[3]
+        local score = getRandomFloat(0, 2.0)
+        if b.skill >= 0.68 and preferred then score = score + 5.0 end
+        if style == 'aggressive' then
+            if class == 'smg' then score = score + 5.0
+            elseif class == 'shotgun' then score = score + 3.5
+            elseif class == 'rifle' then score = score + 1.5
+            elseif class == 'sniper' then score = score - 2.0
+            else score = score - 1.0 end
+        elseif style == 'marksman' then
+            if class == 'sniper' then score = score + 5.0
+            elseif class == 'rifle' then score = score + 2.5
+            elseif class == 'smg' then score = score - 1.5 end
+        elseif style == 'team' then
+            if class == 'rifle' then score = score + 3.0
+            elseif class == 'smg' then score = score + 1.5 end
+        else -- balanced
+            if class == 'rifle' then score = score + 2.0
+            elseif class == 'smg' then score = score + 1.0 end
+        end
+        -- Do not let an expensive sniper/machine gun dominate every profile's affordable buys.
+        local w = weapons[id]
+        score = score - ((w and w.price or 0) / 5000) * (style == 'marksman' and 0.5 or 1.2)
+        scored[#scored + 1] = { id = id, score = score }
+    end
+    table.sort(scored, function(a, c)
+        if a.score == c.score then return a.id < c.id end
+        return a.score > c.score
+    end)
+    b.botBuyPrefs = {}
+    for _, item in ipairs(scored) do b.botBuyPrefs[#b.botBuyPrefs + 1] = item.id end
+    return b.botBuyPrefs
+end
+
+function botAffordableCandidates(b, ids, reserve)
+    local out = {}
+    for _, id in ipairs(ids) do
+        local w = weapons[id]
+        if w and (w.team == nil or w.team == b.team) and w.price <= b.money - reserve then
+            out[#out + 1] = id
+        end
+    end
+    return out
+end
+
+function botPickPistol(b)
+    local pool = BOT_PISTOL_BUY[b.team] or BOT_PISTOL_BUY[0]
+    local affordable = botAffordableCandidates(b, pool, 0)
+    if #affordable == 0 then return nil end
+    -- Deagles are more attractive to accurate bots; aggressive bots are more likely to use Elite.
+    if b.skill > 0.75 and getRandomInt(1, 100) <= 45 then
+        for _, id in ipairs(affordable) do if id == W_DEAGLE then return id end end
+    end
+    if b.botBuyStyle == 'aggressive' then
+        for _, id in ipairs(affordable) do if id == W_ELITE then return id end end
+    end
+    return affordable[getRandomInt(1, #affordable)]
+end
+
+function botReloadDuration(w, clip)
+    if not w then return 2.0 end
+    if w.shells then
+        return min(3.0, max(0.8, (w.mag - (clip or 0)) * (w.reload or 0.55) + 0.45))
+    end
+    return w.reload or 2.0
+end
+-- END CS SOURCE-STYLE BOT AI
+
+function botBuy(b) -- CS-style: preferences first for harder bots, otherwise choose from the team's legal buy pool
+    if AI then AI.init(b) end
+    local startingMoney = b.money
+    local prefs = botBuyPreferences(b)
+    local function try(id) return id and buyItem(b, id) or false end
+
+    -- ReGameDLL's BuyState refuses purchases outside a buy zone.
+    if BSP and BSP.inBuyZone and not BSP.inBuyZone(b.x, b.y, b.jumpZ, b.team) then
+        b.weapon = bestWeapon(b)
+        b.clip = weapons[b.weapon].mag
+        b.reserve = weapons[b.weapon].reserve or 0
+        return
+    end
+
+    -- As in BuyState, try the bot's ranked weapon preferences before random fallback.
+    -- A surviving primary is kept when it is already the first preference; otherwise
+    -- the bot may replace it with its preferred affordable weapon this round.
+    local currentPrimary = botHasSlot(b, 1)
+    if currentPrimary then
+        if prefs[1] ~= currentPrimary then
+            for _, preferred in ipairs(prefs) do
+                if preferred ~= currentPrimary and #botAffordableCandidates(b, { preferred }, 0) > 0 then
+                    try(preferred)
+                    break
+                end
+            end
+        end
+    else
+        local candidates = botAffordableCandidates(b, prefs, 0)
+        if #candidates > 0 then
+            local pick
+            if b.skill >= 0.70 then
+                -- Harder bots bias toward their strongest preferences, with some variety.
+                pick = candidates[getRandomInt(1, min(3, #candidates))]
+            else
+                pick = candidates[getRandomInt(1, #candidates)]
+            end
+            try(pick)
+        end
+    end
+
+    -- Buy armor after the primary, matching the CS bot buy sequence.
+    if (b.armor or 0) < 100 then
+        if b.money >= 1000 then try('helmet')
+        elseif b.money >= 650 then try('kevlar') end
+    elseif not b.helmet and b.money >= 1000 then
+        try('helmet')
+    end
+
+    -- Replace only the team-default pistol; do not keep spending on a pistol we already upgraded.
+    local pistol = botHasSlot(b, 2)
+    local defaultPistol = b.team == 1 and W_USP or W_GLOCK
+    local pistolChance = not pistol and 100 or (pistol == defaultPistol and ((startingMoney < 1000) and 75 or 33) or 0)
+    if pistolChance > 0 and getRandomInt(1, 100) <= pistolChance then
+        try(botPickPistol(b))
+    end
+
+    -- ReGameDLL buys one grenade with a 33.3% chance; avoid flashes beside humans.
+    local allBots, hasGrenade = true, false
+    for _, mate in ipairs(order) do
+        if mate.team == b.team and not mate.isBot then allBots = false end
+    end
+    hasGrenade = b.inv and (b.inv[W_HE] or b.inv[W_FLASH] or b.inv[W_SMOKE]) or false
+    if not hasGrenade and getRandomInt(1, 100) <= 33 then
+        local roll = getRandomInt(1, 100)
+        local grenade
+        if allBots then
+            grenade = roll <= 10 and W_SMOKE or (roll <= 35 and W_FLASH or W_HE)
+        else
+            grenade = roll <= 10 and W_SMOKE or W_HE
+        end
+        try(grenade)
+    end
+
+    b.weapon = bestWeapon(b)
+    b.clip = weapons[b.weapon].mag
+    b.reserve = weapons[b.weapon].reserve or 0
+end
+
+
+-- round results, applied to everybody on every client (each client only trusts its own money)
+function awardRound(winner, reason)
+    game.streak = game.streak or { [0] = 0, [1] = 0 }
+    if AI then AI.hist.tLost = (winner ~= 0) end
+    for team = 0, 1 do
+        if team == winner then
+            game.streak[team] = 0
+        else
+            game.streak[team] = min(4, game.streak[team] + 1)
+        end
+    end
+    for _, s in ipairs(order) do
+        local gain
+        if s.team == winner then
+            gain = (winner == 0 and reason == 'The bomb detonated') and 3500 or 3250
+            if game.mode == 'hostage' and winner == 1 then gain = 3600 end
+        else
+            gain = 1400 + 500 * (game.streak[s.team] - 1)
+            if s.team == 0 and bomb.planted then gain = gain + 800 end
+        end
+        s.money = min(MAX_MONEY, s.money + gain)
+    end
+end
