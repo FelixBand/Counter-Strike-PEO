@@ -142,3 +142,10 @@ colour) and water physics.
 - **Freeplay icon:** the converter uses the default face. To use your own, add `images/icons/icon-<name>.png` to the pack
   and put `<name>` in `weeks/<pack>.json` where it says `"face"`.
 - **Size:** a typical map pack is 1 to 10 MB.
+
+## Forcing an update (`GoldSrcVersion`)
+
+Every chart carries a `"GoldSrcVersion"` number. When the host's charts and a player's charts differ, Psych Online offers that player a
+verify/repair of the mod, which updates it. To make everyone update after you change something, run
+`python dev-tools/bump_chart_version.py` (adds one in every chart of the repository), or point it at your addon folder:
+`python dev-tools/bump_chart_version.py path/to/MyAddon`. Maps converted with `bsp2port.py` get the current number automatically.

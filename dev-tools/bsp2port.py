@@ -932,6 +932,10 @@ def draw_radar(areas, ox, oy, scale, size, path, factor=1):   # factor 4 = the b
     img.resize(size, Image.LANCZOS).save(path)
 
 
+GOLDSRC_VERSION = 1      # written into every chart as "GoldSrcVersion". Hosts and players whose charts differ are offered a verify/repair of the mod,
+                         # which is how an update gets forced. Bump it with dev-tools/bump_chart_version.py (it keeps this number in step).
+
+
 CHART_SECTION = {'sectionNotes': [], 'sectionBeats': 4, 'typeOfSection': 0, 'mustHitSection': True, 'gfSection': False, 'bpm': 120,
                  'changeBPM': False, 'altAnim': False}
 
@@ -939,7 +943,7 @@ CHART_SECTION = {'sectionNotes': [], 'sectionBeats': 4, 'typeOfSection': 0, 'mus
 def make_chart(name):                                          # an empty chart: the "song" is only a way to start the map
     return {'song': {'song': name, 'notes': [dict(CHART_SECTION) for _ in range(120)], 'events': [], 'bpm': 120, 'needsVoices': False,
                      'speed': 1, 'offset': 0, 'player1': 'bf', 'player2': 'bf', 'gfVersion': 'gf', 'stage': 'bl', 'arrowSkin': '',
-                     'splashSkin': '', 'validScore': False}}
+                     'splashSkin': '', 'validScore': False, 'GoldSrcVersion': GOLDSRC_VERSION}}
 
 
 BLANK_STAGE = {'directory': '', 'defaultZoom': 1, 'isPixelStage': False, 'boyfriend': [770, 100], 'girlfriend': [400, 130], 'opponent': [100, 100],
