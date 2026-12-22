@@ -148,6 +148,11 @@ function onCreatePost()
     V.shader = ok and err == ''
     V.viewError = not V.shader and tostring(err) or nil
     V.viewInfo = info
+    makeLuaSprite('csWater', '', 0, 0)                      -- the tint under water
+    makeGraphic('csWater', VIEW_W, VIEW_H, 'FFFFFF')
+    setObjectCamera('csWater', 'other')
+    setProperty('csWater.alpha', 0)
+    addLuaSprite('csWater', true)
     makeLuaSprite('csShade', '', 0, 0)
     makeGraphic('csShade', VIEW_W, VIEW_H, 'FFFFFF')
     setObjectCamera('csShade', 'other')

@@ -43,6 +43,7 @@ local MODULES = {
     'gamemodes/counter-strike/ai',
     'gamemodes/counter-strike/net',
     'engine/map',
+    'engine/water',
     'engine/chat',
     'engine/setup',
     'engine/frame',

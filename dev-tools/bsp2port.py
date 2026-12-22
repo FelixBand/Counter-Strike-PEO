@@ -73,6 +73,9 @@ class Bsp:
                          for e in self.surfedges[first:first + count]])
 
 
+WATER_FOG = {}      # water texture name -> (r, g, b, density), kept in the palette of the texture (Xash3D: image.fogParams)
+
+
 def decode_miptex(buf, off):
     name, w, h, m0 = struct.unpack_from('<16s3I', buf, off)
     name = name.split(b'\0')[0].decode('latin1').lower()
@@ -81,6 +84,8 @@ def decode_miptex(buf, off):
     idx = np.frombuffer(buf, np.uint8, w * h, off + m0).reshape(h, w)
     m3 = struct.unpack_from('<4I', buf, off + 24)[3]
     pal = np.frombuffer(buf, np.uint8, 768, off + m3 + (w // 8) * (h // 8) + 2).reshape(256, 3)
+    if name.startswith('!') or name.startswith('water'):          # the fog colour is palette entry 3, its density the red of entry 4
+        WATER_FOG[name] = (int(pal[3][0]), int(pal[3][1]), int(pal[3][2]), int(pal[4][0]))
     rgba = np.dstack([pal[idx], np.full((h, w), 255, np.uint8)])
     if name.startswith('{'):
         rgba[idx == 255] = 0
@@ -274,12 +279,16 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
         m = e.get('model', '')
         if m.startswith('*') and e.get('classname') in DRAWN_ENTS:
             drawn.append((int(m[1:]), door_of.get(int(m[1:]), 0)))
-    faces, fdoor, sky = [], [], []
+    faces, fdoor, sky, falpha = [], [], [], []
+    water, buried_faces = water_models(bsp), 0
     for model, door in drawn:
         first, num = bsp.models[model][14], bsp.models[model][15]
         for f in bsp.faces[first:first + num]:
             name = textures[bsp.texinfo[f[4]][8]][0]
             if name in INVISIBLE:
+                continue
+            if model in water and buried(bsp, f, model, water):
+                buried_faces += 1
                 continue
             if name == 'sky':
                 if not door:
@@ -287,6 +296,8 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
                 continue
             faces.append(Face(bsp, f, textures))
             fdoor.append(door)
+            alpha = water[model][1] if model in water and name.startswith('!') else 255      # blended water surface
+            falpha.append(alpha)
 
     masked = [f.tex.shape[2] == 4 and bool(f.tex[..., 3].min() < 255) for f in faces]
     lit = [has_lightmap(bsp, f) for f in faces]
@@ -344,10 +355,10 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
             lmx[i] = (x, y)
         lmsize = (lside, lheight)
 
-    buffers = {}                                               # (kind, page, door) -> [(vertices, indices)] chunks
+    buffers = {}                                               # (kind, page, door, alpha) -> [(vertices, indices)] chunks
 
-    def add(kind, page, door, verts):                          # verts: x y z u v lu lv, a convex polygon fan
-        chunks = buffers.setdefault((kind, page, door), [])
+    def add(kind, page, door, verts, alpha=0):                 # verts: x y z u v lu lv, a convex polygon fan
+        chunks = buffers.setdefault((kind, page, door, alpha), [])
         if not chunks or len(chunks[-1][0]) // 7 + len(verts) > 20000:
             chunks.append(([], []))
         v, idx = chunks[-1]
@@ -357,7 +368,7 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
         for k in range(1, len(verts) - 1):
             idx.extend((base, base + k, base + k + 1))
 
-    for i, (face, door) in enumerate(zip(faces, fdoor)):
+    for i, (face, door, fa) in enumerate(zip(faces, fdoor, falpha)):
         sx, sy = (0, 0) if 0 < door < BRK_BASE else (ox, oy)   # a door's vertices are relative to its origin (see @doors); a breakable's are not
 
         def pos(p):                                            # world space for the renderer: X = port x, Y = up, Z = -port y
@@ -388,7 +399,10 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
                 else:
                     lu = lv = 0
                 rows.append(pos(r[:3]) + [round(u, 5), round(v, 5), round(lu, 4), round(lv, 4)])
-            add(1 if i in lmx else 0, pg, door, rows)
+            if fa < 255:
+                add(2, pg, door, rows, fa)                  # kind 2: translucent water (never lightmapped), its own material per alpha
+            else:
+                add(1 if i in lmx else 0, pg, door, rows)
     sky_chunks = [([], [])]
     for pts in sky:
         v, idx = sky_chunks[-1]
@@ -397,7 +411,9 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
             v.extend(pos_row(p, ox, oy) + [0, 0, 0, 0])
         for k in range(1, len(pts) - 1):
             idx.extend((base, base + k, base + k + 1))
-    chunks = sorted(buffers.items(), key=lambda kv: (kv[0][2], kv[0][0], kv[0][1]))
+    chunks = sorted(buffers.items(), key=lambda kv: (kv[0][2], kv[0][0], kv[0][1], kv[0][3]))
+    if water:
+        LOG(f'  {len(water)} water volume(s): {buried_faces} faces left out (against walls or other water), {sum(1 for a in falpha if a < 255)} translucent')
     LOG(f'  {len(faces)} faces, texture page(s) {side}x{heights}, lightmap {"%dx%d" % lmsize if lmpage is not None else "none"}')
     return atlases, lmpage, chunks, sky_chunks
 
@@ -473,14 +489,80 @@ def buy_zone_rows(bsp, ox, oy):
     return rows
 
 
-def point_contents(bsp, x, y, z):
-    """The contents (-1 empty, -2 solid, ...) of a point in BSP space, walking the drawing tree of the world model."""
-    num = bsp.models[0][9]
+def model_contents(bsp, model, x, y, z):
+    """The contents (-1 empty, -2 solid, -3 water...) of a point in BSP space, walking the drawing tree of a model."""
+    num = bsp.models[model][9]
     while num >= 0:
         p, front, back = bsp.nodes[num]
         nx, ny, nz, d = bsp.planes[p]
         num = front if nx * x + ny * y + nz * z - d >= 0 else back
     return bsp.leafs[-1 - num]
+
+
+def point_contents(bsp, x, y, z):
+    """The contents of a point in BSP space in the world model."""
+    return model_contents(bsp, 0, x, y, z)
+
+
+def water_models(bsp):
+    """func_water brushes: {model: (contents, alpha 0-255)}. In the game a func_water with a negative skin is a volume of that
+    contents (-3 water, -4 slime, -5 lava) that does not block anything (a skin of 0 makes it a plain door). The surface is drawn
+    with the entity's renderamt when its rendermode blends (2 texture, 5 additive), otherwise opaque (the world's sv_wateralpha is 1)."""
+    out = {}
+    for e in bsp.entities:
+        m = e.get('model', '')
+        if e.get('classname') != 'func_water' or not m.startswith('*'):
+            continue
+        try:
+            skin = int(float(e.get('skin', '0')))
+        except ValueError:
+            skin = 0
+        if skin >= 0:
+            continue
+        try:
+            mode, amt = int(e.get('rendermode', '0')), int(float(e.get('renderamt', '255')))
+        except ValueError:
+            mode, amt = 0, 255
+        out[int(m[1:])] = (skin, max(0, min(255, amt)) if mode in (2, 5) else 255)
+    return out
+
+
+def water_rows(bsp, ox, oy):
+    """@water: one row per volume: head node of its drawing tree, contents, the fog (r g b density) of its first water texture and the
+    box around it (port space), so the game only walks the tree of a volume the point is near."""
+    names = [struct.unpack_from('<16s', bsp.raw(2), off)[0].split(b'\0')[0].decode('latin1').lower()
+             for off in struct.unpack_from(f'<{struct.unpack_from("<i", bsp.raw(2))[0]}i', bsp.raw(2), 4)]
+    rows = []
+    for model, (skin, _) in sorted(water_models(bsp).items()):
+        first, num = bsp.models[model][14], bsp.models[model][15]
+        fog = (0, 0, 0, 0)
+        for f in bsp.faces[first:first + num]:
+            nm = names[bsp.texinfo[f[4]][8]]
+            if nm in WATER_FOG:
+                fog = WATER_FOG[nm]
+                break
+        x0, y0, z0, x1, y1, z1 = bsp.models[model][:6]
+        rows.append((bsp.models[model][9], skin, *fog, round(x0 + ox, 2), round(oy - y1, 2), round(z0, 2), round(x1 + ox, 2), round(oy - y0, 2), round(z1, 2)))
+    return rows
+
+
+def buried(bsp, f, model, volumes):
+    """A face of a water brush that lies against a wall, the floor, or the water of another brush. It is never seen and would only
+    z-fight with whatever it lies on. f: a face of `model`; volumes: the models that hold water."""
+    pts = bsp.face_points(f)
+    nx, ny, nz, _ = bsp.planes[f[0]]
+    if f[1]:
+        nx, ny, nz = -nx, -ny, -nz                                 # the face looks out of the brush
+    c = pts.mean(0)
+    samples = [c] + [c + (p - c) * 0.8 for p in pts[:8]]
+    for p in samples:
+        q = p + np.array([nx, ny, nz]) * 2.0
+        if model_contents(bsp, 0, *q) == -2:
+            continue
+        if any(m != model and model_contents(bsp, m, *q) != -1 for m in volumes):
+            continue
+        return False
+    return True
 
 
 def ladder_rows(bsp, areas, index, ox, oy, box):
@@ -583,6 +665,24 @@ def breakable_rows(bsp, ox, oy):
         out.append((rowno[int(e['model'][1:])], max(1.0, float(e.get('health', 1) or 1)), int(e.get('material', 0) or 0),
                     int(float(e.get('spawnflags', 0) or 0)), n))
     return out
+
+
+def patch_water(bsp, ox, oy, path):
+    """Put @water into an existing world.txt, leaving everything else in it (hand edits) alone."""
+    if not path.exists():
+        return 'no world.txt to patch'
+    rows = water_rows(bsp, ox, oy)
+    out, skip = [], False
+    for ln in path.read_text().split('\n'):
+        if ln.startswith('@'):
+            skip = ln == '@water'
+            if ln == '@meta':
+                out.append('@water')
+                out.extend(' '.join(num(v) for v in r) for r in rows)
+        if not skip:
+            out.append(ln)
+    path.write_text('\n'.join(out))
+    return f'{len(rows)} water volumes written to world.txt'
 
 
 def patch_breakables(bsp, ox, oy, path):
@@ -823,6 +923,7 @@ def write_world(bsp, areas, ox, oy, path, radar_scale):
             rescue.append(box(i))
     solid = solid_rows(bsp, ox, oy)[0]
     section('models', solid)
+    section('water', water_rows(bsp, ox, oy))
 
     spawns, cs_spawns = spawn_rows(bsp, ox, oy)
     section('spawns', spawns)
@@ -1098,18 +1199,19 @@ def _convert(bsp_path, name, wads, nav, title, pages, world_only, graphics_only,
     if lmpage is not None:
         Image.fromarray(lmpage).save(img / 'lightmap.png', optimize=True)
     meshes = []
-    for (kind, page, door), chunks in buffers:
-        meshes += [dict(tex=page, door=door, kind=kind, v=v, i=idx) for v, idx in chunks]
-    meshes += [dict(tex=-1, door=0, kind=0, v=v, i=idx) for v, idx in sky if idx]
+    for (kind, page, door, alpha), chunks in buffers:
+        meshes += [dict(tex=page, door=door, kind=kind, alpha=alpha, v=v, i=idx) for v, idx in chunks]
+    meshes += [dict(tex=-1, door=0, kind=0, alpha=0, v=v, i=idx) for v, idx in sky if idx]
     skyc = SKY_COLOR[0] << 16 | SKY_COLOR[1] << 8 | SKY_COLOR[2]
     # plain text: the game's scripting can't read JSON. Header: sky colour, texture pages, meshes, lightmap pages (1 = format 2)
     out = [f'{skyc} {len(atlases)} {len(meshes)} {1 if lmpage is not None else 0}']
-    for m in meshes:                                           # kind 0: plain, 1: lit (texture x overbright, then the lightmap layer)
-        out += [f"{m['tex']} {len(m['v']) // 7} {len(m['i'])} {m['door']} {m['kind']}", ' '.join(num(x) for x in m['v']), ' '.join(map(str, m['i']))]
+    for m in meshes:                                           # kind 0: plain, 1: lit (texture x overbright, then the lightmap layer), 2: translucent water (alpha 0-255 in the 6th number)
+        out += [f"{m['tex']} {len(m['v']) // 7} {len(m['i'])} {m['door']} {m['kind']} {m['alpha']}", ' '.join(num(x) for x in m['v']), ' '.join(map(str, m['i']))]
     (OUT / 'maps' / name / 'mesh.txt').write_text('\n'.join(out) + '\n')
 
     if graphics_only:
-        LOG(f'{name}: textures, lightmap and mesh.txt rewritten; {patch_breakables(bsp, ox, oy, OUT / "maps" / name / "world.txt")}; radar and song left alone')
+        LOG(f'{name}: textures, lightmap and mesh.txt rewritten; {patch_breakables(bsp, ox, oy, OUT / "maps" / name / "world.txt")}; '
+            f'{patch_water(bsp, ox, oy, OUT / "maps" / name / "world.txt")}; radar and song left alone')
         return result
     LOG('collision, spawns, bomb sites, bot navigation')
     w, h = x1 + ox, oy - y0

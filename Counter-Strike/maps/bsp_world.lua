@@ -684,6 +684,121 @@ local function ladderTick(s, dt, wantDuck, jump, hull, half, x, y, z)
     return true
 end
 
+
+-- ===== water (pm_shared.c: PM_CheckWater, PM_WaterMove, PM_CheckWaterJump, PM_WaterJump and the swimming part of PM_Jump) =============
+-- Water comes from two places, like in the engine: leaves of the world whose contents are water, and func_water brushes. A func_water
+-- is a volume of its own that does not block anything: a point is in it when it is inside the brush (its own drawing tree) and
+-- the entity's skin (-3 water, -4 slime, -5 lava) is then its contents. @water rows: head node, contents, fog r g b density, box.
+local CONTENTS_WATER, CONTENTS_SLIME = -3, -4
+local waters, worldWater = {}, false
+for _, r in ipairs(sec.water or {}) do
+    waters[#waters + 1] = { head = r[1], skin = r[2], fr = r[3], fg = r[4], fb = r[5], dens = r[6], x0 = r[7], y0 = r[8], z0 = r[9],
+        x1 = r[10], y1 = r[11], z1 = r[12] }
+end
+for _, r in ipairs(sec.nodes) do
+    for k = 2, 3 do if r[k] <= -3 and r[k] > -15 and r[k] ~= SKY then worldWater = true end end
+end
+W.hasWater = #waters > 0 or worldWater
+local RANK = { [-3] = 1, [-4] = 2, [-5] = 3 }                -- RankForContents: the stronger liquid wins where volumes overlap
+local function isLiquid(c) return c <= -3 and c > -15 and c ~= SKY end
+
+-- PM_PointContents: the world, then every func_water the point is in
+local function pointContents(x, y, z, want)
+    local c = contentsAt(drawTree, 0, x, y, z)
+    local vol
+    for i = 1, #waters do
+        local v = waters[i]
+        if x >= v.x0 and x <= v.x1 and y >= v.y0 and y <= v.y1 and z >= v.z0 and z <= v.z1
+                and contentsAt(drawTree, v.head, x, y, z) ~= EMPTY then
+            vol = vol or v
+            if (RANK[v.skin] or 0) > (RANK[c] or 0) then c = v.skin vol = v end
+        end
+    end
+    if want then return c, vol end
+    return c
+end
+W.pointContents = pointContents
+
+-- the fog of the water around a point (Xash3D: the colour and density kept in the palette of the water texture), nil when dry
+function W.waterFog(x, y, z)
+    if not W.hasWater then return nil end
+    local c, vol = pointContents(x, y, z, true)
+    if not isLiquid(c) then return nil end
+    local r, g, b, d = 0, 0, 0, 0
+    if vol and vol.dens > 0 then r, g, b, d = vol.fr, vol.fg, vol.fb, vol.dens end
+    if d == 0 then r, g, b, d = 40, 70, 100, 60 end          -- no texture colour found (map converted without its WADs)
+    return r, g, b, d * 0.000025, c
+end
+
+local function sound(s, kind) if W.sound then W.sound(s, kind) end end
+
+-- PM_CheckWater. (x, y, z) is the centre of the hull; view is the eye above it
+local function checkWater(s, x, y, z, half, view)
+    local lvl, typ = 0, EMPTY
+    local c = pointContents(x, y, z - half + 1)
+    if isLiquid(c) then
+        typ, lvl = c, 1                                        -- feet in it
+        if isLiquid(pointContents(x, y, z)) then               -- the middle of the hull: waist
+            lvl = 2
+            if isLiquid(pointContents(x, y, z + view)) then lvl = 3 end     -- the eyes
+        end
+    end
+    s.waterlevel, s.watertype = lvl, typ
+    return lvl, typ
+end
+
+-- PM_CheckWaterJump: swimming into a ledge you can get your head over, you hop out
+local function checkWaterJump(s, half, x, y, z, fx, fy)
+    if (s.wjTime or 0) > 0 then return end
+    if s.jumpVZ < -180 then return end                         -- just jumped in
+    local cur = sqrt(s.vx * s.vx + s.vy * s.vy)
+    local fl = sqrt(fx * fx + fy * fy)
+    if fl < 1e-6 then return end
+    fx, fy = fx / fl, fy / fl
+    if cur ~= 0 and (s.vx * fx + s.vy * fy) / cur < 0 then return end     -- backing into the water
+    local sz = z + 8                                           -- WJ_HEIGHT
+    local t1 = trace(0, x, y, sz, x + fx * 24, y + fy * 24, sz)
+    if t1.fraction < 1 and abs(t1.nz) < 0.1 then               -- facing a near vertical wall
+        sz = z + half                                          -- the top of the head
+        local t2 = trace(0, x, y, sz, x + fx * 24, y + fy * 24, sz)
+        if t2.fraction == 1 then
+            s.wjTime, s.jumpVZ = 2.0, 225
+            s.wjDX, s.wjDY = -50 * t1.nx, -50 * t1.ny
+        end
+    end
+end
+
+-- PM_WaterMove. dx, dy, dz: where the keys point (a unit vector, pitch included); wishSpeed: how fast (0 = no keys).
+-- Returns the new position, or nil when it did not move (wishspeed under 0.1 returns before the move, as in the original)
+local function waterMove(s, dt, hull, x, y, z, dx, dy, dz, wishSpeed)
+    local wvx, wvy, wvz = dx * wishSpeed, dy * wishSpeed, dz * wishSpeed
+    if wishSpeed <= 0 then wvz = wvz - 60 end                  -- no keys: drift towards the bottom
+    local ws = sqrt(wvx * wvx + wvy * wvy + wvz * wvz) * 0.8   -- "slow us down a bit"
+    local vx, vy, vz = s.vx, s.vy, s.jumpVZ
+    local speed = sqrt(vx * vx + vy * vy + vz * vz)
+    local newspeed = 0
+    if speed > 0 then                                          -- water friction (sv_friction, not the ground's stop speed)
+        newspeed = max(0, speed - dt * speed * PHYS.friction)
+        local k = newspeed / speed
+        vx, vy, vz = vx * k, vy * k, vz * k
+    end
+    s.vx, s.vy, s.jumpVZ = vx, vy, vz
+    if ws < 0.1 then return end
+    local add = ws - newspeed
+    if add > 0 then
+        local len = sqrt(wvx * wvx + wvy * wvy + wvz * wvz)
+        local acc = min(PHYS.accel * ws * dt, add)
+        s.vx, s.vy, s.jumpVZ = vx + acc * wvx / len, vy + acc * wvy / len, vz + acc * wvz / len
+    end
+    -- assume it is a stair or a slope: press down from a step height above the destination
+    local ex, ey, ez = x + s.vx * dt, y + s.vy * dt, z + s.jumpVZ * dt
+    local t = trace(hull, ex, ey, ez + 19, ex, ey, ez)
+    if not t.startsolid and not t.allsolid then return t.x, t.y, t.z end
+    local fx, fy, fz, nvx, nvy, nvz = flyMove(hull, x, y, z, s.vx, s.vy, s.jumpVZ, dt)
+    s.vx, s.vy, s.jumpVZ = nvx, nvy, nvz
+    return fx, fy, fz
+end
+
 -- One tick. s: x, y, jumpZ (feet), vx, vy, jumpVZ, onGround, hullDuck
 function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump, duckScale, walking, walkScale)
     if wantDuck and not s.hullDuck then
@@ -712,6 +827,63 @@ function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump, duckScale, walki
         local handled, changed = ladderTick(s, dt, s.hullDuck, jump, hull, half, x, y, z)
         if handled then return end
         if changed then x, y, z = s.x, s.y, s.jumpZ + half end
+    end
+
+    local view = (s.hullDuck and 30 or 53) - half              -- the eye above the middle of the hull
+    local lvl, oldLvl = 0, 0
+    if W.hasWater then
+        s.swimT = max(0, (s.swimT or 0) - dt)
+        lvl = checkWater(s, x, y, z, half, view)                -- PM_CatagorizePosition starts with this
+        oldLvl = lvl
+        local li = s.ladderIn
+        -- water jump: leaping out of the water onto a ledge. Gravity only counts while we are out of it (PM_AddCorrectGravity)
+        if (s.wjTime or 0) > 0 then
+            local vz = s.jumpVZ
+            if lvl < 2 then vz = vz - PHYS.gravity * dt / 2 end
+            s.wjTime = min(s.wjTime, 10) - dt
+            if s.wjTime < 0 or lvl == 0 then s.wjTime = 0 end
+            s.vx, s.vy = s.wjDX, s.wjDY
+            local nvx, nvy, nvz
+            x, y, z, nvx, nvy, nvz = flyMove(hull, x, y, z, s.vx, s.vy, vz, dt)
+            s.vx, s.vy, s.jumpVZ = nvx, nvy, nvz
+            checkWater(s, x, y, z, half, view)
+            s.onGround = false
+            s.x, s.y, s.jumpZ = x, y, z - half
+            return
+        end
+        if lvl >= 2 then                                        -- swimming
+            local fx, fy = wishX, wishY                         -- flat forward: where we look (bots: where they go)
+            local dx, dy, dz = wishX, wishY, 0
+            if li then
+                fx, fy = cos(li.yaw), sin(li.yaw)
+                if li.fw ~= 0 or li.st ~= 0 then                -- forward includes the pitch: look down and swim down
+                    local cp, sp, ca, sa = cos(li.pitch), sin(li.pitch), cos(li.yaw), sin(li.yaw)
+                    local ax, ay, az = ca * cp * li.fw - sa * li.st, sa * cp * li.fw + ca * li.st, sp * li.fw
+                    local l = sqrt(ax * ax + ay * ay + az * az)
+                    dx, dy, dz = ax / l, ay / l, az / l
+                end
+            end
+            if lvl == 2 then checkWaterJump(s, half, x, y, z, fx, fy) end
+            if s.jumpVZ < 0 and (s.wjTime or 0) > 0 then s.wjTime = 0 end
+            if (li and li.swim) or not li then   -- the jump key held (bots: always, they want the surface)
+                if (s.wjTime or 0) > 0 then
+                    s.wjTime = max(0, s.wjTime - dt)
+                else
+                    s.onGround = false
+                    s.jumpVZ = s.watertype == CONTENTS_WATER and 100 or (s.watertype == CONTENTS_SLIME and 80 or 50)
+                    if s.swimT <= 0 then s.swimT = 1 sound(s, 'wade') end
+                end
+            end
+            local nx, ny, nz = waterMove(s, dt, hull, x, y, z, dx, dy, dz, wishSpeed)
+            if nx then x, y, z = nx, ny, nz end
+            local g = trace(hull, x, y, z, x, y, z - 2)         -- PM_CatagorizePosition: no snapping to the floor while swimming
+            s.onGround = s.jumpVZ <= 180 and g.fraction < 1 and g.nz >= 0.7
+            if s.onGround then s.wjTime = 0 end
+            local nl = checkWater(s, x, y, z, half, view)
+            if (oldLvl == 0) ~= (nl == 0) then sound(s, 'wade') end
+            s.x, s.y, s.jumpZ = x, y, z - half
+            return
+        end
     end
 
     if jump and s.onGround then s.jumpVZ, s.onGround = PHYS.jump, false end
@@ -757,12 +929,15 @@ function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump, duckScale, walki
     end
 
     local g = trace(hull, x, y, z, x, y, z - 2)             -- PM_CategorizePosition
+    local nl = W.hasWater and checkWater(s, x, y, z, half, view) or 0
     if s.jumpVZ <= 180 and g.fraction < 1 and g.nz >= 0.7 then
         s.onGround, s.jumpVZ = true, 0
-        if not g.startsolid then z = g.z end
+        s.wjTime = 0                                        -- standing on something ends a water jump
+        if not g.startsolid and nl < 2 then z = g.z end     -- (not while swimming: that would glue us to the bottom)
     else
         s.onGround = false
     end
+    if nl ~= oldLvl and (nl == 0 or oldLvl == 0) then sound(s, 'wade') end    -- PM_PlayWaterSounds: in or out of the water
     s.x, s.y, s.jumpZ = x, y, z - half
 end
 
@@ -1310,7 +1485,7 @@ function W.createView()
                     for (f in lines[2 + k * 3].split(' ')) v.push(Std.parseFloat(f));
                     var ix = [];
                     for (f in lines[3 + k * 3].split(' ')) ix.push(Std.parseInt(f));
-                    data.meshes.push({ tex: Std.parseInt(h[0]), v: v, i: ix, door: h.length > 3 ? Std.parseInt(h[3]) : 0, kind: h.length > 4 ? Std.parseInt(h[4]) : 0 });
+                    data.meshes.push({ tex: Std.parseInt(h[0]), v: v, i: ix, door: h.length > 3 ? Std.parseInt(h[3]) : 0, kind: h.length > 4 ? Std.parseInt(h[4]) : 0, alpha: h.length > 5 ? Std.parseInt(h[5]) : 255 });
                 }
                 // format 2 stores x y z u v lu lv per vertex; the renderer wants 13 floats (normal, tangent and a second uv set as fillers)
                 function expand(v, light) {
@@ -1381,8 +1556,23 @@ function W.createView()
                 W3.skyMeshes = [];
                 W3.pages = pages;
                 W3.world = [];
+                // translucent water (kind 2): the page's texture drawn blended at the brush's renderamt. Blended materials are drawn after the
+                // opaque ones and do not write depth, so the floor shows through and nothing z-fights with it.
+                var waterMats = new haxe.ds.StringMap();
+                function waterMat(page:Int, alpha:Int) {
+                    var key = page + ':' + alpha;
+                    var wm = waterMats.get(key);
+                    if (wm == null) {
+                        wm = new TextureMaterial(pageTex[page], true, false, false);
+                        wm.alphaBlending = true;
+                        wm.alpha = alpha / 255;
+                        wm.bothSides = true;
+                        waterMats.set(key, wm);
+                    }
+                    return wm;
+                }
                 for (m in data.meshes) {
-                    var mat = m.tex < 0 ? sky : (m.kind == 1 && lightMat != null ? litPages[Std.int(m.tex)] : pages[Std.int(m.tex)]);
+                    var mat = m.tex < 0 ? sky : (m.kind == 2 ? waterMat(Std.int(m.tex), m.alpha) : (m.kind == 1 && lightMat != null ? litPages[Std.int(m.tex)] : pages[Std.int(m.tex)]));
                     var made = mesh(data.v2 ? expand(m.v, false) : m.v, m.i, mat);
                     W3.world.push(made.mesh);
                     var parts = [made.mesh];
@@ -1793,6 +1983,9 @@ function W.createView()
         createCallback('w3Sky', function(on:Bool) {
             for (m in W3.skyMeshes) m.visible = on;
         });
+        createCallback('w3Clear', function(rgb:Int) {
+            W3.view.stage3DProxy.color = rgb;
+        });
         createCallback('w3Hide', function(id:String) {
             var q = W3.quads.get(id);
             if (q != null) q.mesh.visible = false;
@@ -1850,6 +2043,7 @@ function W.vmHide()
 end
 
 function W.sky(on) w3Sky(on) end
+function W.clearColor(rgb) if type(w3Clear) == 'function' then w3Clear(rgb) end end         -- the colour the 3D view is cleared to (the sky)
 function W.lightmap(on) if type(w3Lightmap) == 'function' then w3Lightmap(on) end end
 function W.exposure(tex, light) if type(w3Exposure) == 'function' then return w3Exposure(tex, light) end return false end
 function W.invalidate() w3Invalidate() end

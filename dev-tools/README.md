@@ -198,3 +198,15 @@ mod. `map_pack_loader.lua` is copied into it as `data/<map>/script.lua`: a pack'
 finds this mod, keeps the pack reachable as a global mod, makes this mod current and starts `scripts/counter-strike.lua`.
 See `MAP_PACKS.md` for the player-facing guide. Without `--pack`, `add_song` now writes an empty chart itself (it used to copy
 `data/counter-strike/counter-strike.json` and write a `script.lua`, both gone since the scripts/ change).
+
+## Water
+
+`func_water` brushes and water leaves of the world are real water, ported from `pm_shared.c` (PM_CheckWater, PM_WaterMove, PM_CheckWaterJump,
+the swimming part of PM_Jump) and `CBasePlayer::WaterMove` (12 seconds of air, then 3-4-5 damage a second, given back when you breathe).
+`bsp2port.py` writes them as `@water` in `world.txt` (head node of the brush's drawing tree, contents, the fog colour and density kept
+in the palette of the water texture, and a box). Water faces that lie against a wall, the floor or other water are left out of the mesh
+(they only z-fought with what they lay on), and surfaces whose entity has `rendermode` 2 or 5 become `kind 2` meshes, drawn blended with the
+entity's `renderamt`. To add water to an already converted map without redoing its textures, run `python dev-tools/bsp2port.py map.bsp
+--graphics-only` with the WADs (it patches `@water` into `world.txt`); the mesh needs that run too, for the culling and the translucency.
+The sounds (`pl_wade1-4`, `pl_swim1-4`, `pl_slosh1-4`) are converted by `bake_assets.py` from `cstrike/sound/player`.
+Not done: the waving of the water texture, moving water (func_water that rises or falls), currents, slime and lava damage.

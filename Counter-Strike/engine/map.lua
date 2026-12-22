@@ -7,5 +7,6 @@ function loadMap()
     local chunk, err = loadstring(getTextFromFile('maps/bsp_world.lua'), 'bsp_world')
     if not chunk then debugPrint(tostring(err)) return end
     BSP = chunk({ PHYS = PHYS, map = name })
+    if BSP then BSP.sound = WTR.sound end
     game.mode = BSP and BSP.mode or 'bomb'
 end

@@ -265,6 +265,18 @@ def convert_sounds(names):
         subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(src), '-ar', '44100', '-c:a', 'libvorbis',
                         '-q:a', '4', str(dst)], check=True)
 
+PLAYER_SOUNDS = [f'pl_{k}{i}' for k in ('wade', 'swim', 'slosh') for i in range(1, 5)]      # swimming and wading (pm_shared.c, player.cpp)
+
+def convert_player_sounds():
+    """cstrike/sound/player -> sounds/cstrike/player. Missing files are skipped: the game is silent where a sound is missing."""
+    if not shutil.which('ffmpeg'): return
+    (ROOT/'sounds/cstrike/player').mkdir(parents=True, exist_ok=True)
+    for n in PLAYER_SOUNDS:
+        src, dst = MODELS.parent/'sound'/'player'/f'{n}.wav', ROOT/'sounds/cstrike/player'/f'{n}.ogg'
+        if dst.exists(): continue
+        if not src.exists(): print(f'  {src} not found: skipped'); continue
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(src), '-ar', '44100', '-ac', '1', '-c:a', 'libvorbis', '-q:a', '4', str(dst)], check=True)
+
 def lua(v):
     if v is None: return 'nil'
     if isinstance(v, str): return "'%s'" % v
@@ -277,7 +289,7 @@ def main():
     print('first-person clips'); views, sounds = bake_views()
     print('leg heights'); dz = {k: bake_team(k, c) for k, c in TEAMS.items()}
     bake_muzzle()
-    print('sounds'); convert_sounds(sounds)
+    print('sounds'); convert_sounds(sounds); convert_player_sounds()
     block = ('-- BEGIN GENERATED (dev-tools/bake_assets.py)\n'
              f"VIEW_DATA = {lua([views[w] for w in WEAPONS])}\n"
              f"LEG_DZ = {{ [0] = {lua(dz['t'])}, [1] = {lua(dz['ct'])} }}\n"

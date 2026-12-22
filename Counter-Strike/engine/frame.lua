@@ -229,7 +229,7 @@ function updateMe(dt, live, frozen)
         ((me.x - bomb.x) ^ 2 + (me.y - bomb.y) ^ 2) < 64 ^ 2 and abs(me.jumpZ - bomb.z) < 64
 
     local jump = live and (me.onGround or me.ladder) and not holding and tapped('SPACE') and not CHEATS.noclip
-    if jump then
+    if jump and (me.waterlevel or 0) < 2 then               -- (in the water it is a stroke, not a jump: the movement plays that)
         playCsSound('cstrike/player/pl_jump' .. getRandomInt(1, 2))
     end
 
@@ -253,8 +253,9 @@ function updateMe(dt, live, frozen)
     else
         local still = frozen or planting or defusing
         if still then me.vx, me.vy = 0, 0 end
-        me.ladderIn = { fw = still and 0 or fw, st = st, pitch = V.pitch, yaw = me.ang }
+        me.ladderIn = { fw = still and 0 or fw, st = st, pitch = V.pitch, yaw = me.ang, swim = live and down('SPACE') and not holding }
         BSP.move(me, dt, wx, wy, (len > 0 and not still) and maxSpeed or 0, me.duck, jump, PHYS.duckScale, me.walking, PHYS.walkScale)
+        WTR.tick(me, dt)
     end
 
     -- Keep eye height in sync with the collision solver's accepted stance.
@@ -321,7 +322,7 @@ function updateWorld(dt)
                 if not CHEATS.botStop then
                     s.wx, s.wy, s.wspeed, s.wjump, s.wduck, s.ladderWant = 0, 0, 0, false, false, 0
                     updateBot(s, dt)
-                    if BSP and s.alive then BSP.move(s, dt, s.wx, s.wy, s.wspeed, s.wduck, s.wjump) end
+                    if BSP and s.alive then BSP.move(s, dt, s.wx, s.wy, s.wspeed, s.wduck, s.wjump) WTR.tick(s, dt) end
                 end
             else                                                  -- watching the host's bot: glide to its last snapshot
                 s.x, s.y = s.x + (s.tx - s.x) * k, s.y + (s.ty - s.y) * k
@@ -357,7 +358,14 @@ function updateWorld(dt)
             s.stepDistance = s.stepDistance + d
             if s.stepDistance >= 90 then
                 s.stepDistance = s.stepDistance - 90
-                playAt('cstrike/player/pl_step' .. getRandomInt(1, 4), s.x, s.y, 1100)
+                if BSP.hasWater and BSP.pointContents(s.x, s.y, s.jumpZ + 14.4) == -3 then       -- PM_UpdateStepSound: knee deep (wade)
+                    WTR.play('cstrike/player/pl_wade' .. getRandomInt(1, 4), s, 0.65)
+                elseif BSP.hasWater and BSP.pointContents(s.x, s.y, s.jumpZ + 1) == -3 then      -- feet in it (slosh)
+                    local sl = { 1, 3, 2, 4 }
+                    WTR.play('cstrike/player/pl_slosh' .. sl[getRandomInt(1, 4)], s, 0.5)
+                else
+                    playAt('cstrike/player/pl_step' .. getRandomInt(1, 4), s.x, s.y, 1100)
+                end
                 aiNoise(s.x, s.y, s.jumpZ, 950, s.team, 'step')
             end
         end
@@ -570,6 +578,30 @@ function V.drawMap()
             BSP.smoke(i, sm.x, sm.y, sm.z, 135 * grow, ct.x, ct.y)
         else
             BSP.hideSmoke(i)
+        end
+    end
+
+    -- under water: the engine fogs everything with the colour of the water texture (GL_EXP, density from the texture). The 3D view
+    -- has no fog, so the same thing is approximated: the view is cleared to the fog colour (what the sky would be) and tinted by
+    -- how much fog there is at an average distance of 400 units.
+    do
+        local fr, fg, fb, dens
+        if BSP.hasWater then
+            local eyeZ = ct.jumpZ + (ct.duck and EYE_DUCK or EYE_STAND)
+            fr, fg, fb, dens = BSP.waterFog(ct.x, ct.y, eyeZ)
+        end
+        if fr then
+            local hex = string.format('%02X%02X%02X', fr, fg, fb)
+            if V.waterHex ~= hex then
+                V.waterHex = hex
+                setProperty('csWater.color', getColorFromHex(hex))
+                BSP.clearColor(fr * 65536 + fg * 256 + fb)
+            end
+            setProperty('csWater.alpha', min(0.7, 1 - math.exp(-dens * 400)))
+        elseif V.waterHex then
+            V.waterHex = nil
+            setProperty('csWater.alpha', 0)
+            BSP.clearColor(0x96B0CD)                         -- the sky colour of the map (bsp2port.py SKY_COLOR)
         end
     end
 
