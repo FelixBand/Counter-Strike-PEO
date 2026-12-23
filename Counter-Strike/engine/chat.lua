@@ -123,8 +123,26 @@ ENDING = false
 -- Psych calls onSongStart immediately after PlayState.startSong() creates/starts
 -- FlxG.sound.music. Muting this global channel silences a stale menu track when
 -- the song's Inst asset is absent; weapon/UI sound effects use separate channels.
+--
+-- That stale track also has a length, and PlayState.update() ends the song for good the moment the song position passes
+-- FlxG.sound.music.length (finishSong -> endCallback -> endSong). Online, endSong sends "playerEnded", and once everybody's
+-- stale track has run out (a few minutes, and a different time for everyone) the room ends the match and returns to the lobby.
+-- onComplete and looped do not stop that check, so two things are done:
+--   1. the length of the music is made practically endless (FlxSound.get_length reads the private _length), and
+--   2. PlayState.endCallback, which only finishSong ever calls, does nothing. The mod ends the match itself with endSong()
+--      (hooks.endCheck / the replay), which does not go through it, and the server's "endSong" message does not either.
+local KEEP_MUSIC_ENDLESS = [[
+    var m = FlxG.sound.music;
+    if (m != null) {
+        m.volume = 0;
+        m.looped = true;
+        m.onComplete = null;
+        try { Reflect.setField(m, '_length', 86400000.0 * 365); } catch (e:Dynamic) {}
+    }
+    game.endCallback = function() {};
+]]
 function onSongStart()
-    runHaxeCode("if (FlxG.sound.music != null) FlxG.sound.music.volume = 0;")
+    runHaxeCode(KEEP_MUSIC_ENDLESS)
 end
 -- END SILENT PLACEHOLDER MUSIC
 
@@ -133,7 +151,7 @@ function keepMusicGoing(dt)
     if timers.music < 1 then return end
     timers.music = 0
     if ENDING then return end
-    runHaxeCode("if (FlxG.sound.music != null) { FlxG.sound.music.volume = 0; FlxG.sound.music.looped = true; FlxG.sound.music.onComplete = null; }")
+    runHaxeCode(KEEP_MUSIC_ENDLESS)
 end
 
 function updateChat()
