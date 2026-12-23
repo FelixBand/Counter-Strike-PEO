@@ -1121,7 +1121,7 @@ def draw_radar(areas, ox, oy, scale, size, path, factor=1):   # factor 4 = the b
     img.resize(size, Image.LANCZOS).save(path)
 
 
-GOLDSRC_VERSION = 2      # written into every chart as "GoldSrcVersion". Hosts and players whose charts differ are offered a verify/repair of the mod,
+GOLDSRC_VERSION = 3      # written into every chart as "GoldSrcVersion". Hosts and players whose charts differ are offered a verify/repair of the mod,
                          # which is how an update gets forced. Bump it with dev-tools/bump_chart_version.py (it keeps this number in step).
 
 
