@@ -1,0 +1,470 @@
+-- Counter-Strike's hooks into the engine (see engine/gamemode.lua for the list and when each one is called).
+local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
+local H = GM.cur
+local act = { planting = false, defusing = false }     -- this frame's hold-E results, read again after the movement
+
+function H.kit(s) giveKit(s) end
+function H.spawnBots(myTeam)
+    if not BSP.hasNav then return end                     -- no .nav: nobody to walk the map
+    for team = 0, 1 do
+        local have = (team == myTeam) and 1 or 0
+        for _ = 1, BOTS_PER_TEAM - have do createBot(team) end
+    end
+end
+function H.net(sid, body) return handleNet(sid, body) end
+function H.suicide(s) die(s, s.sid, 0, false) end
+function H.teamChanging(s) if bomb.carrier == s.sid then dropBomb(s, true) end end
+function H.notAlive() plantProg, defuseProg = 0, 0 end
+
+-- ===== input =====
+function H.input(dt)
+    -- buy menu (B): number keys belong to it while it is open; the mouse pointer is handed back while it is
+    local menuWasOpen = V.buy ~= nil                         -- clicks that used the menu must not also shoot or scope
+    local escapeTapped = menuWasOpen and tapped('ESCAPE')
+    if escapeTapped then V.suppressPauseUntil = clock + 0.35 end
+    local wantFree = V.buy ~= nil
+    if wantFree ~= V.buyFree then
+        V.buyFree = wantFree
+        if wantFree then
+            runHaxeCode("game.variables.set('csFree', true); FlxG.mouse.visible = true;")
+        elseif not CHEATS.freeMouse then
+            runHaxeCode("game.variables.set('csFree', false); game.variables.remove('csLX'); game.variables.remove('csWait');")
+        end
+    end
+    local inTime = (game.phase == PH_FREEZE) or (game.phase == PH_LIVE and nowMs() < game.phaseMs + CFG.buyTime * 1000)
+    local inZone = me.alive and BSP.inBuyZone(me.x, me.y, me.jumpZ, me.team)
+    local canBuyNow = inTime and inZone
+    V.inBuyZone, V.canBuy = inZone, canBuyNow
+    if tapped('B') then
+        if V.buy ~= nil then V.buy = nil
+        elseif canBuyNow then V.buy, V.buyMsg = 0, ''
+        elseif me.alive then
+            V.buyNote = inTime and 'You are not in a buy zone.' or 'The buy time has expired.'
+            V.buyNoteUntil = clock + 2
+        end
+    end
+    if V.buy ~= nil and not canBuyNow then V.buy = nil end
+    if V.buy ~= nil then
+        for n, key in ipairs({ 'ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE' }) do
+            if tapped(key) then buyPress(n) end
+        end
+        -- Esc leaves the menu; Backspace (or the right mouse button) goes up one page. (0 is FNF's mute key, so it is not used.)
+        if escapeTapped or tapped('ESCAPE') then
+            V.suppressPauseUntil = clock + 0.35
+            V.buy = nil
+        elseif tapped('BACKSPACE') or clicked('right') then V.buy = (V.buy ~= 0) and 0 or nil end
+        if V.buy ~= nil and clicked('left') then
+            local row = buyRowAt()
+            if row then
+                local count = (V.buy == 0) and #BUY_TREE or #buyOptions(me, V.buy)
+                if row <= count then buyPress(row)
+                elseif row == count + 2 then V.buy = (V.buy ~= 0) and 0 or nil end          -- the Back / Exit row
+            end
+        end
+    end
+    return menuWasOpen, V.buy ~= nil
+end
+
+-- the use key on a hostage (doors and buttons are the engine's)
+function H.use()
+    if game.mode ~= 'hostage' or me.team ~= 1 or not me.alive or not tapped('E') then return false end
+    local h = nearestHostage(me.x, me.y, me.jumpZ, 110)
+    if not h then return false end
+    if game.phase == PH_LIVE then
+        if (not online) or authoritySid() == meSid then useHostage(h, me.sid) else net('U|' .. h.id) end
+        playCsSound('cstrike/weapons/clipin1')
+    end
+    return true
+end
+
+function H.actions(dt, live, len, holding)
+    local site = siteAt(me)
+    local hasBomb = bomb.carrier == me.sid
+    if live and me.alive and bomb.carrier == me.sid and tapped('G') then
+        dropBomb(me)
+        net(string.format('I|0|%d|%d|%d|%s', floor(me.x), floor(me.y), floor(me.jumpZ), me.sid))
+    end
+    act.planting = live and me.onGround and me.team == 0 and not bomb.planted and site ~= nil and holding and hasBomb
+    act.defusing = live and me.onGround and me.team == 1 and bomb.planted and not bomb.defused and holding and
+        ((me.x - bomb.x) ^ 2 + (me.y - bomb.y) ^ 2) < 64 ^ 2 and abs(me.jumpZ - bomb.z) < 64
+    return act.planting or act.defusing
+end
+
+function H.actionsPost(dt, len)
+    local planting, defusing = act.planting, act.defusing
+    -- bomb progress
+    if planting and len == 0 then
+        plantProg = plantProg + dt
+        if plantProg >= PLANT_TIME then
+            plantBomb(me.x, me.y, me.jumpZ)
+            net(string.format('P|%d|%d|%d|%d', floor(me.x), floor(me.y), floor(nowMs()), floor(me.jumpZ)))
+            plantProg = 0
+        end
+    else
+        plantProg = 0
+    end
+    if defusing then
+        if defuseProg == 0 then playCsSound('cstrike/weapons/c4_disarm') end
+        defuseProg = defuseProg + dt
+        aiNoise(bomb.x, bomb.y, bomb.z, 700, 1, 'defuse')
+        if defuseProg >= DEFUSE_TIME then
+            defuseBomb()
+            net('D|1')
+            defuseProg = 0
+        end
+    else
+        defuseProg = 0
+    end
+end
+
+-- ===== frame =====
+function H.afterMe(dt) updateNades(dt) updateHostages(dt) end
+function H.worldTick(dt) updateBombItem() end
+function H.afterWorld(dt, t) updateBomb(t) end
+function H.authority(dt)
+    -- round state machine (only the authority drives it; everybody else follows its G messages)
+    if authoritySid() == meSid then
+        authorityTick()
+        timers.hb = timers.hb + dt
+        if timers.hb >= 2 then timers.hb = 0 broadcastG() end
+    end
+
+end
+function H.netTick(dt)
+    if isBotAuthority() then
+        timers.bots = timers.bots + dt
+        if timers.bots >= BOT_SYNC_DT then
+            timers.bots = 0
+            broadcastBots()
+        end
+    end
+end
+function H.lateFrame(dt, t) ST.flush() end
+function H.endCheck(dt, t)
+    if game.phase == PH_MATCH and not endedSong and clock - matchOverClock > 8 then
+        endedSong, ENDING = true, true
+        if online and authoritySid() == meSid and type(_G.arenaEndRoom) == 'function' then pcall(arenaEndRoom) end
+        ST.finish()                                         -- final numbers, and "finished" so the score gets saved
+        endSong()
+    end
+end
+function H.songEnding() ST.dirty = true ST.flush(true) end
+function H.songEnded() ST.finish() end
+
+-- ===== 3D objects =====
+function H.drawSoldiers(ct)
+    for i = 1, 4 do                                         -- hostages use slots 20-23
+        local h = hosts[i]
+        if h and h.state ~= 2 then
+            local moving = h.drawX and (abs(h.x - h.drawX) + abs(h.y - h.drawY) > 0.3)
+            h.drawX, h.drawY = h.x, h.y
+            if moving then h.walkUntil = clock + 0.25 end
+            local pose                                      -- 0-5 crouched and waiting, 6-9 standing, 10-17 walking
+            if BSP.hostageBlends() then
+                if h.state == 0 then pose = BL.pose(BL.host[1], clock * 9.8)
+                elseif clock < (h.walkUntil or 0) then pose = BL.pose(BL.host[3], clock * 9.4)
+                else pose = BL.pose(BL.host[2], clock * 2.4) end
+            elseif h.state == 0 then pose = floor(clock * 9.8) % 6
+            elseif clock < (h.walkUntil or 0) then pose = 10 + floor(clock * 9.4) % 8
+            else pose = 6 + floor(clock * 2.4) % 4 end
+            if not BSP.hostage(19 + i, (i - 1) % 2, pose, h.ang, h.x, h.y, h.jumpZ) then
+                local legs, torso, legYaw, dz = posesFor(h)
+                BSP.soldier(19 + i, 1, legs, torso, h.ang, legYaw, dz, h.x, h.y, h.jumpZ, ct.x, ct.y)
+            end
+        else
+            BSP.hideSoldier(19 + i)
+        end
+    end
+end
+function H.drawObjects(ct)
+    if bomb.dropped and not bomb.planted then BSP.bomb(true, bomb.dropped.x, bomb.dropped.y, bomb.dropped.z, false, true)
+    else BSP.bomb(bomb.planted and not bomb.defused and not bomb.exploded, bomb.x, bomb.y, bomb.z, clock < V.beepUntil) end
+    local ni, bi = 0, 0
+    for _, n in ipairs(nades) do
+        if not n.dead and ni < 8 then BSP.nade(ni, n.kind, n.x, n.y, n.z, ct.x, ct.y) ni = ni + 1
+        elseif n.dead and n.boomUntil and n.kind ~= W_SMOKE and bi < 4 then
+            BSP.blast(bi, n.kind, n.x, n.y, n.z, n.kind == W_HE and 70 or 40, ct.x, ct.y) bi = bi + 1
+        end
+    end
+    for i = ni, 7 do BSP.hideNade(i) end
+    for i = bi, 3 do BSP.hideBlast(i) end
+    for i = 1, 4 do
+        local sm = smokes[i]
+        if sm and clock < sm.untilT then
+            local grow = min(1, (clock - sm.born) / 1.2)
+            BSP.smoke(i, sm.x, sm.y, sm.z, 135 * grow, ct.x, ct.y)
+        else
+            BSP.hideSmoke(i)
+        end
+    end
+
+end
+
+-- ===== radar / HUD =====
+function H.createRadar()
+    for _, name in ipairs(BSP.mode == 'bomb' and { 'A', 'B' } or {}) do
+        local sx, sy = BSP.siteGoal(name)
+        mkText('csMMT' .. name, name, MM_X + sx * MMS - 10, MM_Y + sy * MMS - 8, 20, 14, 'FFD060', 'center')
+    end
+end
+function H.radar(place)
+    if BSP.mode == 'bomb' then
+        for _, name in ipairs({ 'A', 'B' }) do
+            local sx, sy = BSP.siteGoal(name)
+            if sx then
+                local out = place('csMMT' .. name, sx, sy, 10, 12)
+                setProperty('csMMT' .. name .. '.y', getProperty('csMMT' .. name .. '.y') - 7)       -- (text boxes are taller than they are wide)
+                setProperty('csMMT' .. name .. '.alpha', out and 0.7 or 1)
+            end
+        end
+    end
+end
+function H.createHud()
+    mkText('csScore', '', 0, 10, VIEW_W, 22, 'FFFFFF', 'center')
+    mkText('csTimer', '', 0, VIEW_H - 62, VIEW_W, 34, HUD_COLOR, 'center')
+    mkText('csBanner', '', 0, 200, VIEW_W, 32, 'FFFFFF', 'center')
+    mkText('csMoney', '', VIEW_W - 428, VIEW_H - 100, 400, 30, 'FFD060', 'right')
+    -- the buy menu, in the style of the CS 1.6 text menu: a translucent panel on the left, orange entries, grey when unaffordable
+    mkRect('csBuyBG', BUY.x, BUY.y, BUY.w, BUY.bgH, '000000', 0.55)
+    mkText('csBuyT', '', BUY.x + 14, BUY.y + 10, BUY.w - 28, 20, 'FFFFFF', 'left')
+    mkText('csBuyM', '', BUY.x + 14, BUY.y + 10, BUY.w - 28, 20, 'FFD060', 'right')
+    for i = 1, BUY.rows do
+        mkText('csBuyL' .. i, '', BUY.x + 14, BUY.y + 42 + (i - 1) * BUY.rowH, BUY.w - 120, 18, BUY.on, 'left')
+        mkText('csBuyP' .. i, '', BUY.x + BUY.w - 114, BUY.y + 42 + (i - 1) * BUY.rowH, 100, 18, BUY.on, 'right')
+    end
+    mkText('csBuyNote', '', 0, VIEW_H / 2 + 90, VIEW_W, 20, 'FF5A5A', 'center')
+    mkText('csBuyZone', '', 28, VIEW_H - 100, 300, 16, '40E040', 'left')
+    setProperty('csBuyBG.visible', false)
+    mkRect('csBarBG', VIEW_W / 2 - 150, 520, 300, 14, '000000', 0.6)
+    mkRect('csBar', VIEW_W / 2 - 150, 520, 1, 14, 'FFA000', 1)
+    mkText('csBarT', '', 0, 496, VIEW_W, 18, 'FFFFFF', 'center')
+    setProperty('csBarBG.visible', false)
+    setProperty('csBar.visible', false)
+
+end
+function H.hud(dt, t)
+    local timerText = ''
+    if game.phase == PH_FREEZE then
+        timerText = string.format('0:%02d', ceil(max(0, (game.phaseMs + (CFG.freeze * 1000) - t) / 1000)))
+    elseif game.phase == PH_LIVE then
+        if bomb.planted and not bomb.defused then
+            timerText = 'BOMB PLANTED'
+        elseif isPractice(#teamMembers(0), #teamMembers(1)) then
+            timerText = ''                                   -- nothing to count down to
+        else
+            local left = max(0, (game.phaseMs + (CFG.round * 1000) - t) / 1000)
+            timerText = string.format('%d:%02d', floor(left / 60), floor(left % 60))
+        end
+    end
+    setText('csTimer', timerText)
+    setText('csMoney', string.format('$ %d', floor(me.money)))
+    -- the buy menu
+    local open = V.buy ~= nil
+    if open then
+        local title, rows, money = 'Buy', {}, floor(me.money)
+        if V.buy == 0 then
+            for i, page in ipairs(BUY_TREE) do rows[#rows + 1] = { i .. '. ' .. page.label, '', true, true } end
+            rows[#rows + 1] = { '', '', true }
+            rows[#rows + 1] = { 'Exit  (Esc)', '', true, true }
+        else
+            title = BUY_TREE[V.buy].label
+            for i, o in ipairs(buyOptions(me, V.buy)) do rows[#rows + 1] = { i .. '. ' .. o.name, '$' .. o.price, me.money >= o.price, true } end
+            rows[#rows + 1] = { '', '', true }
+            rows[#rows + 1] = { 'Back  (Backspace)', '', true, true }
+            if V.buyMsg and V.buyMsg ~= '' then rows[#rows + 1] = { '', '', true } rows[#rows + 1] = { V.buyMsg, '', true } end
+        end
+        setText('csBuyT', title)
+        setText('csBuyM', '$' .. money)
+        local hover = buyRowAt()
+        for i = 1, BUY.rows do
+            local r = rows[i]
+            setText('csBuyL' .. i, r and r[1] or '')
+            setText('csBuyP' .. i, r and r[2] or '')
+            local color = (r and r[3]) and BUY.on or BUY.off
+            if r and r[3] and r[4] and hover == i then color = 'FFFFFF' end                     -- the entry under the pointer
+            if V['buyColor' .. i] ~= color then
+                V['buyColor' .. i] = color
+                setTextColor('csBuyL' .. i, color)
+                setTextColor('csBuyP' .. i, color)
+            end
+        end
+        -- the panel is as tall as the page needs; scale about the top edge
+        local want = 42 + #rows * BUY.rowH + 14
+        local k = want / BUY.bgH
+        setProperty('csBuyBG.scale.y', k)
+        setProperty('csBuyBG.y', BUY.y - BUY.bgH / 2 * (1 - k))
+    else
+        for _, tag in ipairs({ 'csBuyT', 'csBuyM' }) do setText(tag, '') end
+        for i = 1, BUY.rows do setText('csBuyL' .. i, '') setText('csBuyP' .. i, '') end
+    end
+    setProperty('csBuyBG.visible', open)
+    setText('csBuyNote', (V.buyNote and clock < (V.buyNoteUntil or 0)) and V.buyNote or '')
+    setText('csBuyZone', (V.canBuy and me.alive) and 'BUY ZONE  (B)' or '')
+    local prog, label = 0, ''
+    if plantProg > 0 then prog, label = plantProg / PLANT_TIME, 'PLANTING THE BOMB  (stand still, hold E)' end
+    if defuseProg > 0 then prog, label = defuseProg / DEFUSE_TIME, 'DEFUSING  (hold E)' end
+    setProperty('csBarBG.visible', prog > 0)
+    setProperty('csBar.visible', prog > 0)
+    if prog > 0 then setGraphicSize('csBar', max(1, floor(300 * prog)), 14) updateHitbox('csBar') end
+    if me.alive and game.phase == PH_LIVE and me.team == 0 and not bomb.planted and plantProg == 0 and siteAt(me) then
+        label = bomb.carrier == me.sid and 'HOLD E TO PLANT THE BOMB' or ''
+    end
+    if label == '' and me.alive and game.phase == PH_LIVE and me.team == 0 and not bomb.planted and BSP then
+        if bomb.carrier == me.sid then label = 'YOU HAVE THE BOMB   (G: drop)'
+        elseif bomb.dropped then label = 'THE BOMB IS ON THE GROUND' end
+    end
+    if game.mode == 'hostage' and me.alive and me.team == 1 and game.phase == PH_LIVE and nearestHostage(me.x, me.y, me.jumpZ, 110) then
+        label = 'PRESS E TO USE THE HOSTAGE'
+    end
+    setText('csBarT', label)
+end
+function H.hudSlow()
+    setText('csScore', string.format('CT  %d   :   %d  T      ROUND %d', game.scoreCT, game.scoreT, max(1, game.round)))
+    if game.phase == PH_WAIT and online then                -- say what we're actually waiting for
+        if not V.started then
+            setText('csBanner', '')
+        else
+            local nT, nCT = #teamMembers(0), #teamMembers(1)
+            local why = #order < 2 and 'No game data from the other player yet.' or
+                (nT == 0 and 'Everyone is on the Counter-Terrorists (BF side).' or 'Everyone is on the Terrorists (Opponent side).')
+            setText('csBanner', string.format('WAITING FOR PLAYERS ON BOTH SIDES\nCT %d  -  T %d\n%s', nCT, nT, why))
+        end
+    end
+end
+
+-- ===== chat commands =====
+function H.command(cmd, arg, words, ctx)
+    local say, needCheats = ctx.say, ctx.needCheats
+    local function needBotAuthority()
+        if online and authoritySid() ~= meSid then say('Only the host can manage bots') return false end
+        return true
+    end
+    if false then
+    elseif cmd == 'restart' then
+        if online and authoritySid() ~= meSid then say('Only the host can restart') return end
+        game.scoreT, game.scoreCT = 0, 0
+        setPhase(PH_FREEZE, game.round + 1)
+    elseif cmd == 'mp_maxrounds' or cmd == 'mp_winlimit' or cmd == 'mp_timelimit' or cmd == 'mp_roundtime' or cmd == 'mp_freezetime'
+        or cmd == 'mp_startmoney' then
+        if online and authoritySid() ~= meSid then say('Only the host can change match rules') return end
+        local v = tonumber(arg)
+        local key = ({ mp_maxrounds = 'maxRounds', mp_winlimit = 'winLimit', mp_timelimit = 'timeLimit', mp_roundtime = 'round',
+            mp_freezetime = 'freeze', mp_startmoney = 'startMoney' })[cmd]
+        if not v then say(cmd .. ' = ' .. CFG[key]) return end
+        CFG[key] = max(0, floor(v))
+        if CFG.round < 10 then CFG.round = 10 end
+        say(cmd .. ' set to ' .. CFG[key])
+        net(string.format('M|%d|%d|%d|%d|%d|%d', CFG.freeze, CFG.round, CFG.maxRounds, CFG.winLimit, CFG.timeLimit, CFG.startMoney))
+    elseif cmd == 'endround' then
+        if online and authoritySid() ~= meSid then
+            say('Only the host can end the round')
+            return
+        end
+        if game.phase ~= PH_LIVE then
+            say('There is no active round to end')
+            return
+        end
+        -- End the current round without awarding either team a point.
+        setPhase(PH_FREEZE, game.round + 1)
+
+    elseif cmd == 'endmatch' then
+        if online and authoritySid() ~= meSid then say('Only the host can end the match') return end
+        setPhase(PH_MATCH, game.round, game.scoreT > game.scoreCT and 0 or 1, '')
+    elseif cmd == 'money' then
+        if needCheats() then return end
+        me.money = min(MAX_MONEY, tonumber(arg) or MAX_MONEY)
+        say('money $' .. floor(me.money))
+    elseif cmd == 'give' then
+        if needCheats() then return end
+        local want
+        for id, w in ipairs(weapons) do if not w.hidden and (w.key == arg or string.lower(w.name) == arg) then want = id end end
+        if not want then say('weapons: usp glock18 deagle ak47 m4a1 mp5 m3 awp knife hegrenade flashbang smokegrenade') return end
+        if giveWeapon(me, want) then deploy(want) say('gave ' .. weapons[want].name) else say('cannot carry more') end
+    elseif cmd == 'bot_add' and not BSP.hasNav then
+        say('This map has no nav mesh (.nav), so bots cannot walk it. Convert it with its .nav file to use bots.')
+    elseif cmd == 'bot_add' then
+        if not needBotAuthority() then return end
+        local count, teamArg = 1, words[2]
+        local requested = tonumber(words[2])
+        if requested then count, teamArg = requested, words[3] end
+        if count < 1 or count > MAX_BOTS or count % 1 ~= 0 then
+            say('Usage: /bot_add [count] [ct|t] (max ' .. MAX_BOTS .. ' bots)')
+            return
+        end
+        local team
+        if teamArg == 'ct' or teamArg == '1' then team = 1
+        elseif teamArg == 't' or teamArg == '0' then team = 0
+        elseif teamArg ~= nil and teamArg ~= 'auto' then
+            say('Usage: /bot_add [count] [ct|t]')
+            return
+        end
+        local added = min(count, MAX_BOTS - botCount())
+        if added < 1 then say('Bot limit reached (' .. MAX_BOTS .. ')') return end
+        for _ = 1, added do createBot(team or autoBotTeam()) end
+        broadcastBots()
+        say('Added ' .. added .. (added == 1 and ' bot' or ' bots'))
+    elseif cmd == 'bot_kick' then
+        if not needBotAuthority() then return end
+        local teamArg = words[2]
+        local team
+        if teamArg == 'ct' or teamArg == '1' then team = 1
+        elseif teamArg == 't' or teamArg == '0' then team = 0
+        elseif teamArg ~= nil and teamArg ~= 'all' then
+            say('Usage: /bot_kick [ct|t|all]')
+            return
+        end
+        local removed = kickBots(team)
+        broadcastBots()
+        say('Removed ' .. removed .. (removed == 1 and ' bot' or ' bots'))
+    elseif cmd == 'bot_status' then
+        local ct, t = 0, 0
+        for _, s in ipairs(order) do
+            if s.isBot then
+                if s.team == 1 then ct = ct + 1 else t = t + 1 end
+            end
+        end
+        say(string.format('Bots: CT %d, T %d (total %d/%d, %s)', ct, t, ct + t, MAX_BOTS,
+            CHEATS.botStop and 'stopped' or 'moving'))
+    elseif cmd == 'bot_difficulty' then
+        if not needBotAuthority() then return end
+        local v = tonumber(arg)
+        if v and v >= 0 and v <= 3 then
+            AI.difficulty = floor(v)
+            for _, s in ipairs(order) do if s.isBot then s.skill = nil end end
+            say('bot difficulty ' .. AI.difficulty .. ' (0 easy, 1 normal, 2 hard, 3 expert): applies from the next round')
+        else say('bot_difficulty is ' .. AI.difficulty .. ': use 0, 1, 2 or 3') end
+    elseif cmd == 'bot_info' then
+        for _, l in ipairs(AI.describe()) do say(l) end
+    elseif cmd == 'bot_stop' then
+        if not needBotAuthority() then return end
+        if arg == nil then CHEATS.botStop = not CHEATS.botStop
+        elseif arg == '0' then CHEATS.botStop = false
+        elseif arg == '1' then CHEATS.botStop = true
+        else say('Usage: /bot_stop [0|1]') return end
+        broadcastBots()
+        say('bots ' .. (CHEATS.botStop and 'stopped' or 'moving'))
+    else
+        return false
+    end
+    return true
+end
+
+-- ===== the bomb =====
+function updateBomb(t)
+    if bomb.planted and not bomb.defused and not bomb.exploded and game.phase == PH_LIVE then
+        local left = max(0, (bomb.plantMs + BOMB_MS - t) / BOMB_MS)
+        if clock >= bomb.nextBeep then
+            bomb.nextBeep = clock + 0.15 + left * 1.25          -- beeps speed up as the fuse runs out
+            V.beepUntil = clock + 0.08
+            playAt('cstrike/weapons/c4_beep1', bomb.x, bomb.y, 2600)
+        end
+    end
+    if bomb.exploded and not bomb.blasted then
+        bomb.blasted = true
+        for _, s in ipairs(order) do
+            local d = sqrt((s.x - bomb.x) ^ 2 + (s.y - bomb.y) ^ 2 + (s.jumpZ - bomb.z) ^ 2)
+            if s.alive and (s.isLocal or (s.isBot and isBotAuthority())) and d < 875 then hurt(s, 500 * (1 - d / 875), 1.0, 'chest', s.sid, 0) end
+        end
+    end
+    if not bomb.exploded then bomb.blasted = false end
+end

@@ -15,5 +15,3 @@ COLOR_T, COLOR_CT = 'FFA640', '5AA9FF'
 HUD_COLOR = 'FFA000'            -- the classic CS HUD orange
 BUY = { x = 28, y = 150, w = 380, rowH = 26, rows = 11, on = 'FFB000', off = '7A7A7A' }   -- buy menu layout (one table: Lua caps locals)
 BUY.bgH = 42 + BUY.rows * BUY.rowH + 14
--- phases
-PH_WAIT, PH_FREEZE, PH_LIVE, PH_OVER, PH_MATCH = 0, 1, 2, 3, 4

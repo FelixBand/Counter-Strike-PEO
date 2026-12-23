@@ -25,3 +25,4 @@ V = {
 }
 ammo = {}
 NPL = 12
+game = { phase = PH_WAIT, round = 0, phaseMs = 0, scoreT = 0, scoreCT = 0, winner = -1, reason = '', t0 = 0, mode = 'bomb' }

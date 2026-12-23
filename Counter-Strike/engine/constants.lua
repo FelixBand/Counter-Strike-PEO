@@ -21,3 +21,5 @@ MMS = 1                                            -- radar scale (set from the 
 MM_X, MM_Y = 16, 16
 -- the circular minimap (GTA III style): a window onto the big radar picture that follows you and turns with your view
 -- (settings live in V.radarD, V.radarStill and V.radarMove, set where the radar is built: the script is out of local variables)
+-- match phases: the engine keeps them in `game`, a gamemode decides how it moves between them
+PH_WAIT, PH_FREEZE, PH_LIVE, PH_OVER, PH_MATCH = 0, 1, 2, 3, 4

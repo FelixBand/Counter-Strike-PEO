@@ -2,6 +2,7 @@
 local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
 
 function onCreate()
+    GM.boot()                                               -- pick the gamemode (the map can ask for one) and load it
     loadMap()
     if not BSP then return end                              -- not a converted map: onCreatePost says so
     addHaxeLibrary('FlxSpriteUtil', 'flixel.util')
@@ -192,10 +193,7 @@ function onCreatePost()
         setObjectCamera('csRadar', 'other')
         addLuaSprite('csRadar', true)
     end
-    for _, name in ipairs(BSP.mode == 'bomb' and { 'A', 'B' } or {}) do
-        local sx, sy = BSP.siteGoal(name)
-        mkText('csMMT' .. name, name, MM_X + sx * MMS - 10, MM_Y + sy * MMS - 8, 20, 14, 'FFD060', 'center')
-    end
+    GM.call('createRadar')
 
     -- players
     local humans = online and sortedSids() or {}
@@ -210,7 +208,7 @@ function onCreatePost()
     end
     me = createShip(meSid, online and shipName(meSid) or 'YOU', true, false, myTeam)
     resetLocalAmmo()
-    giveKit(me)
+    GM.call('kit', me)
     me.x, me.y, me.jumpZ, me.ang = BSP.spawn(myTeam, 1)    -- look around the map while waiting for the round
     me.alive = true
     V.nextAttack = weapons[me.weapon].deploy
@@ -218,22 +216,15 @@ function onCreatePost()
     V.blindUntil, V.blindTotal = 0, 1
     if RP.replay then
         RP.begin()
-    elseif spawnDefaultBots and BSP.hasNav then
-        for team = 0, 1 do
-            local have = (team == myTeam) and 1 or 0
-            for _ = 1, BOTS_PER_TEAM - have do createBot(team) end
-        end
+    elseif spawnDefaultBots then
+        GM.call('spawnBots', myTeam)
     end
 
     -- HUD
-    mkText('csScore', '', 0, 10, VIEW_W, 22, 'FFFFFF', 'center')
-    mkText('csTimer', '', 0, VIEW_H - 62, VIEW_W, 34, HUD_COLOR, 'center')
-    mkText('csBanner', '', 0, 200, VIEW_W, 32, 'FFFFFF', 'center')
     mkText('csPlayers', '', 340, 130, 600, 20, 'FFFFFF', 'left')
     mkText('csFeed', '', VIEW_W - 520, 16, 500, 17, 'FFFFFF', 'right')
     mkText('csMy', '', 28, VIEW_H - 62, 520, 34, HUD_COLOR, 'left')
     mkText('csAmmo', '', VIEW_W - 428, VIEW_H - 62, 400, 34, HUD_COLOR, 'right')
-    mkText('csMoney', '', VIEW_W - 428, VIEW_H - 100, 400, 30, 'FFD060', 'right')
     mkRect('csSpecBG', VIEW_W / 2 - 230, VIEW_H - 150, 460, 78, '050A14', 0.78)
     mkText('csSpecName', '', VIEW_W / 2 - 210, VIEW_H - 143, 420, 18, 'FFFFFF', 'left')
     mkText('csSpecInfo', '', VIEW_W / 2 - 210, VIEW_H - 116, 420, 18, 'FFD060', 'left')
@@ -241,26 +232,10 @@ function onCreatePost()
     setProperty('csSpecBG.visible', false)
     mkRect('csWhite', 0, 0, VIEW_W, VIEW_H, 'FFFFFF', 0)
     setProperty('csWhite.visible', false)
-    -- the buy menu, in the style of the CS 1.6 text menu: a translucent panel on the left, orange entries, grey when unaffordable
-    mkRect('csBuyBG', BUY.x, BUY.y, BUY.w, BUY.bgH, '000000', 0.55)
-    mkText('csBuyT', '', BUY.x + 14, BUY.y + 10, BUY.w - 28, 20, 'FFFFFF', 'left')
-    mkText('csBuyM', '', BUY.x + 14, BUY.y + 10, BUY.w - 28, 20, 'FFD060', 'right')
-    for i = 1, BUY.rows do
-        mkText('csBuyL' .. i, '', BUY.x + 14, BUY.y + 42 + (i - 1) * BUY.rowH, BUY.w - 120, 18, BUY.on, 'left')
-        mkText('csBuyP' .. i, '', BUY.x + BUY.w - 114, BUY.y + 42 + (i - 1) * BUY.rowH, 100, 18, BUY.on, 'right')
-    end
-    mkText('csBuyNote', '', 0, VIEW_H / 2 + 90, VIEW_W, 20, 'FF5A5A', 'center')
-    mkText('csBuyZone', '', 28, VIEW_H - 100, 300, 16, '40E040', 'left')
-    setProperty('csBuyBG.visible', false)
     mkText('csTarget', '', 0, VIEW_H / 2 + 60, VIEW_W, 16, 'FFFFFF', 'center')
     mkText('csHint', RP.hintText or 'WASD move  SPACE jump  CTRL crouch  SHIFT walk  B buy  R reload  E plant/defuse/use  1-4 or wheel: weapons  Q last  RMB scope/stab/fire-mode  Z scores  TAB chat',
         0, VIEW_H - 20, VIEW_W, 13, 'DDDDDD', 'center')
-    mkRect('csBarBG', VIEW_W / 2 - 150, 520, 300, 14, '000000', 0.6)
-    mkRect('csBar', VIEW_W / 2 - 150, 520, 1, 14, 'FFA000', 1)
-    mkText('csBarT', '', 0, 496, VIEW_W, 18, 'FFFFFF', 'center')
-    setProperty('csBarBG.visible', false)
-    setProperty('csBar.visible', false)
-
+    GM.call('createHud')
     if not V.shader then
         setText('csBanner', '3D VIEW FAILED TO START - please send this message:\n' .. tostring(V.viewError))
     elseif online and others > 0 then

@@ -1,0 +1,9 @@
+-- Counter-Strike: rounds, buying, a bomb, hostages and bots on top of the engine. See engine/gamemode.lua for how a gamemode plugs in.
+local dir = 'gamemodes/counter-strike/'
+GM.register('counter-strike', {
+    title = 'Counter-Strike',
+    modules = {
+        dir .. 'rules', dir .. 'weapons', dir .. 'state', dir .. 'economy', dir .. 'grenades', dir .. 'rounds', dir .. 'combat',
+        dir .. 'results', dir .. 'damage', dir .. 'hostages', dir .. 'ai', dir .. 'net', dir .. 'hooks',
+    },
+})

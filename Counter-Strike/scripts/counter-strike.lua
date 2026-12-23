@@ -22,26 +22,17 @@
 -- with getTextFromFile and run here, in THIS state: their top-level names are shared globals (that is how they see each other).
 -- Paths are looked up like any mod file (this mod first, then the global mods), so the folders can move to another mod later.
 -- Keep this file's name: addons and the map loader start the game through scripts/counter-strike.lua.
+-- the engine; the gamemode (gamemodes/<id>/, picked by the map in onCreate: see engine/gamemode.lua) loads after it
 local MODULES = {
     'engine/constants',
-    'gamemodes/counter-strike/rules',
-    'gamemodes/counter-strike/weapons',
+    'engine/gamemode',
     'engine/generated',
     'engine/state',
-    'gamemodes/counter-strike/state',
     'engine/helpers',
     'engine/players',
-    'gamemodes/counter-strike/economy',
-    'gamemodes/counter-strike/grenades',
     'engine/viewmodel',
-    'gamemodes/counter-strike/rounds',
-    'gamemodes/counter-strike/combat',
-    'gamemodes/counter-strike/results',
     'engine/replay',
-    'gamemodes/counter-strike/damage',
-    'gamemodes/counter-strike/hostages',
-    'gamemodes/counter-strike/ai',
-    'gamemodes/counter-strike/net',
+    'engine/net',
     'engine/map',
     'engine/water',
     'engine/chat',

@@ -30,17 +30,21 @@ These read assets from your own Counter-Strike 1.6 installation.
 
 ## Code layout (engine / gamemode)
 
-`Counter-Strike/scripts/counter-strike.lua` is only a loader (keep its name: addons start the game through it). It reads the modules
-below with `getTextFromFile` and runs them in ONE Lua state, in the order listed in its `MODULES` table; their top-level names are
-shared globals, which is how they see each other (PEO's own `require` would start a new state).
+`Counter-Strike/scripts/counter-strike.lua` is only a loader (keep its name: addons start the game through it). It reads the engine
+modules with `getTextFromFile` and runs them in ONE Lua state, in the order of its `MODULES` table; their top-level names are shared
+globals, which is how they see each other (PEO's own `require` would start a new state). Write top-level names without `local`
+(a `local` is private to its file).
 
-- `engine/` is the GoldSrc/Source side: constants, state, helpers, players, first-person view model, replays, map loading, chat and
-  commands, setup and the frame loop. `engine/generated.lua` is rewritten by `bake_assets.py`.
-- `gamemodes/counter-strike/` is Counter-Strike on top: rules, weapons, economy, grenades, rounds, combat, damage, hostages, bot AI
-  and the CS network messages.
+- `engine/` is the GoldSrc/Source side: constants, state, helpers, players, first-person view model, replays, net entry point, map
+  loading, chat and commands, setup and the frame loop. `engine/generated.lua` is rewritten by `bake_assets.py`.
+- `gamemodes/<id>/` is a game on top. `init.lua` registers it and lists its `modules`; `hooks.lua` plugs into the engine.
+  `gamemodes/counter-strike/` is Counter-Strike: rules, weapons, economy, grenades, rounds, combat, damage, hostages, bot AI, net
+  messages.
 
-Adding a file: put it in the folder and add its path (without `.lua`) to `MODULES`. Write top-level names without `local`
-(a `local` is private to its file). Step 1 of the split only moved code; the gamemode hooks come next.
+`engine/gamemode.lua` describes the gamemode API and lists every hook (`GM.call('afterMe', dt)` etc.). A map picks its gamemode with a
+`@gamemode` section (then the id on the next line) in `world.txt`; the default is `counter-strike`. A mod can bring its own
+`gamemodes/<id>/` folder. Still shared with Counter-Strike, to be separated later: the network state (`sendState`, `authoritySid`,
+bots) and the weapon table.
 
 ## 2. Bake the animation data
 

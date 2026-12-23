@@ -231,16 +231,3 @@ function handleNet(sid, body)
     end
 end
 
-FUNCTION_STOP, FUNCTION_CONTINUE = _G.Function_Stop, _G.Function_Continue
-function onMessageCharPlay(sid, message)
-    local first = type(message) == 'table' and (message[1] or message[0]) or nil
-    if type(first) ~= 'string' or string.sub(first, 1, #PREFIX) ~= PREFIX then
-        return FUNCTION_CONTINUE
-    end
-    if sid ~= meSid then
-        local body = string.sub(first, #PREFIX + 1)
-        if RP.rec then RP.tap(sid, body) end
-        handleNet(sid, body)
-    end
-    return FUNCTION_STOP
-end
