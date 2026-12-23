@@ -209,6 +209,17 @@ One global table `AI`.
 
 Bakes `w_c4.mdl` (the planted bomb) and `w_backpack.mdl` (the bomb lying on the ground) into `models/players3d/c4.txt`, `pack.txt` and
 `images/cstrike/generated/models/c4.png`, `pack.png`. Without them no bomb is drawn.
+`w_hegrenade.mdl`, `w_flashbang.mdl` and `w_smokegrenade.mdl` are baked the same way (`he.txt`, `flash.txt`, `smoke.txt`) and are what a thrown
+grenade looks like; one that is missing is skipped (the smoke grenade then uses the HE model, a missing HE model leaves the flat square).
+
+## Effect sprites
+
+    python dev-tools/bake_sprites.py <cstrike>/sprites [<valve>/sprites]
+
+Packs the `.spr` files the effects use (HE fireball `zerogxplode`, bomb fireball `fexplo`, `steam1`, the smoke grenade's `gas_puff_01`, the flash
+`glow01`, `black_smoke1`) into `images/cstrike/generated/fx/sprites.png` and `models/fx/sprites.txt`. Without them the explosions and smoke are drawn as flat
+coloured squares. Which sprite is drawn by which effect is in `maps/bsp_world.lua` (`W.blast`, `W.smoke`, `W.bombBlast`); the Studio task
+"Bake effect sprites" does the same after "Import game files".
 
 ## Textures and lightmaps (format 2)
 

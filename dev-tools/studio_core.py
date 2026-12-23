@@ -362,6 +362,11 @@ def import_assets(cstrike, log=log_print):
             (dst / 'sound' / sub).mkdir(parents=True, exist_ok=True)
             shutil.copyfile(f, dst / 'sound' / sub / f.name)
             n += 1
+    for sub, to in ((cstrike / 'sprites', 'sprites_cs'), (cstrike.parent / 'valve' / 'sprites', 'sprites_valve')):    # the effect sprites; HL's own are in valve
+        for f in sub.glob('*.spr') if sub.is_dir() else []:
+            (dst / to).mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(f, dst / to / f.name)
+            n += 1
     log(f'copied {n} files into {dst}')
     return dst
 
@@ -371,6 +376,13 @@ def _need_models():
     if not d.is_dir():
         raise ConvertError('Run "Import game files" first: the bakers read the models from a Counter-Strike 1.6 install.')
     return d
+
+
+def _task_bake_sprites(ctx, **_):
+    d = assets_dir()
+    if not (d / 'sprites_cs').is_dir() and not (d / 'sprites_valve').is_dir():
+        raise ConvertError('Run "Import game files" first: no sprites were found (cstrike/sprites, and valve/sprites beside the cstrike folder).')
+    run_script('bake_sprites', [str(x) for x in (d / 'sprites_cs', d / 'sprites_valve') if x.is_dir()], None, ctx.log)
 
 
 def _task_bake(script, *args):
@@ -406,7 +418,7 @@ def _task_convert_folder(ctx, folder='', mod='', wads='', **_):
 
 
 def _task_bake_all(ctx, **_):
-    for step in ('bake-meshes', 'bake-hostages', 'bake-bomb', 'bake-weapons', 'bake-gibs', 'bake-assets', 'make-radars'):
+    for step in ('bake-meshes', 'bake-hostages', 'bake-bomb', 'bake-sprites', 'bake-weapons', 'bake-gibs', 'bake-assets', 'make-radars'):
         ctx.log(f'--- {step}')
         TASKS[step]['run'](ctx)
 
@@ -427,7 +439,8 @@ TASKS = {
     'bake-meshes': dict(title='Bake player models', group='Models', run=_task_bake('bake_meshes'),
                         help='The 3D player poses (models/players3d).', params=[]),
     'bake-hostages': dict(title='Bake hostage models', group='Models', run=_task_bake('bake_hostages', '{models}/hostage.mdl'), help='The hostage meshes.', params=[]),
-    'bake-bomb': dict(title='Bake the bomb models', group='Models', run=_task_bake('bake_bomb', '{models}'), help='The planted C4 and the backpack.', params=[]),
+    'bake-bomb': dict(title='Bake the bomb and grenade models', group='Models', run=_task_bake('bake_bomb', '{models}'), help='The planted C4, the backpack and the thrown grenades.', params=[]),
+    'bake-sprites': dict(title='Bake effect sprites', group='Models', run=_task_bake_sprites, help='Explosions, steam and smoke (one atlas, needs the sprites of the game).', params=[]),
     'bake-gibs': dict(title='Bake break debris', group='Models', run=_task_bake('bake_gibs', '{models}/..'),
                       help='The shards and sounds of breaking glass, crates, metal, concrete (needs the gibs models and sounds/debris of the game).', params=[]),
     'bake-weapons': dict(title='Bake weapon models', group='Models', run=_task_bake('bake_weapons'), help='First and third person weapon meshes.', params=[]),

@@ -190,18 +190,20 @@ function H.drawObjects(ct)
     else BSP.bomb(bomb.planted and not bomb.defused and not bomb.exploded, bomb.x, bomb.y, bomb.z, clock < V.beepUntil) end
     local ni, bi = 0, 0
     for _, n in ipairs(nades) do
-        if not n.dead and ni < 8 then BSP.nade(ni, n.kind, n.x, n.y, n.z, ct.x, ct.y) ni = ni + 1
-        elseif n.dead and n.boomUntil and n.kind ~= W_SMOKE and bi < 4 then
-            BSP.blast(bi, n.kind, n.x, n.y, n.z, n.kind == W_HE and 70 or 40, ct.x, ct.y) bi = bi + 1
+        if not n.dead and ni < 8 then if not n.rest then n.spin = clock * 9 end BSP.nade(ni, n.kind, n.x, n.y, n.z, ct.x, ct.y, n.spin or 0) ni = ni + 1
+        elseif n.dead and n.boomUntil and clock < n.boomUntil and n.kind ~= W_SMOKE and bi < 4 then
+            BSP.blast(bi, n.kind, n.x, n.y, n.z, n.kind == W_HE and 70 or 40, ct.x, ct.y, clock - (n.boomAt or clock)) bi = bi + 1
         end
     end
     for i = ni, 7 do BSP.hideNade(i) end
+    if bomb.exploded and bomb.blastAt and clock - bomb.blastAt < 4.5 then BSP.bombBlast(clock - bomb.blastAt, bomb.x, bomb.y, bomb.z, ct.x, ct.y)
+    else BSP.hideBombBlast() end
     for i = bi, 3 do BSP.hideBlast(i) end
     for i = 1, 4 do
         local sm = smokes[i]
         if sm and clock < sm.untilT then
             local grow = min(1, (clock - sm.born) / 1.2)
-            BSP.smoke(i, sm.x, sm.y, sm.z, 135 * grow, ct.x, ct.y)
+            BSP.smoke(i, sm.x, sm.y, sm.z, 135 * grow, ct.x, ct.y, clock - sm.born, min(1, (sm.untilT - clock) / 3, (clock - sm.born) / 0.4))
         else
             BSP.hideSmoke(i)
         end
@@ -469,7 +471,7 @@ function updateBomb(t)
         end
     end
     if bomb.exploded and not bomb.blasted then
-        bomb.blasted = true
+        bomb.blasted, bomb.blastAt = true, clock
         for _, s in ipairs(order) do
             local d = sqrt((s.x - bomb.x) ^ 2 + (s.y - bomb.y) ^ 2 + (s.jumpZ - bomb.z) ^ 2)
             if s.alive and (s.isLocal or (s.isBot and isBotAuthority())) and d < 875 then hurt(s, 500 * (1 - d / 875), 1.0, 'chest', s.sid, 0) end

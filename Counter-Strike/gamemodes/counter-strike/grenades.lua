@@ -53,7 +53,7 @@ function explodeNade(n)
     if n.kind == W_HE then aiNoise(x, y, z, 1500, n.team, 'nade') end
     if n.kind == W_HE then
         playAt('cstrike/weapons/hegrenade-1', x, y, 6000)
-        n.boomUntil = clock + 0.35
+        n.boomAt, n.boomUntil = clock, clock + 1.6                 -- the fireball (zerogxplode, 15 frames at 15 fps) and the steam after it
         if BSP and BSP.explode then BSP.explode(x, y, z + 6, 350, 110) end      -- grates, glass and crates in reach break
         for _, t in ipairs(order) do
             if t.alive and t.team ~= n.team and (t.isLocal or (t.isBot and isBotAuthority())) and t.x > -400 then
@@ -66,7 +66,7 @@ function explodeNade(n)
         if me and me.alive and sqrt((me.x - x) ^ 2 + (me.y - y) ^ 2) < 500 then V.punchUp = V.punchUp + 4 V.dmg = max(V.dmg, 0.3) end
     elseif n.kind == W_FLASH then
         playAt('cstrike/weapons/flashbang-1', x, y, 4000)
-        n.boomUntil = clock + 0.2
+        n.boomAt, n.boomUntil = clock, clock + 0.25
         for _, t in ipairs(order) do
             if t.alive and (t.isLocal or t.isBot) and t.x > -400 then
                 local secs = blindFrom(x, y, z, t, t.isLocal and t.eye or 53)

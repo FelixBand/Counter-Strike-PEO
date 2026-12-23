@@ -1822,6 +1822,28 @@ function W.createView()
             q.mesh.visible = true;
         });
         
+        // ---- the effect sprites (dev-tools/bake_sprites.py): one atlas, drawn by w3Quad with a material per fade level so every
+        // sprite can fade on its own. Materials FX_BLEND + 0..7 are blended (alpha 1/8 .. 8/8), FX_ADD + 0..7 additive.
+        createCallback('w3FxLoad', function(img:String) {
+            try {
+                var bmp = BitmapData.fromFile(Paths.modsImages(img));
+                if (bmp == null) return 'error: missing image ' + img;
+                var tex = new RectangleBitmapTexture(bmp);
+                var first = W3.mats.length;
+                for (additive in 0...2) {
+                    for (i in 0...8) {
+                        var m = new TextureMaterial(tex, true, false, false);
+                        m.alphaBlending = true;
+                        m.alpha = (i + 1) / 8;
+                        m.bothSides = true;
+                        if (additive == 1) m.blendMode = 0;              // BlendMode.ADD (openfl's BlendMode is an Int underneath, see the lightmap)
+                        W3.mats.push(m);
+                    }
+                }
+                return 'ok ' + first;
+            } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
+        });
+
         // OpenFL's 2D renderer and Stage3D/Away3D share the GL context.
         // Chat, HUD sprites and other 2D draws can change GL bindings without
         // updating Context3D's private state cache.
@@ -1938,12 +1960,12 @@ function W.createView()
                     pitchGeos.push(row);
                 }
                 if (W3.modelGeo == null) {
-                    W3.modelGeo = [null, null, null, null, null, null];
-                    W3.modelMat = [null, null, null, null, null, null];
-                    W3.modelPitchGeo = [null, null, null, null, null, null];
-                    W3.modelPitchCount = [0, 0, 0, 0, 0, 0];
-                    W3.modelPitchStart = [24, 24, 24, 24, 24, 24];
-                    W3.modelPitchPoseCount = [0, 0, 0, 0, 0, 0];
+                    W3.modelGeo = [null, null, null, null, null, null, null, null, null];           // 0 T, 1 CT, 2-3 hostages, 4-5 bomb, 6-8 grenades
+                    W3.modelMat = [null, null, null, null, null, null, null, null, null];
+                    W3.modelPitchGeo = [null, null, null, null, null, null, null, null, null];
+                    W3.modelPitchCount = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+                    W3.modelPitchStart = [24, 24, 24, 24, 24, 24, 24, 24, 24];
+                    W3.modelPitchPoseCount = [0, 0, 0, 0, 0, 0, 0, 0, 0];
                     W3.bodies = new haxe.ds.StringMap();
                 }
                 W3.modelGeo[team] = geos;
@@ -2315,6 +2337,8 @@ local modelsLoaded = false
 local weaponsOk = false                                     -- the p_ weapon models (models/weapons3d) are loaded
 local hostagesLoaded, hostagesOk = false, false
 local bombLoaded, bombModels = false, 0
+local nadeLoaded = false
+local nadeModels = {}                                       -- team slot (6 HE, 7 flash, 8 smoke) -> true when the w_ model is loaded
 local PLAYER_POSES, HOSTAGE_POSES = 66, 18            -- keyframes; dev-tools/bake_blends.py appends in-between poses after them
 local playerBlends, hostageBlends = true, true
 -- loads the 3D players, hostages, bomb and weapons once; returns an error text when the player models are missing
@@ -2362,6 +2386,16 @@ local function loadModels()
                 local r = w3ModelsLoad(slot, getTextFromFile('models/players3d/' .. key .. '.txt'), 'cstrike/generated/models/' .. key)
                 debugPrint('3D models ' .. key .. ': ' .. tostring(r))
                 if type(r) == 'string' and string.sub(r, 1, 2) == 'ok' then bombModels = (bombModels or 0) + 1 end
+            end
+        end
+    end
+    if not nadeLoaded then                                  -- the thrown grenades (slots 6 HE, 7 flash, 8 smoke), optional
+        nadeLoaded = true
+        for slot, key in pairs({ [6] = 'he', [7] = 'flash', [8] = 'smoke' }) do
+            if checkFileExists('models/players3d/' .. key .. '.txt') then
+                local r = w3ModelsLoad(slot, getTextFromFile('models/players3d/' .. key .. '.txt'), 'cstrike/generated/models/' .. key)
+                debugPrint('3D models ' .. key .. ': ' .. tostring(r))
+                if type(r) == 'string' and string.sub(r, 1, 2) == 'ok' then nadeModels[slot] = true end
             end
         end
     end
@@ -2419,19 +2453,125 @@ local function puff(id, mat, x, y, z, half, camX, camY, up)
     quad(id, mat, { x - rx, top, -(y - ry), x + rx, top, -(y + ry), x - rx, bottom, -(y - ry), x + rx, bottom, -(y + ry), 0, 0, 1, 1 })
 end
 
-function W.nade(slot, kind, x, y, z, camX, camY)          -- kind: 10 HE, 11 flash, 12 smoke
+-- ---- the effect sprites (dev-tools/bake_sprites.py)
+local fx, fxState, FX_BLEND, FX_ADD = {}, 0, 0, 0
+local function loadFx()                                     -- once; false when the atlas is not baked (the flat squares are drawn then)
+    if fxState ~= 0 then return fxState == 1 end
+    fxState = -1
+    if type(w3FxLoad) ~= 'function' or not (checkFileExists('models/fx/sprites.txt') and checkFileExists('images/cstrike/generated/fx/sprites.png')) then
+        debugPrint('effect sprites: not baked (run  python dev-tools/bake_sprites.py <cstrike/sprites> <valve/sprites>)')
+        return false
+    end
+    local r = w3FxLoad('cstrike/generated/fx/sprites')
+    debugPrint('effect sprites: ' .. tostring(r))
+    local base = tonumber(string.match(tostring(r), '^ok (%d+)'))
+    if not base then return false end
+    FX_BLEND, FX_ADD = base, base + 8
+    local lines = {}
+    for ln in string.gmatch(getTextFromFile('models/fx/sprites.txt'), '[^\r\n]+') do lines[#lines + 1] = ln end
+    local aw, ah, n = string.match(lines[1], '(%d+) (%d+) (%d+)')
+    aw, ah = tonumber(aw), tonumber(ah)
+    local at = 2
+    for _ = 1, tonumber(n) do
+        local name, mode, count, w, h = string.match(lines[at], '(%S+) (%d+) (%d+) (%d+) (%d+)')
+        local sp = { add = mode == '1', w = tonumber(w), h = tonumber(h), frames = {} }
+        for i = 1, tonumber(count) do
+            local x, y, fw, fh = string.match(lines[at + i], '(%d+) (%d+) (%d+) (%d+)')
+            x, y, fw, fh = tonumber(x), tonumber(y), tonumber(fw), tonumber(fh)
+            sp.frames[i] = { x / aw, y / ah, (x + fw) / aw, (y + fh) / ah }
+        end
+        fx[name] = sp
+        at = at + 1 + tonumber(count)
+    end
+    fxState = 1
+    return true
+end
+
+-- a sprite frame (1-based) as a square that faces the camera. scale: world units per sprite pixel (GoldSrc: the sprite's scale);
+-- (x, y, z) is the middle. alpha 0..1 fades it in eighths.
+local function sprite(id, name, frame, x, y, z, scale, camX, camY, alpha)
+    local sp = fx[name]
+    if not sp or alpha <= 0.01 or frame < 1 or frame > #sp.frames then hide(id) return end
+    local nx, ny = camX - x, camY - y
+    local d = sqrt(nx * nx + ny * ny)
+    if d < 1 then hide(id) return end
+    local hw, hh = sp.w * scale / 2, sp.h * scale / 2
+    local rx, ry = ny / d * hw, -nx / d * hw
+    local f = sp.frames[frame]
+    local level = min(8, max(1, math.ceil(alpha * 8)))
+    quad(id, (sp.add and FX_ADD or FX_BLEND) + level - 1, { x - rx, z + hh, -(y - ry), x + rx, z + hh, -(y + ry), x - rx, z - hh, -(y - ry), x + rx, z - hh, -(y + ry), f[1], f[2], f[3], f[4] })
+end
+
+local nadeBody = {}
+function W.nade(slot, kind, x, y, z, camX, camY, spin)     -- kind: 10 HE, 11 flash, 12 smoke; the real w_*.mdl when it is baked
+    if not loadModels() and nadeModels[6] then
+        local m = nadeModels[kind - 4] and (kind - 4) or 6                     -- no smoke grenade model baked: the HE one
+        w3Body('G' .. slot, m, -1, 0, x, y, z - 4, 0, 0, spin or 0, 0, -1)
+        nadeBody[slot] = true
+        hide('N' .. slot)
+        return
+    end
     puff('N' .. slot, 3, x, y, z + 2, 2.6, camX, camY)
 end
-function W.hideNade(slot) hide('N' .. slot) end
-function W.blast(slot, kind, x, y, z, r, camX, camY)
-    puff('E' .. slot, kind == 10 and 4 or 5, x, y, z + r * 0.4, r, camX, camY)
+function W.hideNade(slot)
+    hide('N' .. slot)
+    if nadeBody[slot] then nadeBody[slot] = false w3BodyHide('G' .. slot) end
 end
-function W.hideBlast(slot) hide('E' .. slot) end
-function W.smoke(slot, x, y, z, r, camX, camY)             -- a cloud is a few overlapping puffs
+
+-- an explosion: age in seconds since it went off. HE: the fireball (CS plays zerogxplode.spr at scale 3) and steam that rises after
+-- it; flash: a glow that is gone in a quarter of a second.
+function W.blast(slot, kind, x, y, z, r, camX, camY, age)
+    local id = 'E' .. slot
+    if age and loadFx() then
+        if kind == 10 then
+            local k = r / 70
+            local f = floor(age * 15) + 1
+            sprite(id, 'zerogxplode', f, x, y, z + 48 * k, 3.0 * k, camX, camY, 1)
+            local t = age - 0.25
+            sprite(id .. 's', 'steam1', floor(max(t, 0) * 12) + 1, x, y, z + 40 * k + max(t, 0) * 45, 3.2 * k, camX, camY, t > 0 and 0.85 or 0)
+        else
+            sprite(id, 'glow01', 1, x, y, z + 24, 4.0 * (0.6 + age * 2), camX, camY, 1 - age / 0.25)
+            hide(id .. 's')
+        end
+        return
+    end
+    puff(id, kind == 10 and 4 or 5, x, y, z + r * 0.4, r, camX, camY)
+end
+function W.hideBlast(slot) hide('E' .. slot) hide('E' .. slot .. 's') end
+
+-- the bomb going off: a big fireball, a few more around it, and black smoke over the crater (age in seconds)
+local BOMB_BLASTS = { { 120, 40, 0.10 }, { -110, 70, 0.20 }, { 40, -130, 0.30 }, { -60, -90, 0.42 } }
+function W.bombBlast(age, x, y, z, camX, camY)
+    if not loadFx() then return end
+    sprite('X1', 'fexplo', floor(age * 15) + 1, x, y, z + 190, 5.0, camX, camY, 1)
+    for i, b in ipairs(BOMB_BLASTS) do
+        local t = age - b[3]
+        sprite('X' .. (i + 1), 'zerogxplode', t >= 0 and floor(t * 15) + 1 or 0, x + b[1], y + b[2], z + 90, 4.0, camX, camY, 1)
+    end
+    local t = age - 0.6
+    sprite('X6', 'black_smoke1', t >= 0 and floor(t * 10) + 1 or 0, x, y, z + 220 + max(t, 0) * 40, 6.0, camX, camY, 0.8)
+end
+function W.hideBombBlast() for i = 1, 6 do hide('X' .. i) end end
+
+-- the smoke grenade: a cloud of gas_puff_01 sprites (fade 0..1 at the end of its life, t seconds since it went off)
+local SMOKE_PUFFS = {
+    { 0, 0, 0.50, 1.00, 1 }, { 40, 0.55, 0.35, 0.85, 2 }, { 110, 0.60, 0.45, 0.80, 1 }, { 170, 0.50, 0.30, 0.90, 2 }, { 235, 0.65, 0.40, 0.75, 1 },
+    { 290, 0.55, 0.55, 0.85, 2 }, { 20, 0.25, 0.75, 0.70, 1 }, { 150, 0.30, 0.70, 0.65, 2 }, { 260, 0.30, 0.65, 0.70, 1 },
+}
+function W.smoke(slot, x, y, z, r, camX, camY, t, fade)
+    if t and loadFx() then
+        for i, p in ipairs(SMOKE_PUFFS) do
+            local a = math.rad(p[1]) + (t or 0) * 0.06 * (i % 2 == 0 and 1 or -1)
+            local d = p[2] * r * 0.7
+            sprite('S' .. slot .. '_' .. i, 'gas_puff_01', p[5], x + cos(a) * d, y + sin(a) * d, z + p[3] * r + sin((t or 0) * 0.6 + i) * r * 0.03,
+                   r * 1.3 * p[4] / 64, camX, camY, 0.9 * (fade or 1))
+        end
+        return
+    end
     local o = r * 0.55
     local spots = { { 0, 0, r * 0.7 }, { o, 0, r * 0.45 }, { -o, 0, r * 0.45 }, { 0, o, r * 0.45 }, { 0, -o, r * 0.45 } }
     for i, p in ipairs(spots) do puff('S' .. slot .. '_' .. i, 2, x + p[1], y + p[2], z + p[3], r * 0.62, camX, camY) end
 end
-function W.hideSmoke(slot) for i = 1, 5 do hide('S' .. slot .. '_' .. i) end end
+function W.hideSmoke(slot) for i = 1, #SMOKE_PUFFS do hide('S' .. slot .. '_' .. i) end end
 
 return W

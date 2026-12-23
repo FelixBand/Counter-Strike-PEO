@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """The bomb's real models as meshes for the 3D view: the planted C4 (models/w_c4.mdl) and the backpack the bomb lies in when a
-Terrorist drops it (models/w_backpack.mdl).
+Terrorist drops it (models/w_backpack.mdl), and the thrown grenades (models/w_hegrenade.mdl, w_flashbang.mdl, w_smokegrenade.mdl;
+a grenade whose file is missing is skipped and the game draws the HE one in its place).
 
     python dev-tools/bake_bomb.py <path to cstrike/models>
 
 Output (same format as bake_hostages.py, one pose each):
-    models/players3d/c4.txt, pack.txt
-    images/cstrike/generated/models/c4.png, pack.png
+    models/players3d/c4.txt, pack.txt, he.txt, flash.txt, smoke.txt
+    images/cstrike/generated/models/c4.png, pack.png, he.png, flash.png, smoke.png
 """
 import sys
 from pathlib import Path
@@ -56,5 +57,8 @@ def export(src, key):
 
 if __name__ == '__main__':
     base = Path(sys.argv[1])
-    export(base / 'w_c4.mdl', 'c4')
-    export(base / 'w_backpack.mdl', 'pack')
+    for src, key in (('w_c4', 'c4'), ('w_backpack', 'pack'), ('w_hegrenade', 'he'), ('w_flashbang', 'flash'), ('w_smokegrenade', 'smoke')):
+        if (base / (src + '.mdl')).exists():
+            export(base / (src + '.mdl'), key)
+        else:
+            print('skipped', src + '.mdl', '(not found)')
