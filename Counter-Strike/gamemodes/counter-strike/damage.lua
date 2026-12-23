@@ -54,6 +54,7 @@ function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage, damage
         elseif wallDistance < w.range then playAt('cstrike/weapons/knife_hitwall1', x, y, 1500) end
     else
         spawnTracer(x + dx * 24, y + dy * 24, eyeZ + 24 * slope - 5, x + dx * hitDistance, y + dy * hitDistance, eyeZ + hitDistance * slope)
+        if hit then SFX.hit(hit, hitZone[5], x, y) end
     end
     -- Who decides a hit? In an online match the SHOOTER does, against the players as his own screen shows them (what you see is what
     -- you hit, whatever the ping). He tells the victim's client, which applies the damage. Everybody else only draws the shot.
@@ -261,6 +262,7 @@ function plantBomb(x, y, z)
     pushFeed('THE BOMB HAS BEEN PLANTED')
     aiNoise(x, y, z or 0, 1800, 0, 'plant')
     playCsSound('cstrike/weapons/c4_plant')
+    SFX.bombPlanted()
 end
 
 function defuseBomb()
@@ -268,6 +270,7 @@ function defuseBomb()
     bomb.defused = true
     pushFeed('THE BOMB HAS BEEN DEFUSED')
     playCsSound('cstrike/weapons/c4_disarmed')
+    SFX.bombDefused()
 end
 
 function botPlant(b)

@@ -83,10 +83,12 @@ function applyG(phase, round, phaseMs, scoreT, scoreCT, winner, reason, planted,
     if phase ~= game.phase or newRound then
         game.phase, game.round, game.phaseMs = phase, round, phaseMs
         if phase == PH_FREEZE and round == 1 then game.t0 = phaseMs end
-        if phase == PH_FREEZE and newRound then startRound() end
+        if phase == PH_FREEZE and newRound then SFX.clear() startRound() end
+        if phase == PH_LIVE then SFX.roundStart() end
         if phase == PH_OVER then
             awardRound(winner, reason)
             ST.round(round, winner)
+            SFX.roundEnd(winner, reason)
             setText('csBanner', game.mode == 'sandbox' and reason or ((winner == 1 and 'COUNTER-TERRORISTS WIN' or 'TERRORISTS WIN') .. '\n' .. reason))
             setTextColor('csBanner', teamColor(winner))
             if reason == 'The bomb detonated' then explodeBomb() end

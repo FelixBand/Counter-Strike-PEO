@@ -190,7 +190,7 @@ function H.netTick(dt)
         end
     end
 end
-function H.lateFrame(dt, t) ST.flush() end
+function H.lateFrame(dt, t) ST.flush() SFX.tick() end
 function H.endCheck(dt, t)
     if game.phase == PH_MATCH and not endedSong and clock - matchOverClock > 8 then
         endedSong, ENDING = true, true

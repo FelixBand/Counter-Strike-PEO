@@ -101,6 +101,7 @@ function buyItem(s, id)
         if s.armor >= 100 and wantHelmet then price = 350 end                 -- the helmet alone
         if s.money < price then return false, 'Not enough money' end
         s.armor, s.helmet = 100, s.helmet or wantHelmet
+        if s == me then SFX.armor() end
     else
         local w = weapons[id]
         if w.team ~= nil and w.team ~= s.team then return false, 'Not for your team' end

@@ -3,7 +3,7 @@ local dir = 'gamemodes/counter-strike/'
 GM.register('counter-strike', {
     title = 'Counter-Strike',
     modules = {
-        dir .. 'rules', dir .. 'weapons', dir .. 'state', dir .. 'economy', dir .. 'grenades', dir .. 'rounds', dir .. 'combat',
+        dir .. 'rules', dir .. 'sounds', dir .. 'weapons', dir .. 'state', dir .. 'economy', dir .. 'grenades', dir .. 'rounds', dir .. 'combat',
         dir .. 'results', dir .. 'damage', dir .. 'hostages', dir .. 'ai', dir .. 'net', dir .. 'hooks',
     },
 })

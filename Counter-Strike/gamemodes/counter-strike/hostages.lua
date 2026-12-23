@@ -51,6 +51,10 @@ function updateHostages(dt)
     local authority = (not RP.replay) and ((not online) or authoritySid() == meSid)
     local k = min(1, dt * 10)
     for _, h in ipairs(hosts) do
+        if h.sndState ~= h.state then                        -- somebody starts or stops leading it (also on the clients that only watch)
+            if h.sndState ~= nil and h.state ~= 2 then SFX.hostage(h) end
+            h.sndState = h.state
+        end
         if authority then
             if h.state == 1 and game.phase == PH_LIVE then
                 local l = ships[h.leader]

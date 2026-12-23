@@ -273,3 +273,11 @@ entity's `renderamt`. To add water to an already converted map without redoing i
 --graphics-only` with the WADs (it patches `@water` into `world.txt`); the mesh needs that run too, for the culling and the translucency.
 The sounds (`pl_wade1-4`, `pl_swim1-4`, `pl_slosh1-4`) are converted by `bake_assets.py` from `cstrike/sound/player`.
 Not done: the waving of the water texture, moving water (func_water that rises or falls), currents, slime and lava damage.
+
+## Sounds
+
+    python dev-tools/bake_sounds.py [<cstrike>/sound]        (ffmpeg on PATH)
+
+Converts the WAVs of the game to `sounds/cstrike/<folder>/*.ogg` (mono): `weapons`, `player` (steps of every surface, ladder, pain, death, hits), `radio`
+(the announcer), `hostage`, `items`. What the game plays and when is in `gamemodes/counter-strike/sounds.lua`; a missing file is skipped. The folder
+`radio/bot` (the bots' voice lines, 1100 files) is only converted with `--bots`. The Studio does the same with "Convert game sounds".

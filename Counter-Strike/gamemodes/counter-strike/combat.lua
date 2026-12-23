@@ -8,6 +8,7 @@ function feedLine(killer, victim, wIdx, headshot)
 end
 
 function markDead(s, headshot)
+    if s.alive then SFX.death(s) end
     s.alive, s.hp = false, 0
     s.deadAt, s.headshot = clock, headshot
     s.jumpZ = BSP.floorUnder(s.x, s.y, s.jumpZ + 4)
