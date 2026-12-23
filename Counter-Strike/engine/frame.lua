@@ -180,6 +180,8 @@ function updateMe(dt, live, frozen)
     end
 
     local maxSpeed = (w.scope and V.zoom > 0) and (w.scopedSpeed or 150) or w.speed
+    maxSpeed = maxSpeed * (PHYS.speedMul or 1)              -- (sandbox cvars: sb_speed, sv_maxspeed)
+    if PHYS.maxSpeed and maxSpeed > PHYS.maxSpeed then maxSpeed = PHYS.maxSpeed end
     -- BSP.move applies the stance speed after the collision-approved hull check.
     local wx, wy = 0, 0
     if len > 0 then
@@ -790,6 +792,7 @@ end
 function onUpdate(elapsed)
     if not BSP then return end
     if not me then return end
+    if V.timescale then elapsed = elapsed * V.timescale end       -- host_timescale
     if RP.replay then elapsed = elapsed * RP.rate() end      -- the replay speed (arrow keys)
     local dt = min(elapsed, RP.replay and 0.15 or 0.05)
     clock = clock + dt

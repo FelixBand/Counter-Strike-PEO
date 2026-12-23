@@ -127,7 +127,7 @@ function handleNet(sid, body)
     elseif kind == 'T' then                               -- the shooter says he hit someone: if that is us (or a bot we run), apply it
         local victim, wIdx, amount = ships[v[1]], tonumber(v[2]), tonumber(v[3])
         if victim and victim.alive and weapons[wIdx] and amount and amount > 0 and amount <= 600 and ships[sid]
-                and ships[sid].team ~= victim.team and game.phase == PH_LIVE
+                and canHurt(ships[sid].team, sid, victim) and game.phase == PH_LIVE
                 and (victim.isLocal or (victim.isBot and isBotAuthority())) then
             hurt(victim, amount, weapons[wIdx].armorMod, v[4] or 'chest', sid, wIdx)
         end

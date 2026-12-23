@@ -19,4 +19,5 @@ function loadMap()
         BSP.onTouchHurt = function(s, amount) hurt(s, amount, 1, 'chest', s.sid, 0) end
     end
     game.mode = BSP and BSP.mode or 'bomb'
+    GM.call('mapLoaded')                                    -- (a gamemode may take over the map's mode, spawns, ...)
 end

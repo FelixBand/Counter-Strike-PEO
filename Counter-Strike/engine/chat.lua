@@ -65,6 +65,7 @@ function runCommand(text)
         say('/noclip  /god  /kill  /pos  /restart  /sv_cheats 0|1  /money N  /give <weapon>')
         say('match (host): /mp_maxrounds N  /mp_winlimit N  /mp_timelimit MIN  /mp_roundtime SEC  /mp_freezetime SEC  /mp_startmoney N  /endmatch  (0 = no limit)')
         say('graphics: /lightmap 0|1  /exposure TEXTURE_GAIN LIGHTMAP_GAIN (default 1.00 1.75)')
+        GM.call('help', say)
     elseif cmd == 'sky' then
         if BSP then BSP.sky(arg == '1') say('sky polygons ' .. (arg == '1' and 'ON' or 'OFF')) end
     elseif cmd == 'mouse' then                              -- debugging: give the pointer back (arrow keys still turn)

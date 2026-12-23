@@ -29,6 +29,7 @@
 --   hud(dt, t) every frame / hudSlow() ten times a second       command(cmd, arg, words, ctx)  chat commands
 --   teamChanging(s)    a player is about to switch sides         suicide(s)  /kill
 --   weaponAdded(def, id)  a weapon was registered after the gamemode's own list (map packs)
+--   mapLoaded()        the map is loaded (BSP and game.mode are set)      help(say)  adds lines to /help
 --   songEnding()       just before Psych reads the score          songEnded()  the room ended the song
 GM = { modes = {}, cur = nil, id = nil }
 

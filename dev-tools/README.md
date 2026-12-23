@@ -90,6 +90,34 @@ The `.nav` is optional: without it the map converts without bots and the radar i
 Weapon ids in `script.lua` follow the order of `WEAPONS` in that file. Third-person pose classes: 0 pistol, 1 rifle, 2 shotgun,
 3 sniper, 4 knife, 5 grenade; poses 52-61 are the two death animations, 62-65 the knife and grenade poses.
 
+### Sandbox gamemode
+
+`gamemodes/sandbox/` is Counter-Strike without the game: no rounds, scores, timer or bomb. You respawn a couple of seconds after you
+die, the buy menu opens anywhere and is free, bots are added with `/bot_add`, and the rules are console variables you change while
+playing. Pick it for a map by adding to its `world.txt`:
+
+    @gamemode
+    sandbox
+
+Today it is built on the shooter code in `gamemodes/counter-strike/` (weapons, shooting, damage, bots, grenades) and replaces only the
+round rules: `gamemodes/sandbox/rules.lua` (the cvars and the rule overrides), `hooks.lua` (respawns, endless money/ammo, host tick) and
+`commands.lua`. The overrides use three small seams in the Counter-Strike code that any gamemode can replace: `buyAllowed()`,
+`teamAllows(want, team)` and `canHurt(team, owner, target, isNade)`.
+
+Commands (type `/help` in the game; `/cvarlist` lists every setting with its value). Online, the host's settings apply to the whole
+room, and commands that change you need `sv_cheats 1` (the sandbox turns it on by default):
+
+- You: `give <weapon|all>`, `impulse 101`, `ammo`, `armor N`, `helmet 0|1`, `health N`, `heal`, `respawn` (`respawn all` for the host),
+  `setpos X Y Z [YAW]` / `tp`, `savepos` / `loadpos`, `noclip`, `god`, `notarget`, `fov N`, `cl_showpos 0|1`, `kill`, `status`, `echo`.
+- Movement (GoldSrc names): `sv_gravity`, `sv_friction`, `sv_accelerate`, `sv_airaccelerate`, `sv_stopspeed`, `sv_maxspeed`, plus
+  `sb_speed` (a multiplier), `sb_jump` and `sb_aircap`. `host_timescale` speeds the game up or slows it down.
+- Rules: `mp_friendlyfire`, `sv_infinite_ammo 0|1|2`, `sb_money`, `sb_buyanywhere`, `sb_respawn SEC` (`-1` = never on your own),
+  `sb_armor`. `sb_defaults` puts everything back.
+- Bots: `bot_add`, `bot_kick`, `bot_kill`, `bot_stop`, `bot_difficulty`, `bot_dont_shoot`, `bot_knives_only`, `bot_pistols_only`.
+- World: `cleanup` (grenades, smoke, tracers gone, doors shut), `restart`.
+
+A new gamemode can start the same way: copy `gamemodes/sandbox/`, keep the module list, and change the rules.
+
 ## 3D player models (groundwork)
 
     python dev-tools/bake_meshes.py

@@ -60,7 +60,7 @@ function AI.scan(b)                                         -- the closest enemy
     local fx, fy = cos(b.ang), sin(b.ang)
     local alert = (b.ai.alertUntil or 0) > clock
     for _, e in ipairs(order) do
-        if e.alive and e.team ~= b.team and e.x > -400 then
+        if e.alive and e.team ~= b.team and e.x > -400 and not (e == me and CHEATS.notarget) then
             local d = AI.d2(e.x, e.y, b.x, b.y)
             if d < bd then
                 local dot = (fx * (e.x - b.x) + fy * (e.y - b.y)) / max(d, 1)

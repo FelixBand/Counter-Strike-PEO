@@ -74,12 +74,25 @@ BUY_TREE = {
 EQUIP = { kevlar = { name = 'Kevlar Vest', price = 650 }, helmet = { name = 'Kevlar + Helmet', price = 1000 },
           defuser = { name = 'Defuse Kit', price = 200, team = 1 } }      -- halves the 10 s it takes to defuse the bomb
 
+-- may this team buy this (a weapon's or an item's `team` field)? A gamemode can replace this.
+function teamAllows(want, team) return want == nil or want == team end
+
+-- can `me` open the buy menu right now? returns inZone, inTime (a gamemode can replace this)
+function buyAllowed()
+    local inTime = (game.phase == PH_FREEZE) or (game.phase == PH_LIVE and nowMs() < game.phaseMs + CFG.buyTime * 1000)
+    local inZone = me.alive and BSP.inBuyZone(me.x, me.y, me.jumpZ, me.team)
+    return inZone, inTime
+end
+
+-- may `attacker` (team, sid) hurt `target` with a bullet or a grenade? Teammates are safe in Counter-Strike (no friendly fire here)
+function canHurt(team, owner, target, isNade) return target.team ~= team and target.sid ~= owner end
+
 function buyOptions(s, page)                    -- the entries shown for a menu page, for this player's team
     local out = {}
     for _, it in ipairs(BUY_TREE[page].items) do
         local w, e = weapons[it], EQUIP[it]
-        if e then if e.team == nil or e.team == s.team then out[#out + 1] = { id = it, name = e.name, price = e.price } end
-        elseif w and (w.team == nil or w.team == s.team) then out[#out + 1] = { id = it, name = w.name, price = w.price } end
+        if e then if teamAllows(e.team, s.team) then out[#out + 1] = { id = it, name = e.name, price = e.price } end
+        elseif w and teamAllows(w.team, s.team) then out[#out + 1] = { id = it, name = w.name, price = w.price } end
     end
     return out
 end
@@ -90,7 +103,7 @@ function buyItem(s, id)
     if EQUIP[id] then price = EQUIP[id].price else price = weapons[id].price end
     if s.money < price then return false, 'Not enough money' end
     if id == 'defuser' then
-        if s.team ~= 1 then return false, 'Not for your team' end
+        if not teamAllows(EQUIP.defuser.team, s.team) then return false, 'Not for your team' end
         if s.kit then return false, 'You already have that' end
         s.kit, s.money = true, s.money - price
         return true
@@ -104,7 +117,7 @@ function buyItem(s, id)
         if s == me then SFX.armor() end
     else
         local w = weapons[id]
-        if w.team ~= nil and w.team ~= s.team then return false, 'Not for your team' end
+        if not teamAllows(w.team, s.team) then return false, 'Not for your team' end
         if s.inv[id] and w.kind ~= 'nade' then return false, 'You already have that' end
         if not giveWeapon(s, id) then return false, 'You cannot carry more' end
     end

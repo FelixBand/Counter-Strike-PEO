@@ -31,7 +31,7 @@ function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage, damage
 
     local hit, hitDistance, hitZone = nil, wallDistance, nil
     for _, target in ipairs(order) do
-        if target.alive and target.team ~= team and target.sid ~= owner then
+        if target.alive and canHurt(team, owner, target) then
             local toX, toY = target.x - x, target.y - y
             local along = toX * dx + toY * dy
             local lateral2 = toX * toX + toY * toY - along * along

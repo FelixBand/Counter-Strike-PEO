@@ -40,8 +40,7 @@ function H.input(dt)
             runHaxeCode("game.variables.set('csFree', false); game.variables.remove('csLX'); game.variables.remove('csWait');")
         end
     end
-    local inTime = (game.phase == PH_FREEZE) or (game.phase == PH_LIVE and nowMs() < game.phaseMs + CFG.buyTime * 1000)
-    local inZone = me.alive and BSP.inBuyZone(me.x, me.y, me.jumpZ, me.team)
+    local inZone, inTime = buyAllowed()
     local canBuyNow = inTime and inZone
     V.inBuyZone, V.canBuy = inZone, canBuyNow
     if tapped('B') then

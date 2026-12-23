@@ -5,7 +5,7 @@ local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, 
 function enemyInSight(b, range)
     local target, best = nil, range
     for _, e in ipairs(order) do
-        if e.alive and e.team ~= b.team then
+        if e.alive and e.team ~= b.team and not (e == me and CHEATS.notarget) then
             local d = sqrt((e.x - b.x) ^ 2 + (e.y - b.y) ^ 2)
             if d < best and sees(b, e) then target, best = e, d end
         end
@@ -103,6 +103,7 @@ function nearestHostage(x, y, z, maxD)
 end
 
 function botFire(b, target, dist)
+    if CHEATS.botNoShoot then return end                    -- bot_dont_shoot
     local w = weapons[b.weapon]
     if b.reloadUntil > clock then return end
     if b.clip <= 0 then
