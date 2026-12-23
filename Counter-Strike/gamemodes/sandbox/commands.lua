@@ -6,10 +6,18 @@ local CS = {}
 for k, v in pairs(H) do CS[k] = v end
 
 function H.help(say)
-    say('sandbox: /give <weapon|all>  /impulse 101  /ammo  /armor N  /health N  /heal  /respawn  /setpos X Y Z [YAW]  /savepos  /loadpos')
-    say('/notarget  /fov N  /cl_showpos 0|1  /status  /cleanup  /bot_kill  /bot_dont_shoot  /echo TEXT  /cvarlist  /sb_defaults')
-    say('rules (host): /sv_gravity  /sv_friction  /sv_accelerate  /sv_airaccelerate  /sv_maxspeed  /sb_speed  /sb_jump  /host_timescale')
-    say('/mp_friendlyfire  /sv_infinite_ammo 0-2  /sb_money  /sb_buyanywhere  /sb_respawn SEC  /sb_armor  /bot_knives_only  /bot_pistols_only')
+    say('SANDBOX: /give <weapon|all>  /impulse 101  /ammo  /armor N  /health N  /heal  /respawn  /setpos X Y Z [YAW]  /savepos  /loadpos', 190)
+    say('PLAYER: /notarget  /fov N  /cl_showpos 0|1  /status  /cleanup  /bot_kill  /bot_dont_shoot  /echo TEXT  /cvarlist  /sb_defaults', 205)
+    say('RULES  (host): /sv_gravity  /sv_friction  /sv_accelerate  /sv_airaccelerate  /sv_maxspeed  /sb_speed  /sb_jump  /host_timescale', 42)
+    say('MATCH: /mp_friendlyfire  /sv_infinite_ammo 0-2  /sb_money  /sb_buyanywhere  /sb_respawn SEC  /sb_armor  /bot_knives_only  /bot_pistols_only', 145)
+end
+
+local function availableWeaponNames()
+    local names = {}
+    for _, w in ipairs(weapons) do
+        if not w.hidden and w.kind ~= 'bomb' then names[#names + 1] = w.name end
+    end
+    return table.concat(names, ', ')
 end
 
 local function weaponNamed(arg)                            -- 'ak47', 'AK-47', 'ak' (the first one that starts with it)
@@ -80,10 +88,18 @@ local function sandboxCommand(cmd, arg, words, say, needCheats)
         say(string.sub(table.concat(words, ' ', 2), 1, 200))
     elseif cmd == 'give' then
         if needCheats() then return true end
-        if not arg then say('Usage: /give <weapon|all>   (/give ak47, /give deagle, /give hegrenade ...)') return true end
+        if not arg then
+            say('Usage: /give <weapon|all>')
+            say('Available weapons: ' .. availableWeaponNames(), 190)
+            return true
+        end
         if arg == 'all' then giveAll() deploy(bestWeapon(me)) say('gave everything') return true end
         local want = weaponNamed(arg)
-        if not want then say('no weapon called ' .. arg) return true end
+        if not want then
+            say('No weapon called ' .. arg .. '.')
+            say('Available weapons: ' .. availableWeaponNames(), 190)
+            return true
+        end
         if giveWeapon(me, want) then deploy(want) say('gave ' .. weapons[want].name) else say('cannot carry more') end
     elseif cmd == 'impulse' then                           -- impulse 101: every weapon, full ammo, full armor
         if needCheats() then return true end

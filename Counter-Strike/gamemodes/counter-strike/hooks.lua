@@ -385,6 +385,18 @@ function H.hudSlow()
 end
 
 -- ===== chat commands =====
+local function availableWeaponKeys()
+    local names = {}
+    for _, w in ipairs(weapons) do
+        -- Use the command key so every listed entry can be passed directly to /give.
+        -- The C4 and hidden/internal entries are not ordinary giveable weapons.
+        if not w.hidden and w.kind ~= 'c4' and w.kind ~= 'bomb' then
+            names[#names + 1] = w.key or string.lower(w.name)
+        end
+    end
+    return table.concat(names, ', ')
+end
+
 function H.command(cmd, arg, words, ctx)
     local say, needCheats = ctx.say, ctx.needCheats
     local function needBotAuthority()
@@ -428,9 +440,24 @@ function H.command(cmd, arg, words, ctx)
         say('money $' .. floor(me.money))
     elseif cmd == 'give' then
         if needCheats() then return end
+        if not arg then
+            say('Usage: /give <weapon>')
+            say('Available weapons: ' .. availableWeaponKeys())
+            return
+        end
         local want
-        for id, w in ipairs(weapons) do if not w.hidden and (w.key == arg or string.lower(w.name) == arg) then want = id end end
-        if not want then say('weapons: usp glock18 deagle ak47 m4a1 mp5 m3 awp knife hegrenade flashbang smokegrenade') return end
+        for id, w in ipairs(weapons) do
+            if not w.hidden and w.kind ~= 'c4' and w.kind ~= 'bomb'
+                and (w.key == arg or string.lower(w.name) == arg) then
+                want = id
+                break
+            end
+        end
+        if not want then
+            say('No weapon called ' .. tostring(arg) .. '.')
+            say('Available weapons: ' .. availableWeaponKeys())
+            return
+        end
         if giveWeapon(me, want) then deploy(want) say('gave ' .. weapons[want].name) else say('cannot carry more') end
     elseif cmd == 'bot_add' and not BSP.hasNav then
         say('This map has no nav mesh (.nav), so bots cannot walk it. Convert it with its .nav file to use bots.')

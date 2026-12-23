@@ -37,7 +37,9 @@ function setupChat()
                 var box = ChatBox.instance;
                 return (box != null && box.focused) || (SideUI.instance != null && SideUI.instance.active);
             });
-            createCallback('csSay', function(line:String) { ChatBox.addMessage(line, true); });
+            createCallback('csSay', function(line:String, hue:Dynamic) {
+                ChatBox.addMessage({content: line, hue: hue, date: null}, true);
+            });
             game.variables.set('csChatStatus', 'ok');
         } catch (e:Dynamic) {
             game.variables.set('csChatStatus', Std.string(e));
@@ -47,8 +49,8 @@ function setupChat()
     debugPrint('chat commands: ' .. tostring(status))
 end
 
-function say(line)
-    if type(_G.csSay) == 'function' then csSay(line) else pushFeed(line) end
+function say(line, hue)
+    if type(_G.csSay) == 'function' then csSay(line, hue) else pushFeed(line) end
 end
 
 function runCommand(text)
@@ -61,10 +63,10 @@ function runCommand(text)
         return not allowed
     end
     if cmd == 'help' then
-        say('bots (host): /bot_add [count] [ct|t]  /bot_kick [ct|t|all]  /bot_stop [0|1]  /bot_status  /bot_difficulty 0-3  /bot_info')
-        say('/noclip  /god  /kill  /pos  /restart  /sv_cheats 0|1  /money N  /give <weapon>')
-        say('match (host): /mp_maxrounds N  /mp_winlimit N  /mp_timelimit MIN  /mp_roundtime SEC  /mp_freezetime SEC  /mp_startmoney N  /endmatch  (0 = no limit)')
-        say('graphics: /lightmap 0|1  /exposure TEXTURE_GAIN LIGHTMAP_GAIN (default 1.00 1.75)')
+        say('BOTS  (host): /bot_add [count] [ct|t]  /bot_kick [ct|t|all]  /bot_stop [0|1]  /bot_status  /bot_difficulty 0-3  /bot_info', 190)
+        say('PLAYER: /noclip  /god  /kill  /pos  /restart  /sv_cheats 0|1  /money N  /give <weapon>', 205)
+        say('MATCH  (host): /mp_maxrounds N  /mp_winlimit N  /mp_timelimit MIN  /mp_roundtime SEC  /mp_freezetime SEC  /mp_startmoney N  /endmatch  (0 = no limit)', 42)
+        say('GRAPHICS: /lightmap 0|1  /exposure TEXTURE_GAIN LIGHTMAP_GAIN (default 1.00 1.75)', 145)
         GM.call('help', say)
     elseif cmd == 'sky' then
         if BSP then BSP.sky(arg == '1') say('sky polygons ' .. (arg == '1' and 'ON' or 'OFF')) end
