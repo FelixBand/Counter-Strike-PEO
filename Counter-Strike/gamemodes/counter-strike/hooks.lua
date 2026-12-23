@@ -16,6 +16,15 @@ function H.suicide(s) die(s, s.sid, 0, false) end
 function H.teamChanging(s) if bomb.carrier == s.sid then dropBomb(s, true) end end
 function H.notAlive() plantProg, defuseProg = 0, 0 end
 
+-- a weapon that came with the map (see engine/weapons.lua) shows up on the buy page its `buy` field names
+function H.weaponAdded(def, id)
+    if not def.buy or (def.price or 0) <= 0 then return end
+    for _, page in ipairs(BUY_TREE) do
+        if page.label == def.buy then page.items[#page.items + 1] = id return end
+    end
+    table.insert(BUY_TREE, #BUY_TREE, { label = def.buy, items = { id } })       -- a new page, before Equipment
+end
+
 -- ===== input =====
 function H.input(dt)
     -- buy menu (B): number keys belong to it while it is open; the mouse pointer is handed back while it is

@@ -448,7 +448,7 @@ function V.drawMap()
             end
             s.legYawOn = legs >= 0
             BSP.soldier(slots, s.team, legs, torso, s.ang, legYaw, dz, s.x, s.y, s.jumpZ, ct.x, ct.y, s.pitch or 0,
-                        ((s.weapon == W_STAB) and W_KNIFE or s.weapon or 1) - 1)
+                        viewOf((s.weapon == W_STAB) and W_KNIFE or s.weapon or 1) - 1)
             slots = slots + 1
         end
     end

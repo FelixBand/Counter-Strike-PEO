@@ -28,6 +28,7 @@
 --   drawSoldiers(cam) / drawObjects(cam)   extra 3D objects     radar(place)  extra radar marks
 --   hud(dt, t) every frame / hudSlow() ten times a second       command(cmd, arg, words, ctx)  chat commands
 --   teamChanging(s)    a player is about to switch sides         suicide(s)  /kill
+--   weaponAdded(def, id)  a weapon was registered after the gamemode's own list (map packs)
 --   songEnding()       just before Psych reads the score          songEnded()  the room ended the song
 GM = { modes = {}, cur = nil, id = nil }
 
@@ -63,16 +64,40 @@ end
 
 local DEFAULT = 'counter-strike'
 
--- the gamemode the map asks for: "@gamemode" then its id, anywhere in maps/<song>/world.txt
-function GM.pick()
+-- maps/<song>/world.txt is read once: "@name" starts a section, its lines follow until the next "@"
+local worldText
+local function readWorld()
+    if worldText ~= nil then return worldText end
+    worldText = false
     local name = _G.songPath
-    if type(name) ~= 'string' then return DEFAULT end
-    if not checkFileExists('maps/' .. name .. '/world.txt') then return DEFAULT end
-    local text = getTextFromFile('maps/' .. name .. '/world.txt')
-    if type(text) ~= 'string' then return DEFAULT end
-    local at = string.find(text, '\n@gamemode', 1, true)
-    if not at then return DEFAULT end
-    return string.match(text, '^@gamemode%s+([%w_%-]+)', at + 1) or DEFAULT
+    if type(name) == 'string' and checkFileExists('maps/' .. name .. '/world.txt') then
+        local text = getTextFromFile('maps/' .. name .. '/world.txt')
+        if type(text) == 'string' then worldText = text end
+    end
+    return worldText
+end
+
+-- the lines of one section ({} when the map has none); only meant for the small ones (@gamemode, @weapons)
+function GM.section(name)
+    local text, out = readWorld(), {}
+    if not text then return out end
+    local at = string.find(text, '\n@' .. name, 1, true)
+    if not at then return out end
+    local from = string.find(text, '\n', at + 1, true)
+    while from do
+        local to = string.find(text, '\n', from + 1, true) or (#text + 1)
+        local line = string.gsub(string.sub(text, from + 1, to - 1), '%s+$', '')
+        if string.sub(line, 1, 1) == '@' then break end
+        if line ~= '' then out[#out + 1] = line end
+        from = to <= #text and to or nil
+    end
+    return out
+end
+
+-- the gamemode the map asks for
+function GM.pick()
+    local id = GM.section('gamemode')[1]
+    return id and string.match(id, '^[%w_%-]+$') or DEFAULT
 end
 
 function GM.boot()
@@ -88,5 +113,6 @@ function GM.boot()
     if not GM.cur then error('gamemodes/' .. id .. '/init.lua did not register a gamemode') end
     GM.id = id
     for _, module in ipairs(GM.cur.modules or {}) do GM.load(module) end
+    Weapons.loadMapPacks()                                  -- weapons the map brings along (after the gamemode's own)
     GM.call('init')
 end

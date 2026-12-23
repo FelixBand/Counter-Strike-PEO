@@ -120,7 +120,7 @@ function handleNet(sid, body)
         s.clip = tonumber(v[16]) or s.clip
         s.reserve = tonumber(v[17]) or s.reserve
         local action, elapsed = v[18], tonumber(v[19])
-        local viewData = VIEW_DATA[s.weapon]
+        local viewData = VIEW_DATA[viewOf(s.weapon)]
         if action and viewData and viewData.clips[action] then
             s.specAnim = { action = action, elapsed = max(0, elapsed or 0), receivedAt = clock, weapon = s.weapon }
         end

@@ -73,7 +73,7 @@ end
 
 function updateWeaponAnimation(dt)
     local anim = V.anim
-    local clip = VIEW_DATA[me.weapon].clips[anim.action]
+    local clip = VIEW_DATA[viewOf(me.weapon)].clips[anim.action]
     local w = weapons[me.weapon]
     anim.elapsed = anim.elapsed + dt
     local events = clip.events                              -- sounds at the exact frames the MDL specifies
@@ -116,8 +116,8 @@ end
 
 function updateViewModel(dt)
     local spec = (not me.alive and clock - me.deadAt >= 2.0 and V.specTarget and V.specTarget.alive) and V.specTarget or nil
-    local slot = spec and spec.weapon or me.weapon
-    if slot == W_STAB then slot = W_KNIFE end
+    local held = spec and spec.weapon or me.weapon
+    local slot = viewOf(held == W_STAB and W_KNIFE or held)      -- a weapon of a map pack borrows the models of a stock weapon
     local zoom = spec and (spec.zoom or 0) or V.zoom
     local show = (me.alive or spec ~= nil) and zoom == 0 and V.shader and not V.buyOpenHide
     -- the 3D view model (models/weapons3d, dev-tools/bake_weapons.py)
@@ -159,7 +159,7 @@ function updateViewModel(dt)
     local ox, oy = VIEW_W / 2 * (1 - s), VIEW_H / 2 * (1 - s) + 13 + bob * 3
     BSP.vm(slot, frame, s, 13 + bob * 3)
 
-    local weapon = weapons[slot] or weapons[W_KNIFE]
+    local weapon = weapons[held == W_STAB and W_KNIFE or held] or weapons[W_KNIFE]
     local flash = spec and (clock - (spec.shotAt or -10) < 0.06 and weapon.flash > 0) or
         (not spec and clock < V.flashUntil and weapon.flash > 0)
     setProperty('csFlash.visible', flash)

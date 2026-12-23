@@ -4,7 +4,8 @@ local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, 
 function hurt(s, amount, armorMod, zone, killerSid, wIdx)
     if s == me and CHEATS.god then return end
     local headshot = zone == 'head'
-    if s.armor > 0 and zone ~= 'legs' then              -- CBasePlayer::TakeDamage with kevlar + helmet
+    -- CBasePlayer::TakeDamage / IsArmored: the vest covers chest, stomach and arms, the head only with a helmet, the legs never
+    if s.armor > 0 and zone ~= 'legs' and (zone ~= 'head' or s.helmet) then
         local through = amount * 0.5 * armorMod
         local cost = (amount - through) * 0.5
         if cost > s.armor then through, s.armor = amount - s.armor * 2, 0
@@ -83,7 +84,7 @@ function fireShot(sid, team, wIdx, x, y, eyeZ, ang, pitch, spread, seed, damageO
     if sends() and isBotAuthority() and ships[sid] and ships[sid].isBot then
         net(string.format('Q|%s|%d|%d|%d|%d|%.4f|%d|%.4f|%.4f|%d|%d', sid, team, wIdx, floor(x), floor(y), ang, seed, pitch, spread, floor(eyeZ), damageOverride or 0))
     end
-    aiNoise(x, y, eyeZ - EYE_STAND, wIdx == W_USP and 1100 or 2000, team, 'shot')
+    aiNoise(x, y, eyeZ - EYE_STAND, weapons[wIdx].noise or 2000, team, 'shot')
     for i = 1, weapons[wIdx].pellets do
         local sx = (seededRand(seed, i * 4) + seededRand(seed, i * 4 + 1)) * 0.5 * spread
         local sy = (seededRand(seed, i * 4 + 2) + seededRand(seed, i * 4 + 3)) * 0.5 * spread
@@ -140,7 +141,7 @@ function firePrimaryRound(w, a, burstContinuation)
     end
     a.lastFire = clock
     if not burstContinuation then
-        local action = (a.clip == 0 and VIEW_DATA[me.weapon].clips.shootlast) and 'shootlast' or 'shoot'
+        local action = (a.clip == 0 and VIEW_DATA[viewOf(me.weapon)].clips.shootlast) and 'shootlast' or 'shoot'
         if w.burst and a.burstMode and a.clip > 0 and w.burstAnims then
             a.burstIndex = 1
             action = w.burstAnims[1] or action
@@ -153,7 +154,7 @@ function firePrimaryRound(w, a, burstContinuation)
         V.nextAttack = clock + ((w.scopedCycle and V.zoom > 0) and w.scopedCycle or
             (w.dual and (a.dualSide and w.cycleLeft or w.cycleRight) or w.cycle))
     elseif w.burst and w.burstAnims then
-        local action = (a.clip == 0 and VIEW_DATA[me.weapon].clips.shootlast) and 'shootlast' or w.burstAnims[a.burstIndex or 1]
+        local action = (a.clip == 0 and VIEW_DATA[viewOf(me.weapon)].clips.shootlast) and 'shootlast' or w.burstAnims[a.burstIndex or 1]
         if action then setAnimation(action) end
     end
     V.flashUntil = clock + 0.05

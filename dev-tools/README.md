@@ -46,6 +46,15 @@ globals, which is how they see each other (PEO's own `require` would start a new
 `gamemodes/<id>/` folder. Still shared with Counter-Strike, to be separated later: the network state (`sendState`, `authoritySid`,
 bots) and the weapon table.
 
+### Weapons
+
+The weapons of a gamemode are one list (`gamemodes/counter-strike/weapons.lua`); the position in it is the weapon's id. A map can
+bring more: add a `@weapons` section to its `world.txt` (one path per line, e.g. `weapons/ak_rapid`) and ship `weapons/<name>.lua`
+files that return a weapon table. `base = 'ak47'` copies what you leave out and reuses that weapon's models and animations
+(`view = 'ak47'` borrows only the models); `buy = 'Rifles'` puts it in the buy menu. A broken file is reported in the log and skipped.
+`CS-Addon-template/weapons/ak_rapid.lua` is an example, `engine/weapons.lua` lists the fields. Custom view models need baking and are
+not supported yet.
+
 ## 2. Bake the animation data
 
 ```
