@@ -4,7 +4,7 @@ local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, 
 -- numbers from the CS 1.6 game code (cs16-client / ReGameDLL). Weapon ids are fixed: they are sent over the network and index the
 -- view model data below.  slot: 1 primary, 2 pistol, 3 knife, 4 grenades.  cls: third-person pose class (0 pistol, 1 rifle,
 -- 2 shotgun, 3 sniper, 4 knife, 5 grenade).  sp: how the spread is worked out ('pistol' 'rifle' 'shotgun' 'sniper' 'none').
-W_USP, W_AK, W_M3, W_AWP, W_GLOCK, W_DEAGLE, W_MP5, W_M4, W_KNIFE, W_HE, W_FLASH, W_SMOKE, W_P228, W_FIVESEVEN, W_ELITE, W_XM1014, W_TMP, W_MAC10, W_UMP45, W_P90, W_GALIL, W_FAMAS, W_SG552, W_AUG, W_SCOUT, W_SG550, W_G3SG1, W_M249, W_STAB = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29
+W_USP, W_AK, W_M3, W_AWP, W_GLOCK, W_DEAGLE, W_MP5, W_M4, W_KNIFE, W_HE, W_FLASH, W_SMOKE, W_P228, W_FIVESEVEN, W_ELITE, W_XM1014, W_TMP, W_MAC10, W_UMP45, W_P90, W_GALIL, W_FAMAS, W_SG552, W_AUG, W_SCOUT, W_SG550, W_G3SG1, W_M249, W_STAB, W_C4 = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30
 
 -- BEGIN CS16 EXPANSION WEAPONS (port_cs16_weapons_3d_v2.py)
 SMG_KICKS = {
@@ -140,7 +140,17 @@ weapons = {
       rf = { 0.045, 0.5, 0.045, 0.095, 0.03, 0.0 }, acc = { 3, 175, 0.4, 0.9 }, kicks = NEW_RIFLE_KICKS, dry = 'dryfire_rifle' },
     { name = 'Knife', key = 'knife', sound = 'cstrike/weapons/knife_stab', cycle = 1.1, damage = 65, rangeMod = 1.0, range = 32,
       speed = 250, armorMod = 1.7, deploy = 0.75, reload = 0, auto = false, mag = 1, reserve = 0, pellets = 1,
-      accuracy = 0, cross = { 0, 0 }, flash = 0, slot = 0, cls = 4, price = 0, sp = 'none', kind = 'knife', fat = 8, hidden = true },
+      accuracy = 0, cross = { 0, 0 }, flash = 0, slot = 0, cls = 4, price = 0, sp = 'none', kind = 'knife', fat = 8, hidden = true, viewId = 9 },
+    -- the bomb (weapon_c4): slot 5, one Terrorist carries it. Hold the trigger on a bomb site for 3 s to arm it (hooks.lua, CC4::PrimaryAttack).
+    -- viewId 29 is its place in VIEW_DATA, the v_c4 view model and the p_c4 hand model once dev-tools/bake_assets.py has baked them.
+    { name = 'C4', key = 'c4', cycle = 0.3, speed = 250, deploy = 1.0, reload = 0, auto = false, mag = 1, reserve = 0, pellets = 0,
+      accuracy = 0, cross = { 0, 0 }, flash = 0, slot = 5, cls = 0, price = 0, sp = 'none', kind = 'c4', damage = 0, range = 0, rangeMod = 1,
+      armorMod = 1, team = 0, viewId = 29 },
 }
 
 Weapons.adopt(weapons)
+
+-- until the C4 view model is baked there is nothing to draw, but the weapon still has its (unseen) clips and timings
+VIEW_DATA[29] = VIEW_DATA[29] or { clips = {
+    idle = { first = 0, count = 1, dur = 1.0, events = {}, muzzle = nil }, draw = { first = 0, count = 1, dur = 1.0, events = {}, muzzle = nil },
+    place = { first = 0, count = 1, dur = 0.75, events = {}, muzzle = nil }, arm = { first = 0, count = 1, dur = 3.0, events = {}, muzzle = nil } } }

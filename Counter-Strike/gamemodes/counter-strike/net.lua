@@ -182,16 +182,22 @@ function handleNet(sid, body)
         elseif v[1] == '0' then
             local who = ships[v[5] or sid]
             if who and (who.sid == sid or sid == authoritySid()) and not bomb.planted then
+                if bomb.carrier == who.sid or who.inv[W_C4] then removeBomb(who) end
                 bomb.carrier = nil
-                bomb.dropped = { x = tonumber(v[2]) or who.x, y = tonumber(v[3]) or who.y, z = tonumber(v[4]) or who.jumpZ }
+                local vx = tonumber(v[6])                                -- flying when the thrower sent the velocity
+                bomb.dropped = { x = tonumber(v[2]) or who.x, y = tonumber(v[3]) or who.y, z = tonumber(v[4]) or who.jumpZ,
+                    vx = vx or 0, vy = tonumber(v[7]) or 0, vz = tonumber(v[8]) or 0, ground = vx == nil, age = 0 }
                 if me and me.team == 0 then pushFeed('THE BOMB HAS BEEN DROPPED') end
             end
         elseif v[1] == 'C' and sid == authoritySid() and not bomb.planted then      -- the host's view, repeated every 2 s
             local c = v[2]
-            bomb.carrier = (c and c ~= '-' and ships[c]) and c or nil
-            if tonumber(v[3]) and tonumber(v[4]) and not bomb.carrier then
-                bomb.dropped = { x = tonumber(v[3]), y = tonumber(v[4]), z = tonumber(v[5]) or 0 }
-            elseif bomb.carrier then bomb.dropped = nil end
+            local carrier = (c and c ~= '-' and ships[c]) and c or nil
+            if carrier ~= bomb.carrier then setBombCarrier(carrier) end
+            if carrier then
+                bomb.dropped = nil
+            elseif tonumber(v[3]) and tonumber(v[4]) and (v[6] == '1' or not bomb.dropped) then     -- it lies there: the host's word counts
+                bomb.dropped = { x = tonumber(v[3]), y = tonumber(v[4]), z = tonumber(v[5]) or 0, vx = 0, vy = 0, vz = 0, ground = true }
+            end
         end
     elseif kind == 'O' then                               -- doors: somebody pressed E / the host's snapshot of every door
         if BSP and BSP.doorApply then

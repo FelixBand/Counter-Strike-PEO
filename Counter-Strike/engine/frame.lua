@@ -64,7 +64,7 @@ function tapped(key) return not CHEATS.typing and keyboardJustPressed(key) and t
 function clicked(button) return not CHEATS.typing and mouseClicked(button) and true or false end
 function mouseHeld(button) return not CHEATS.typing and mousePressed(button) and true or false end
 
-function cycleSlot(slot)                       -- keys 1-4: the next weapon in that slot
+function cycleSlot(slot)                       -- keys 1-5: the next weapon in that slot
     local list = {}
     for id, w in ipairs(weapons) do if w.slot == slot and ownsWeapon(me, id) then list[#list + 1] = id end end
     if #list == 0 then return end
@@ -137,7 +137,7 @@ function updateMe(dt, live, frozen)
 
     local menuWasOpen, menuOpen = GM.call('input', dt)       -- the gamemode's menus (a click that used one must not also shoot)
     if not menuOpen then
-        for i, key in ipairs({ 'ONE', 'TWO', 'THREE', 'FOUR' }) do
+        for i, key in ipairs({ 'ONE', 'TWO', 'THREE', 'FOUR', 'FIVE' }) do
             if tapped(key) then cycleSlot(i) end
         end
         local wheel = (type(_G.csWheel) == 'function' and not CHEATS.typing) and (csWheel() or 0) or 0
@@ -213,7 +213,9 @@ function updateMe(dt, live, frozen)
     if w.kind == 'nade' then
         if not busy and not menuOpen and not menuWasOpen then nadeInput(click, held) end
     elseif live and not busy and not menuOpen and not menuWasOpen then
-        if w.kind == 'knife' then
+        if w.kind == 'c4' then
+            -- (the gamemode's actions hook arms the bomb while the trigger is held)
+        elseif w.kind == 'knife' then
             if click or held then meleeAttack(false) elseif clicked('right') then meleeAttack(true) end
         elseif click or (w.auto and held) then
             primaryAttack()

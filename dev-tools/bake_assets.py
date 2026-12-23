@@ -59,6 +59,7 @@ VIEW = {
     'sg550': [('idle', 'idle1', 0), ('shoot', 'shoot', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
     'g3sg1': [('idle', 'idle1', 0), ('shoot', 'shoot', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
     'm249': [('idle', 'idle1', 0), ('shoot', 'shoot1', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'c4': [('idle', 'idle1', 0), ('draw', 'draw', 24), ('place', 'drop', 24), ('arm', 'arm', 24)],
 }
 
 def view_project(p):
@@ -66,12 +67,28 @@ def view_project(p):
     up = p[:, 2] - 1.0          # V_CalcRefdef draws the view model one unit low
     return np.stack([W/2 + FOCAL*side/p[:, 0], H/2 - FOCAL*up/p[:, 0]], 1)
 
+# sequences that may carry another name in some model versions; the C4's sequences are always in the order of the game's enum
+# (C4_IDLE1, C4_DRAW, C4_DROP, C4_ARM), so a name that is not found falls back to its place in that list
+SEQ_ALIASES = {'arm': ['arm', 'pressbutton', 'press_button', 'arming', 'arm_c4'], 'drop': ['drop', 'place', 'plant']}
+C4_ORDER = ['idle1', 'draw', 'drop', 'arm']
+
+def find_seq(m, key, seqname):
+    for name in SEQ_ALIASES.get(seqname, [seqname]):
+        try: return m.seq(name)
+        except KeyError: pass
+    if key == 'c4' and seqname in C4_ORDER and C4_ORDER.index(seqname) < len(m.seqs):
+        seq = m.seqs[C4_ORDER.index(seqname)]
+        print(f"  v_{key}: no sequence '{seqname}', using #{C4_ORDER.index(seqname)} '{seq['name']}' (the game's order)")
+        return seq
+    print(f"  v_{key}: no sequence '{seqname}'. The model has: " + ', '.join(s['name'] for s in m.seqs))
+    raise KeyError(seqname)
+
 def clip_frames(m, key):
     """[(action, first frame, count, sequence)] of one weapon, in the order of VIEW. The 3D view model (bake_viewmodels.py) has one baked
     frame per entry; the game plays clip.first + k, see updateViewModel in the script."""
     out, first = [], 0
     for action, seqname, rate in VIEW[key]:
-        seq = m.seq(seqname)
+        seq = find_seq(m, key, seqname)
         dur = (seq['frames'] - 1)/seq['fps']
         count = 1 if rate == 0 else max(2, round(dur*rate) + 1)
         out.append((action, first, count, seq))
@@ -102,7 +119,7 @@ def bake_views():
     return data, sounds
 
 # ------------------------------------------------------------------ players (the pose list, see bake_meshes.py)
-WEAPONS = ['usp', 'ak47', 'm3', 'awp', 'glock18', 'deagle', 'mp5', 'm4a1', 'knife', 'hegrenade', 'flashbang', 'smokegrenade', 'p228', 'fiveseven', 'elite', 'xm1014', 'tmp', 'mac10', 'ump45', 'p90', 'galil', 'famas', 'sg552', 'aug', 'scout', 'sg550', 'g3sg1', 'm249']
+WEAPONS = ['usp', 'ak47', 'm3', 'awp', 'glock18', 'deagle', 'mp5', 'm4a1', 'knife', 'hegrenade', 'flashbang', 'smokegrenade', 'p228', 'fiveseven', 'elite', 'xm1014', 'tmp', 'mac10', 'ump45', 'p90', 'galil', 'famas', 'sg552', 'aug', 'scout', 'sg550', 'g3sg1', 'm249', 'c4']
 TORSO_GUNS = ['usp', 'ak47', 'm3', 'awp']       # third-person weapon classes 0-3 (pistol, rifle, shotgun, sniper); 4 = knife, 5 = grenade
 DEATH_FRAMES = 5
 # Set by bake_meshes.py while it pre-bakes the GoldSrc pitch blend at each sample.
@@ -252,7 +269,7 @@ def bake_muzzle():
     rgb = np.stack([np.full_like(r, 255), 150 + 105*np.clip(core + flame*0.8, 0, 1), 40 + 190*core], -1)
     Image.fromarray(np.dstack([rgb, alpha*255]).astype(np.uint8)).save(OUT/'fx/muzzle.png')
 
-EXTRA_SOUNDS = ['glock18-1', 'deagle-1', 'mp5-1', 'm4a1-1', 'knife_slash1', 'knife_slash2', 'knife_stab', 'knife_hit1', 'knife_hit2', 'knife_hit3', 'knife_hit4', 'knife_hitwall1', 'knife_deploy1', 'hegrenade-1', 'hegrenade-2', 'flashbang-1', 'flashbang-2', 'sg_explode', 'pinpull', 'he_bounce-1', 'grenade_hit1', 'grenade_hit2', 'grenade_hit3', 'ric_metal-1', 'ric_metal-2', 'ric_conc-1', 'ric_conc-2', 'mp5_clipin', 'mp5_clipout', 'mp5_slideback', 'm4a1_clipin', 'm4a1_clipout', 'm4a1_boltpull', 'm4a1_deploy', 'glock18-2', 'deagle-2', 'mp5-2', 'clipin1', 'clipout1', 'slideback1', 'sliderelease1', 'de_clipin', 'de_clipout', 'usp_unsil-1', 'zoom', 'dryfire_pistol', 'dryfire_rifle', 'headshot2', 'c4_beep1', 'c4_plant', 'c4_disarm', 'c4_disarmed', 'c4_explode1', 'p228-1', 'fiveseven-1', 'elite_fire', 'xm1014-1', 'tmp-1', 'mac10-1', 'ump45-1', 'p90-1', 'galil-1', 'famas-1', 'sg552-1', 'aug-1', 'scout_fire-1', 'sg550-1', 'g3sg1-1', 'm249-1']
+EXTRA_SOUNDS = ['glock18-1', 'deagle-1', 'mp5-1', 'm4a1-1', 'knife_slash1', 'knife_slash2', 'knife_stab', 'knife_hit1', 'knife_hit2', 'knife_hit3', 'knife_hit4', 'knife_hitwall1', 'knife_deploy1', 'hegrenade-1', 'hegrenade-2', 'flashbang-1', 'flashbang-2', 'sg_explode', 'pinpull', 'he_bounce-1', 'grenade_hit1', 'grenade_hit2', 'grenade_hit3', 'ric_metal-1', 'ric_metal-2', 'ric_conc-1', 'ric_conc-2', 'mp5_clipin', 'mp5_clipout', 'mp5_slideback', 'm4a1_clipin', 'm4a1_clipout', 'm4a1_boltpull', 'm4a1_deploy', 'glock18-2', 'deagle-2', 'mp5-2', 'clipin1', 'clipout1', 'slideback1', 'sliderelease1', 'de_clipin', 'de_clipout', 'usp_unsil-1', 'zoom', 'dryfire_pistol', 'dryfire_rifle', 'headshot2', 'c4_beep1', 'c4_beep2', 'c4_beep3', 'c4_beep4', 'c4_beep5', 'c4_click', 'c4_plant', 'c4_disarm', 'c4_disarmed', 'c4_explode1', 'p228-1', 'fiveseven-1', 'elite_fire', 'xm1014-1', 'tmp-1', 'mac10-1', 'ump45-1', 'p90-1', 'galil-1', 'famas-1', 'sg552-1', 'aug-1', 'scout_fire-1', 'sg550-1', 'g3sg1-1', 'm249-1']
 
 def convert_sounds(names):
     if not shutil.which('ffmpeg'):

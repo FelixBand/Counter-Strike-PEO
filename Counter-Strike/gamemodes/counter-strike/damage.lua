@@ -255,8 +255,9 @@ end
 function plantBomb(x, y, z)
     if bomb.planted then return end
     bomb.z = z or 0
-    bomb.carrier, bomb.dropped = nil, nil
-    bomb.planted, bomb.defused, bomb.x, bomb.y, bomb.plantMs, bomb.nextBeep = true, false, x, y, nowMs(), 0
+    setBombCarrier(nil)                                       -- the planter's C4 is used up (and he switches to his best weapon)
+    bomb.dropped = nil
+    bomb.planted, bomb.defused, bomb.x, bomb.y, bomb.plantMs, bomb.freqInt = true, false, x, y, nowMs(), nil
     pushFeed('THE BOMB HAS BEEN PLANTED')
     aiNoise(x, y, z or 0, 1800, 0, 'plant')
     playCsSound('cstrike/weapons/c4_plant')

@@ -141,6 +141,18 @@ end
 W.trace = trace
 
 function W.trace(h, x1, y1, z1, x2, y2, z2) return trace(h, x1, y1, z1, x2, y2, z2) end
+
+-- a MOVETYPE_TOSS point (the dropped bomb): gravity 800, it slides along what it hits and stops at its first floor contact
+function W.toss(x, y, z, vx, vy, vz, dt)
+    vz = vz - 800 * dt
+    local nx, ny, nz = x + vx * dt, y + vy * dt, z + vz * dt
+    local t = trace(0, x, y, z, nx, ny, nz)
+    if t.fraction >= 1 then return nx, ny, nz, vx, vy, vz, false end
+    if t.startsolid or t.allsolid then return x, y, z, 0, 0, 0, true end
+    if (t.nz or 0) > 0.7 then return t.x, t.y, t.z, 0, 0, 0, true end
+    local d = vx * (t.nx or 0) + vy * (t.ny or 0) + vz * (t.nz or 0)
+    return t.x, t.y, t.z, vx - (t.nx or 0) * d, vy - (t.ny or 0) * d, vz - (t.nz or 0) * d, false
+end
 function W.los(x1, y1, z1, x2, y2, z2) return trace(0, x1, y1, z1, x2, y2, z2).fraction >= 1 end
 -- what the bots see with (UTIL_TraceLine ignore_glass): translucent breakables do not block it. Unbreakable glass is FL_WORLDBRUSH and does.
 function W.sight(x1, y1, z1, x2, y2, z2) return trace(0, x1, y1, z1, x2, y2, z2, false, true).fraction >= 1 end
@@ -474,7 +486,7 @@ function B.hurt(id, amount, ox, oy, oz)                    -- true when this bro
     local cx, cy, cz = (m[5] + m[8]) / 2, (m[6] + m[9]) / 2, (m[7] + m[10]) / 2
     if b.material ~= 5 and W.onBreak then W.onBreak(cx, cy, cz, b.material) end      -- TheBots->OnEvent(EVENT_BREAK_*): not for ceiling tiles
     if b.magnitude > 0 then                                -- explodemagnitude: an env_explosion where it stood (ExplosionCreate)
-        W.explode(cx, cy, cz, b.magnitude * 2.5, b.magnitude)
+        W.explode(cx, cy, cz, b.magnitude * 3.5, b.magnitude)
         if W.onExplode then W.onExplode(cx, cy, cz, b.magnitude) end
     end
     return true
@@ -2296,7 +2308,7 @@ function W.camera(x, y, z, yaw, pitch, zoomTan)
 end
 
 -- ===== first-person weapons as 3D models: the mesh sits at the eye, scaled down so that it fits between the lens' near plane and the walls
-local VM_SCALE, VM_KEYS, vmLoaded, vmNear = 0.5, { 'usp', 'ak47', 'm3', 'awp', 'glock18', 'deagle', 'mp5', 'm4a1', 'knife', 'hegrenade', 'flashbang', 'smokegrenade', 'p228', 'fiveseven', 'elite', 'xm1014', 'tmp', 'mac10', 'ump45', 'p90', 'galil', 'famas', 'sg552', 'aug', 'scout', 'sg550', 'g3sg1', 'm249' }, {}, false
+local VM_SCALE, VM_KEYS, vmLoaded, vmNear = 0.5, { 'usp', 'ak47', 'm3', 'awp', 'glock18', 'deagle', 'mp5', 'm4a1', 'knife', 'hegrenade', 'flashbang', 'smokegrenade', 'p228', 'fiveseven', 'elite', 'xm1014', 'tmp', 'mac10', 'ump45', 'p90', 'galil', 'famas', 'sg552', 'aug', 'scout', 'sg550', 'g3sg1', 'm249', 'c4' }, {}, false
 function W.vmLoad(slot)                                     -- false when this weapon has no baked 3D view model
     if vmLoaded[slot] ~= nil then return vmLoaded[slot] end
     local key = VM_KEYS[slot]

@@ -219,7 +219,7 @@ end
 -- ---------- tasks ----------------------------------------------------------------------------------------------------------
 function AI.safeToDefuse(b)
     local a = b.ai
-    if AI.bombLeft() < DEFUSE_TIME + 2.5 then return true end
+    if AI.bombLeft() < defuseTime(b) + 2.5 then return true end
     if a.vis then return false end
     if b.hear and clock - b.hear.t < 2.2 and b.hear.d < 700 and b.hear.kind ~= 'radio' then return false end
     return clock - (a.lostAt or -99) > 2.5
@@ -264,7 +264,7 @@ function AI.runTask(b, dt)
             AI.moveTo(b, bomb.x, bomb.y, bomb.z, 1, dt, 30)
         elseif AI.safeToDefuse(b) then
             b.botDefuse = b.botDefuse + dt
-            if b.botDefuse >= DEFUSE_TIME then botDefuse() end
+            if b.botDefuse >= defuseTime(b) then botDefuse() end
             AI.noise(bomb.x, bomb.y, bomb.z, 700, 1, 'defuse')
         else
             b.botDefuse = 0
@@ -751,7 +751,7 @@ function AI.update(b, dt)
         end
     end
     local e = a.vis
-    local keepDefusing = a.task and a.task.kind == 'defuse' and AI.bombLeft() < DEFUSE_TIME + 1.5 and AI.d2(b.x, b.y, bomb.x, bomb.y) < 60
+    local keepDefusing = a.task and a.task.kind == 'defuse' and AI.bombLeft() < defuseTime(b) + 1.5 and AI.d2(b.x, b.y, bomb.x, bomb.y) < 60
     if e and not keepDefusing then
         b.botPlant, b.botDefuse = 0, 0
         AI.fight(b, e, a.visD, dt)
@@ -1081,8 +1081,8 @@ function AI.tickBombT(tm)
                 local t = holder.ai.task
                 if not (t and (t.kind == 'plant' or t.kind == 'route' or t.kind == 'wait')) or holder ~= tm.carrier then AI.setTask(holder, plantTask()) end
             end
-        elseif bomb.dropped then
-            -- the bomb is on the floor: the closest Terrorist goes and picks it up, then plants it
+        elseif bomb.dropped and bomb.dropped.ground then
+            -- the bomb is on the floor (it has stopped moving): the closest Terrorist goes and picks it up, then plants it
             if not (tm.pickBot and tm.pickBot.alive) then
                 local best, bd = nil, 1e9
                 for _, b in ipairs(tm.bots) do
@@ -1092,7 +1092,7 @@ function AI.tickBombT(tm)
                     end
                 end
                 tm.pickBot = best
-                if best then AI.setTask(best, { kind = 'goto', x = bomb.dropped.x, y = bomb.dropped.y, z = bomb.dropped.z, arrive = 28, nxt = plantTask() }) end
+                if best then AI.setTask(best, { kind = 'goto', x = bomb.dropped.x, y = bomb.dropped.y, z = bomb.dropped.z, arrive = 6, nxt = plantTask() }) end
             end
         end
         -- everybody hurries when the round is running out

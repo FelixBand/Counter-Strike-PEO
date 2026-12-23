@@ -86,37 +86,79 @@ function H.use()
     return true
 end
 
-function H.actions(dt, live, len, holding)
+local function say(text) V.buyNote, V.buyNoteUntil = text, clock + 2 end
+
+function defuseTime(s) return s.kit and DEFUSE_TIME or DEFUSE_TIME * 2 end      -- 5 s with a kit, 10 s without
+
+-- CC4::PrimaryAttack / WeaponIdle: with the C4 out, holding the trigger on a bomb site arms it; the check repeats every 0.3 s while the
+-- trigger is held, the bomb is down after 3 s, and letting go, leaving the site or the ground cancels it. You cannot move meanwhile.
+local function c4Arming()
+    local attack = mouseHeld('left') or down('J')
     local site = siteAt(me)
-    local hasBomb = bomb.carrier == me.sid
-    if live and me.alive and bomb.carrier == me.sid and tapped('G') then
-        dropBomb(me)
-        net(string.format('I|0|%d|%d|%d|%s', floor(me.x), floor(me.y), floor(me.jumpZ), me.sid))
+    local ok = game.phase == PH_LIVE and me.alive and me.team == 0 and me.weapon == W_C4 and me.inv[W_C4] and not bomb.planted
+    if not ok then
+        C4.arming, plantProg = false, 0
+        return false
     end
-    act.planting = live and me.onGround and me.team == 0 and not bomb.planted and site ~= nil and holding and hasBomb
+    if not C4.arming then
+        if attack and clock >= C4.nextAttack and clock >= V.nextAttack then
+            if not site then
+                say('YOU MUST BE AT A BOMB SITE TO PLANT THE BOMB')
+                C4.nextAttack = clock + 1.0
+            elseif not me.onGround then
+                say('YOU MUST BE ON THE GROUND TO PLANT THE BOMB')
+                C4.nextAttack = clock + 1.0
+            else
+                C4.arming, C4.placed, C4.armedAt, C4.nextCheck = true, false, clock + PLANT_TIME, clock + 0.3
+                setAnimation('arm')
+            end
+        end
+    elseif not attack then
+        C4.arming, plantProg, C4.nextAttack = false, 0, clock + 1.0
+        setAnimation(C4.placed and 'draw' or 'idle')
+    elseif clock >= C4.nextCheck then
+        C4.nextCheck = clock + 0.3
+        if site and me.onGround then
+            if clock >= C4.armedAt then
+                plantBomb(me.x, me.y, me.jumpZ)
+                net(string.format('P|%d|%d|%d|%d', floor(me.x), floor(me.y), floor(nowMs()), floor(me.jumpZ)))
+                C4.arming, plantProg = false, 0
+                return false
+            elseif not C4.placed and C4.armedAt - 0.75 <= clock then
+                C4.placed = true
+                setAnimation('place')
+            end
+        else
+            say(site and 'YOU MUST BE ON THE GROUND TO PLANT THE BOMB' or 'ARMING CANCELLED')
+            C4.arming, plantProg, C4.nextAttack = false, 0, clock + 1.5
+            setAnimation(C4.placed and 'draw' or 'idle')
+        end
+    end
+    plantProg = C4.arming and max(0.001, clock - (C4.armedAt - PLANT_TIME)) or 0
+    return C4.arming
+end
+
+function H.actions(dt, live, len, holding)
+    if live and me.alive and bomb.carrier == me.sid and not bomb.planted and tapped('G') then
+        dropBomb(me)
+        local d = bomb.dropped
+        if d then
+            net(string.format('I|0|%d|%d|%d|%s|%d|%d|%d', floor(d.x), floor(d.y), floor(d.z), me.sid, floor(d.vx), floor(d.vy), floor(d.vz)))
+        end
+    end
+    act.planting = c4Arming()
     act.defusing = live and me.onGround and me.team == 1 and bomb.planted and not bomb.defused and holding and
         ((me.x - bomb.x) ^ 2 + (me.y - bomb.y) ^ 2) < 64 ^ 2 and abs(me.jumpZ - bomb.z) < 64
     return act.planting or act.defusing
 end
 
 function H.actionsPost(dt, len)
-    local planting, defusing = act.planting, act.defusing
-    -- bomb progress
-    if planting and len == 0 then
-        plantProg = plantProg + dt
-        if plantProg >= PLANT_TIME then
-            plantBomb(me.x, me.y, me.jumpZ)
-            net(string.format('P|%d|%d|%d|%d', floor(me.x), floor(me.y), floor(nowMs()), floor(me.jumpZ)))
-            plantProg = 0
-        end
-    else
-        plantProg = 0
-    end
+    local defusing = act.defusing
     if defusing then
         if defuseProg == 0 then playCsSound('cstrike/weapons/c4_disarm') end
         defuseProg = defuseProg + dt
         aiNoise(bomb.x, bomb.y, bomb.z, 700, 1, 'defuse')
-        if defuseProg >= DEFUSE_TIME then
+        if defuseProg >= defuseTime(me) then
             defuseBomb()
             net('D|1')
             defuseProg = 0
@@ -128,7 +170,7 @@ end
 
 -- ===== frame =====
 function H.afterMe(dt) updateNades(dt) updateHostages(dt) end
-function H.worldTick(dt) updateBombItem() end
+function H.worldTick(dt) updateBombItem(dt) end
 function H.afterWorld(dt, t) updateBomb(t) end
 function H.authority(dt)
     -- round state machine (only the authority drives it; everybody else follows its G messages)
@@ -312,16 +354,16 @@ function H.hud(dt, t)
     setText('csBuyNote', (V.buyNote and clock < (V.buyNoteUntil or 0)) and V.buyNote or '')
     setText('csBuyZone', (V.canBuy and me.alive) and 'BUY ZONE  (B)' or '')
     local prog, label = 0, ''
-    if plantProg > 0 then prog, label = plantProg / PLANT_TIME, 'PLANTING THE BOMB  (stand still, hold E)' end
-    if defuseProg > 0 then prog, label = defuseProg / DEFUSE_TIME, 'DEFUSING  (hold E)' end
+    if plantProg > 0 then prog, label = min(1, plantProg / PLANT_TIME), 'PLANTING THE BOMB  (keep the mouse button down)' end
+    if defuseProg > 0 then prog, label = min(1, defuseProg / defuseTime(me)), (me.kit and 'DEFUSING WITH THE DEFUSE KIT' or 'DEFUSING WITHOUT A DEFUSE KIT') .. '  (hold E)' end
     setProperty('csBarBG.visible', prog > 0)
     setProperty('csBar.visible', prog > 0)
     if prog > 0 then setGraphicSize('csBar', max(1, floor(300 * prog)), 14) updateHitbox('csBar') end
-    if me.alive and game.phase == PH_LIVE and me.team == 0 and not bomb.planted and plantProg == 0 and siteAt(me) then
-        label = bomb.carrier == me.sid and 'HOLD E TO PLANT THE BOMB' or ''
+    if me.alive and game.phase == PH_LIVE and me.team == 0 and not bomb.planted and plantProg == 0 and siteAt(me) and bomb.carrier == me.sid then
+        label = me.weapon == W_C4 and 'HOLD THE MOUSE BUTTON TO PLANT THE BOMB' or 'YOU ARE AT A BOMB SITE   (5: take out the C4)'
     end
     if label == '' and me.alive and game.phase == PH_LIVE and me.team == 0 and not bomb.planted and BSP then
-        if bomb.carrier == me.sid then label = 'YOU HAVE THE BOMB   (G: drop)'
+        if bomb.carrier == me.sid then label = 'YOU HAVE THE BOMB   (5: take it out, G: drop)'
         elseif bomb.dropped then label = 'THE BOMB IS ON THE GROUND' end
     end
     if game.mode == 'hostage' and me.alive and me.team == 1 and game.phase == PH_LIVE and nearestHostage(me.x, me.y, me.jumpZ, 110) then
@@ -461,20 +503,43 @@ function H.command(cmd, arg, words, ctx)
 end
 
 -- ===== the bomb =====
+-- CGrenade::C4Think: the beep sound changes in waves (c4_beep1 .. c4_beep5, each one a faster pattern, quieter to louder as the attenuation
+-- falls), the first wave at once, the next after fuse / 4 seconds, every following one 10 % sooner; a beep every 1.4 s.
+local BEEPS = { { 'c4_beep1', 1.5 }, { 'c4_beep2', 1.0 }, { 'c4_beep3', 0.8 }, { 'c4_beep4', 0.5 }, { 'c4_beep5', 0.2 } }
+BOMB_DAMAGE, BOMB_RADIUS = 500, 500 * 3.5                    -- m_flBombRadius 500: RadiusDamage(.., radius = damage * 3.5)
+
 function updateBomb(t)
     if bomb.planted and not bomb.defused and not bomb.exploded and game.phase == PH_LIVE then
-        local left = max(0, (bomb.plantMs + BOMB_MS - t) / BOMB_MS)
-        if clock >= bomb.nextBeep then
-            bomb.nextBeep = clock + 0.15 + left * 1.25          -- beeps speed up as the fuse runs out
-            V.beepUntil = clock + 0.08
-            playAt('cstrike/weapons/c4_beep1', bomb.x, bomb.y, 2600)
+        if not bomb.freqInt then                             -- (a client that joins late starts where the fuse is now)
+            local elapsed = max(0, (t - bomb.plantMs) / 1000)
+            bomb.wave, bomb.freqInt, bomb.nextFreq = 0, floor(BOMB_MS / 1000 / 4), clock - elapsed
+            bomb.nextBeep, bomb.nextBlink, bomb.beep = clock + max(0, 0.5 - elapsed), clock + 2 - (elapsed % 2), nil
+        end
+        while clock >= bomb.nextFreq and bomb.wave < 60 do
+            local w = BEEPS[bomb.wave + 1]
+            if w then bomb.beep, bomb.attn = w[1], w[2] end
+            bomb.nextFreq = bomb.nextFreq + bomb.freqInt
+            bomb.freqInt = bomb.freqInt * 0.9
+            bomb.wave = bomb.wave + 1
+        end
+        if clock >= bomb.nextBeep and bomb.beep then
+            bomb.nextBeep = clock + 1.4
+            V.beepUntil = clock + 0.15
+            playAt('cstrike/weapons/' .. bomb.beep, bomb.x, bomb.y, 1000 / bomb.attn)       -- a sound is heard 1000 / attenuation units away
+        end
+        if clock >= bomb.nextBlink then                      -- TE_GLOWSPRITE on the C4 every 2 s
+            bomb.nextBlink = clock + 2.0
+            V.beepUntil = max(V.beepUntil or 0, clock + 0.3)
         end
     end
     if bomb.exploded and not bomb.blasted then
         bomb.blasted, bomb.blastAt = true, clock
         for _, s in ipairs(order) do
             local d = sqrt((s.x - bomb.x) ^ 2 + (s.y - bomb.y) ^ 2 + (s.jumpZ - bomb.z) ^ 2)
-            if s.alive and (s.isLocal or (s.isBot and isBotAuthority())) and d < 875 then hurt(s, 500 * (1 - d / 875), 1.0, 'chest', s.sid, 0) end
+            if s.alive and (s.isLocal or (s.isBot and isBotAuthority())) and d < BOMB_RADIUS
+                    and (not BSP or BSP.los(bomb.x, bomb.y, bomb.z + 8, s.x, s.y, s.jumpZ + 36)) then      -- walls stop the blast
+                hurt(s, BOMB_DAMAGE * (1 - d / BOMB_RADIUS), 1.0, 'chest', s.sid, 0)
+            end
         end
     end
     if not bomb.exploded then bomb.blasted = false end

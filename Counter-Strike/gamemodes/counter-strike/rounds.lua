@@ -53,8 +53,8 @@ function startRound()               -- everyone back to their spawn, full health
     V.nextAttack = clock + weapons[me.weapon].deploy
     setAnimation('draw')
     CHEATS.noclip = false
-    bomb.planted, bomb.defused, bomb.exploded = false, false, false
-    plantProg, defuseProg = 0, 0
+    bomb.planted, bomb.defused, bomb.exploded, bomb.freqInt = false, false, false, nil
+    plantProg, defuseProg, C4.arming = 0, 0, false
     for team = 0, 1 do
         for i, s in ipairs(teamMembers(team)) do
             spawnShip(s, i)
@@ -186,7 +186,7 @@ function broadcastG()
         floor(bomb.z or 0)) .. '|' .. nowMs() .. '|' .. game.t0
     net('G|' .. msg)
     local d = bomb.dropped
-    net('I|C|' .. (bomb.carrier or '-') .. (d and string.format('|%d|%d|%d', floor(d.x), floor(d.y), floor(d.z)) or ''))
+    net('I|C|' .. (bomb.carrier or '-') .. (d and string.format('|%d|%d|%d|%d', floor(d.x), floor(d.y), floor(d.z), d.ground and 1 or 0) or ''))
     net(string.format('M|%d|%d|%d|%d|%d|%d', CFG.freeze, CFG.round, CFG.maxRounds, CFG.winLimit, CFG.timeLimit, CFG.startMoney))
 end
 

@@ -20,7 +20,7 @@ end
 
 function ownedList(s)                            -- in slot order, for the mouse wheel and the number keys
     local list = {}
-    for slot = 1, 4 do
+    for slot = 1, 5 do
         for id, w in ipairs(weapons) do
             if w.slot == slot and ownsWeapon(s, id) then list[#list + 1] = id end
         end
@@ -54,7 +54,7 @@ end
 function giveKit(s)                              -- what you have at the start of a match or after dying
     s.inv = { [W_KNIFE] = true }
     s.inv[s.team == 1 and W_USP or W_GLOCK] = true
-    s.armor, s.helmet = 0, false
+    s.armor, s.helmet, s.kit = 0, false, false
     if s == me then
         for id, w in ipairs(weapons) do if w.kind == 'nade' then ammo[id].clip = 0 end end
         resetLocalAmmo(true)
@@ -69,15 +69,16 @@ BUY_TREE = {
     { label = 'Rifles', items = { W_AK, W_M4, W_GALIL, W_FAMAS, W_SG552, W_AUG } },
     { label = 'Sniper Rifles', items = { W_AWP, W_SCOUT, W_SG550, W_G3SG1 } },
     { label = 'Machine Guns', items = { W_M249 } },
-    { label = 'Equipment', items = { 'kevlar', 'helmet', W_HE, W_FLASH, W_SMOKE } },
+    { label = 'Equipment', items = { 'kevlar', 'helmet', 'defuser', W_HE, W_FLASH, W_SMOKE } },
 }
-EQUIP = { kevlar = { name = 'Kevlar Vest', price = 650 }, helmet = { name = 'Kevlar + Helmet', price = 1000 } }
+EQUIP = { kevlar = { name = 'Kevlar Vest', price = 650 }, helmet = { name = 'Kevlar + Helmet', price = 1000 },
+          defuser = { name = 'Defuse Kit', price = 200, team = 1 } }      -- halves the 10 s it takes to defuse the bomb
 
 function buyOptions(s, page)                    -- the entries shown for a menu page, for this player's team
     local out = {}
     for _, it in ipairs(BUY_TREE[page].items) do
         local w, e = weapons[it], EQUIP[it]
-        if e then out[#out + 1] = { id = it, name = e.name, price = e.price }
+        if e then if e.team == nil or e.team == s.team then out[#out + 1] = { id = it, name = e.name, price = e.price } end
         elseif w and (w.team == nil or w.team == s.team) then out[#out + 1] = { id = it, name = w.name, price = w.price } end
     end
     return out
@@ -88,6 +89,12 @@ function buyItem(s, id)
     local price
     if EQUIP[id] then price = EQUIP[id].price else price = weapons[id].price end
     if s.money < price then return false, 'Not enough money' end
+    if id == 'defuser' then
+        if s.team ~= 1 then return false, 'Not for your team' end
+        if s.kit then return false, 'You already have that' end
+        s.kit, s.money = true, s.money - price
+        return true
+    end
     if EQUIP[id] then
         local wantHelmet = id == 'helmet'
         if s.armor >= 100 and (s.helmet or not wantHelmet) then return false, 'You already have that' end
@@ -267,6 +274,8 @@ function botBuy(b) -- CS-style: preferences first for harder bots, otherwise cho
     elseif not b.helmet and b.money >= 1000 then
         try('helmet')
     end
+
+    if b.team == 1 and not b.kit and b.money >= 200 and getRandomInt(1, 100) <= 70 then try('defuser') end        -- CS bots buy a defuser
 
     -- Replace only the team-default pistol; do not keep spending on a pistol we already upgraded.
     local pistol = botHasSlot(b, 2)

@@ -33,7 +33,7 @@ end
 -- ExplosionCreate (env_explosion) of an exploding crate or barrel: RadiusDamage over magnitude * 2.5 units that hurts everybody, the
 -- thrower's team too, with the damage falling off to nothing at the edge.
 function worldExplosion(x, y, z, magnitude)
-    local radius = magnitude * 2.5
+    local radius = magnitude * 3.5                               -- RadiusDamage(pev, pev, magnitude): radius = damage * 3.5
     aiNoise(x, y, z, 1500, -1, 'nade')
     playAt('cstrike/weapons/hegrenade-1', x, y, 6000)
     for _, t in ipairs(order) do

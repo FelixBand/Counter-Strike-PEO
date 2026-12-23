@@ -148,6 +148,25 @@ Bakes the real hostage model (two skins, so hostages alternate between them) int
 `images/cstrike/generated/models/h0.png`, `h1.png`: 18 poses (crouching while waiting, standing idle, walking). Hostages are only
 drawn as 3D models. `hostage01-08.mdl` are animation data and not needed.
 
+## The bomb (C4)
+
+The C4 is an item like in the game. It is weapon 30 (`W_C4`, slot 5, key 5), one Terrorist carries it, and it is planted by holding the
+trigger with it out (`CC4::PrimaryAttack`): on a bomb site and on the ground, the check repeats every 0.3 s, the bomb is down after 3 s
+(a little over, as in the game), letting go or leaving the site or the ground cancels it, and you cannot move while arming. G throws
+it, as does dying: the backpack leaves at 400 units/s like a `MOVETYPE_TOSS` entity, stops where it first touches the floor, and only
+then can a living Terrorist pick it up by standing on it (so the thrower does not get it back). A Terrorist who lives to the next round
+keeps it. The planted bomb follows `CGrenade::C4Think` (beep waves `c4_beep1`..`5`, the first after 0.5 s, a new wave after fuse / 4 s
+and 10 % sooner each time, a beep every 1.4 s, heard 1000 / attenuation units away), the blast is 500 damage over 1750 units (500 * 3.5)
+with the damage falling off linearly and walls stopping it, and defusing takes 10 s, or 5 s with a Defuse Kit ($200, Counter-Terrorists).
+
+The first-person C4 (`v_c4.mdl`), the one in the hand of other players (`p_c4.mdl`) and the bomb's clips (idle, draw, place, arm) are baked like
+every weapon, so after pulling this change run the weapon bakers once:
+
+    python dev-tools/bake_assets.py       # VIEW_DATA gets the C4 clips (Bake animation data)
+    python dev-tools/bake_weapons.py      # v_c4 and p_c4 (Bake weapon models)
+
+Until then the bomb works, you just do not see it in the hand.
+
 ## Breakables (glass, vent grates, crates)
 
 `func_breakable` follows `CBreakable` of the GameDLL: bullets, knife and explosions hurt it, a shot goes on through it once it breaks,
