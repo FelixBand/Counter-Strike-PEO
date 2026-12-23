@@ -279,7 +279,7 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
         m = e.get('model', '')
         if m.startswith('*') and e.get('classname') in DRAWN_ENTS:
             drawn.append((int(m[1:]), door_of.get(int(m[1:]), 0)))
-    faces, fdoor, sky, falpha, ftrans = [], [], [], [], []
+    faces, fdoor, sky, falpha, ftrans, fwater = [], [], [], [], [], []
     water, buried_faces, trans = water_models(bsp), 0, render_models(bsp)
     for model, door in drawn:
         first, num = bsp.models[model][14], bsp.models[model][15]
@@ -301,6 +301,7 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
                 alpha = trans[model]
             falpha.append(alpha)
             ftrans.append(model in trans)
+            fwater.append((model, face_out(bsp, f)) if model in water else None)
 
     masked = [f.tex.shape[2] == 4 and bool(f.tex[..., 3].min() < 255) for f in faces]
     lit = [has_lightmap(bsp, f) for f in faces]
@@ -371,6 +372,7 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
         for k in range(1, len(verts) - 1):
             idx.extend((base, base + k, base + k + 1))
 
+    seen_water = set()                                         # a water surface comes twice (once from each side): only one is drawn
     for i, (face, door, fa, ft) in enumerate(zip(faces, fdoor, falpha, ftrans)):
         sx, sy = (0, 0) if 0 < door < BRK_BASE else (ox, oy)   # a door's vertices are relative to its origin (see @doors); a breakable's are not
 
@@ -390,7 +392,17 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
         pg, x, y = where[id(face.tex)]
         H = atlases[pg].shape[0]
         th, tw = face.tex.shape[:2]
-        for kx, ky, poly in tile_cells(face):
+        cells = tile_cells(face)
+        if fwater[i]:
+            cells = [(kx, ky, piece) for kx, ky, poly in cells for piece in cull_water_poly(bsp, poly, fwater[i][1], fwater[i][0], water)]
+            kept = []
+            for kx, ky, piece in cells:
+                key = frozenset(tuple(np.round(np.array(r[:3]) * 2).astype(int)) for r in piece)
+                if key not in seen_water:
+                    seen_water.add(key)
+                    kept.append((kx, ky, piece))
+            cells = kept
+        for kx, ky, poly in cells:
             rows = []
             for r in poly:
                 u = (x + (r[3] - kx * tw)) / side
@@ -566,23 +578,63 @@ def water_rows(bsp, ox, oy):
     return rows
 
 
-def buried(bsp, f, model, volumes):
-    """A face of a water brush that lies against a wall, the floor, or the water of another brush. It is never seen and would only
-    z-fight with whatever it lies on. f: a face of `model`; volumes: the models that hold water."""
-    pts = bsp.face_points(f)
+def covered(bsp, p, n, model, volumes):
+    """Is the point p of a face of water brush `model` (n: the way the face looks out of the brush) up against a wall or the floor,
+    or against the water of another brush? Then it is never seen from outside and only z-fights with what it lies on."""
+    q = p + n * 2.0
+    if model_contents(bsp, 0, *q) == -2:
+        return True
+    return any(m != model and model_contents(bsp, m, *q) != -1 for m in volumes)
+
+
+def face_out(bsp, f):
     nx, ny, nz, _ = bsp.planes[f[0]]
-    if f[1]:
-        nx, ny, nz = -nx, -ny, -nz                                 # the face looks out of the brush
+    return np.array([-nx, -ny, -nz]) if f[1] else np.array([nx, ny, nz])      # the face looks out of the brush
+
+
+def buried(bsp, f, model, volumes):
+    """A whole face of a water brush that is covered (see covered)."""
+    pts = bsp.face_points(f)
+    n = face_out(bsp, f)
     c = pts.mean(0)
-    samples = [c] + [c + (p - c) * 0.8 for p in pts[:8]]
-    for p in samples:
-        q = p + np.array([nx, ny, nz]) * 2.0
-        if model_contents(bsp, 0, *q) == -2:
-            continue
-        if any(m != model and model_contents(bsp, m, *q) != -1 for m in volumes):
-            continue
-        return False
-    return True
+    return all(covered(bsp, p, n, model, volumes) for p in [c] + [c + (p - c) * 0.8 for p in pts[:8]])
+
+
+def grid_pieces(poly, step):
+    """A polygon (rows x y z s t) cut along a grid of `step` texture units, so a face that is only partly covered can be kept in part."""
+    c = np.array(poly)
+    s0, t0 = np.floor(c[:, 3:5].min(0) / step).astype(int)
+    s1, t1 = np.ceil(c[:, 3:5].max(0) / step).astype(int)
+    out = []
+    for i in range(s0, max(s1, s0 + 1)):
+        col = clip_poly(list(poly), 3, i * step, True) if i > s0 else list(poly)
+        col = clip_poly(col, 3, (i + 1) * step, False) if i < s1 - 1 and len(col) > 2 else col
+        for k in range(t0, max(t1, t0 + 1)):
+            if len(col) < 3:
+                break
+            cell = clip_poly(col, 4, k * step, True) if k > t0 else col
+            cell = clip_poly(cell, 4, (k + 1) * step, False) if k < t1 - 1 and len(cell) > 2 else cell
+            if len(cell) >= 3:
+                out.append(cell)
+    return out
+
+
+def cull_water_poly(bsp, poly, n, model, volumes):
+    """The parts of a polygon of a water brush that can be seen. A polygon that lies half against another brush's water (two brushes
+    side by side, one smaller) is cut into cells and only the covered cells go, so no wall of water is left standing in the water."""
+    pts = np.array([r[:3] for r in poly])
+    c = pts.mean(0)
+    if model_contents(bsp, model, *(c + n * 2.0)) != -1:       # the compiler writes every face of a water brush twice, once looking
+        return []                                              # into the brush; the copy looking out is the one drawn (both sides)
+    flags = [covered(bsp, p, n, model, volumes) for p in [c] + [c + (p - c) * 0.9 for p in pts[:8]]]
+    if all(flags):
+        return []
+    if not any(flags):
+        return [poly]
+    span = np.ptp(np.array(poly)[:, 3:5], axis=0)
+    step = 32 if span[0] * span[1] < 4000 * 32 * 32 else 64
+    return [cell for cell in grid_pieces(poly, step)
+            if not covered(bsp, np.array(cell)[:, :3].mean(0), n, model, volumes)]
 
 
 def ladder_rows(bsp, areas, index, ox, oy, box):
