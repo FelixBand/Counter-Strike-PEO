@@ -127,6 +127,7 @@ end
 -- Keep CS HUD anchors aligned to the expanded camOther viewport. The text
 -- helper above makes FlxText use the same camera scroll coordinates as sprites.
 CS_SCREEN_W, CS_SCREEN_H = VIEW_W, VIEW_H
+local RADAR_BASE_X, RADAR_BASE_Y
 function onCounterStrikeResize(width, height, viewOriginX, viewOriginY)
     CS_SCREEN_W = tonumber(width) or VIEW_W
     CS_SCREEN_H = tonumber(height) or VIEW_H
@@ -135,6 +136,22 @@ function onCounterStrikeResize(width, height, viewOriginX, viewOriginY)
     -- Convert viewport-relative HUD positions into camOther world coordinates.
     local originX = tonumber(viewOriginX) or 0
     local originY = tonumber(viewOriginY) or 0
+
+    -- Keep the radar pinned to the expanded viewport's top-left, not the
+    -- original 1280x720 play area. Remember the unshifted margin so repeated
+    -- resize events never accumulate offsets.
+    if RADAR_BASE_X == nil then
+        RADAR_BASE_X, RADAR_BASE_Y = MM_X, MM_Y
+    end
+    MM_X = RADAR_BASE_X + originX
+    MM_Y = RADAR_BASE_Y + originY
+    setProperty('csRadar.x', MM_X)
+    setProperty('csRadar.y', MM_Y)
+    if V and V.radar then
+        setProperty('csMMme.x', MM_X + V.radarD / 2 - 5)
+        setProperty('csMMme.y', MM_Y + V.radarD / 2 - 5)
+    end
+
     local centerX = (CS_SCREEN_W - VIEW_W) / 2
     local centerY = CS_SCREEN_H / 2
     local function move(tag, x, y)
