@@ -216,6 +216,16 @@ function onCreatePost()
             var csOverlayX = -csOffsetX;
             var csOverlayY = -csOffsetY;
 
+            // FlxGroup3D resizes its View3D, but the shared Stage3DProxy backbuffer
+            // is not resized by Away3D when shareContext is enabled.
+            var csW3 = game.variables.get('w3');
+            if (csW3 != null && csW3.view != null && csW3.view.stage3DProxy != null) {
+                csW3.view.width = w;
+                csW3.view.height = h;
+                csW3.view.stage3DProxy.width = Std.int(csW3.view.width);
+                csW3.view.stage3DProxy.height = Std.int(csW3.view.height);
+            }
+
             game.camOther.setSize(csViewW, csViewH);
             game.camOther.setPosition(csOverlayX, csOverlayY);
             game.camOther.scroll.set(csOverlayX, csOverlayY);
@@ -304,6 +314,11 @@ function onCreatePost()
     V.shader = ok and err == ''
     V.viewError = not V.shader and tostring(err) or nil
     V.viewInfo = info
+    -- The resize callback ran before the 3D view existed; synchronize it now.
+    runHaxeCode([==[
+        var csResize = game.variables.get('csOverlayResizeHandler');
+        if (csResize != null) csResize(FlxG.stage.stageWidth, FlxG.stage.stageHeight);
+    ]==])
     makeLuaSprite('csWater', '', OVERLAY_X, OVERLAY_Y)      -- the tint under water; cover the full display
     makeGraphic('csWater', OVERLAY_W, OVERLAY_H, 'FFFFFF')
     setObjectCamera('csWater', 'other')
