@@ -1105,6 +1105,8 @@ def write_world(bsp, areas, ox, oy, path, radar_scale, use=None):
         nav.append((x0 + ox, oy - y1, x1 + ox, oy - y0, h_lo_hi, h_hi_hi, h_lo_lo, h_hi_lo, a['attr'],
                     *[index[l] for l in a['links'] if l in index]))
     section('nav', nav)
+    if any(a['place'] for a in areas):                             # the stock CS 1.6 navs have no place names, Condition Zero's do (the bots name them aloud)
+        section('navplace', [(a['place'] or '-',) for a in areas])
     if not areas:                                                  # only for the radar picture (make_radars.py); the game does not read it
         section('radar', [(a['lo'][0] + ox, oy - a['hi'][1], a['hi'][0] + ox, oy - a['lo'][1], a['lo'][2], a['lo'][2], a['lo'][2], a['lo'][2]) for a in radar_areas(bsp, areas)])
     section('ladders', ladder_rows(bsp, areas, index, ox, oy, box))

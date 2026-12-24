@@ -33,6 +33,7 @@ function AI.init(b)
     b.aggr = getRandomFloat(0, 1)
     b.teamwork = getRandomFloat(0.35, 1)
     b.ai = {}
+    if CH then CH.profile(b) end
 end
 
 -- ---------- senses ---------------------------------------------------------------------------------------------------------
@@ -252,6 +253,7 @@ function AI.runTask(b, dt)
     elseif k == 'plant' then
         if bomb.planted or bomb.carrier ~= b.sid then AI.finish(b) return end
         if AI.moveTo(b, t.x, t.y, t.z, 0.8, dt, 36) then
+            if b.botPlant == 0 and CH then CH.plantingBomb(b) end
             b.botPlant = b.botPlant + dt
             a.look = t.face or a.moveYaw
             if b.botPlant >= PLANT_TIME then botPlant(b) b.botPlant = 0 end
@@ -263,6 +265,7 @@ function AI.runTask(b, dt)
             b.botDefuse = 0
             AI.moveTo(b, bomb.x, bomb.y, bomb.z, 1, dt, 30)
         elseif AI.safeToDefuse(b) then
+            if b.botDefuse == 0 and CH then CH.defusing(b) end
             b.botDefuse = b.botDefuse + dt
             if b.botDefuse >= defuseTime(b) then botDefuse() end
             AI.noise(bomb.x, bomb.y, bomb.z, 700, 1, 'defuse')
@@ -274,7 +277,7 @@ function AI.runTask(b, dt)
         local h = hosts[t.i]
         if not h or h.state == 2 then AI.finish(b) return end
         if h.state == 1 then
-            if h.leader == b.sid then AI.setTask(b, { kind = 'lead', i = t.i, nxt = t.nxt }) else AI.finish(b) end
+            if h.leader == b.sid then AI.setTask(b, { kind = 'lead', i = t.i, nxt = t.nxt }) if CH then CH.escortingHostages(b) end else AI.finish(b) end
             return
         end
         local d = AI.d2(b.x, b.y, h.x, h.y)
@@ -338,6 +341,7 @@ function AI.consider(b)
     local critical = t and (t.kind == 'plant' or t.kind == 'defuse' or t.kind == 'lead' or t.kind == 'hostage')
     local holding = t and (t.kind == 'hold' or t.kind == 'wait')
     if h.kind ~= 'radio' then a.alertUntil = clock + 3 end
+    if h.kind ~= 'radio' and h.kind ~= 'defuse' and CH then CH.heardNoise(b) end
     if h.kind == 'defuse' and b.team == 0 and not critical then                          -- someone is defusing: stop them
         if b.hp > 40 and AI.chance(0.5 + 0.4 * b.aggr) then a.inv = { x = bomb.x, y = bomb.y, z = bomb.z, t = clock, dur = 12 } end
         return
@@ -628,7 +632,7 @@ function AI.noEnemy(b, dt)
             return
         end
         if b.aggr > 0.45 and b.hp > 45 and not (t and (t.kind == 'plant' or t.kind == 'lead')) then
-            a.inv = { x = lost.x, y = lost.y, z = lost.z, t = clock, dur = 6 }
+            a.inv = { x = lost.x, y = lost.y, z = lost.z, t = clock, dur = 6, chase = true }
         end
         a.lastSeen = nil
     end
@@ -638,6 +642,7 @@ function AI.noEnemy(b, dt)
         if clock - inv.t > inv.dur then a.inv = nil
         elseif AI.moveTo(b, inv.x, inv.y, inv.z, (b.hear and clock - b.hear.t < 4) and 0.55 or 0.8, dt, 90) then
             inv.arrived = inv.arrived or clock
+            if inv.chase and not inv.said then inv.said = true if CH then CH.lostEnemy(b) end end
             a.look = (a.moveYaw or b.ang) + math.sin(clock * 1.7) * 1.1
             if clock - inv.arrived > 1.8 then a.inv = nil end
         end
@@ -809,6 +814,7 @@ function AI.newRound()
     if game.mode == 'bomb' then AI.planBombT(AI.team[0]) AI.planBombCT(AI.team[1])
     elseif game.mode == 'hostage' then AI.planHostageT(AI.team[0]) AI.planHostageCT(AI.team[1])
     else AI.planElim(AI.team[0], 0) AI.planElim(AI.team[1], 1) end
+    if CH then CH.plans() end
 end
 
 function AI.assign(bots, x, y, z, rmin, rmax, spacing)       -- one distinct hold task per bot around a point
@@ -961,6 +967,7 @@ function AI.planHostageT(tm)
         if kind == 'ambush' and i > ceil(#bots / 2) then role = 'zone'
         elseif kind == 'zone' and i > 1 then role = 'zone'
         elseif kind == 'hunt' and i == #bots then role = 'hunt' end
+        b.chRole = role
         if role == 'guard' then
             local s = AI.pickSpot(h.sx, h.sy, h.sz, 80, 650, used, 120)
             used[#used + 1] = s

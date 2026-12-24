@@ -2,7 +2,7 @@
 local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
 
 -- The in-game chat: make it exist (also offline), keep it above the game view, and catch our own /commands.
-COMMANDS = 'help noclip god pos kill restart bot_add bot_kick bot_stop bot_status endround lobby leave sv_cheats sky mouse lightmap exposure bot_difficulty bot_info mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney money give endmatch'
+COMMANDS = 'help noclip god pos kill restart bot_add bot_kick bot_stop bot_status endround lobby leave sv_cheats sky mouse lightmap exposure bot_difficulty bot_info bot_chatter mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney money give endmatch'
 function setupChat()
     addHaxeLibrary('ChatBox', 'online.objects')
     addHaxeLibrary('SideUI', 'online.gui.sidebar')
@@ -63,7 +63,7 @@ function runCommand(text)
         return not allowed
     end
     if cmd == 'help' then
-        say('BOTS  (host): /bot_add [count] [ct|t]  /bot_kick [ct|t|all]  /bot_stop [0|1]  /bot_status  /bot_difficulty 0-3  /bot_info', 190)
+        say('BOTS  (host): /bot_add [count] [ct|t]  /bot_kick [ct|t|all]  /bot_stop [0|1]  /bot_status  /bot_difficulty 0-3  /bot_info  /bot_chatter normal|minimal|off', 190)
         say('PLAYER: /noclip  /god  /kill  /pos  /restart  /sv_cheats 0|1  /money N  /give <weapon>', 205)
         say('MATCH  (host): /mp_maxrounds N  /mp_winlimit N  /mp_timelimit MIN  /mp_roundtime SEC  /mp_freezetime SEC  /mp_startmoney N  /endmatch  (0 = no limit)', 42)
         say('GAMEMODE: /gamemode [id]   switch while playing (host): counter-strike, sandbox', 145)

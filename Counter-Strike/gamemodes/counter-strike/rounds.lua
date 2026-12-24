@@ -62,6 +62,7 @@ function startRound()               -- everyone back to their spawn, full health
         end
     end
     if not RP.replay then assignBombCarrier() end         -- (a replay hears who carries it from the recording)
+    if CH then CH.newRound() end
     AI.newRound()                                         -- plans, roles and routes for this round (changes every round)
     sendState()
 end
@@ -84,11 +85,12 @@ function applyG(phase, round, phaseMs, scoreT, scoreCT, winner, reason, planted,
         game.phase, game.round, game.phaseMs = phase, round, phaseMs
         if phase == PH_FREEZE and round == 1 then game.t0 = phaseMs end
         if phase == PH_FREEZE and newRound then SFX.clear() startRound() end
-        if phase == PH_LIVE then SFX.roundStart() end
+        if phase == PH_LIVE then SFX.roundStart() if CH then CH.onLive() end end
         if phase == PH_OVER then
             awardRound(winner, reason)
             ST.round(round, winner)
             SFX.roundEnd(winner, reason)
+            if CH then CH.roundEnd(winner) end
             setText('csBanner', game.mode == 'sandbox' and reason or ((winner == 1 and 'COUNTER-TERRORISTS WIN' or 'TERRORISTS WIN') .. '\n' .. reason))
             setTextColor('csBanner', teamColor(winner))
             if reason == 'The bomb detonated' then explodeBomb() end

@@ -1315,6 +1315,18 @@ local function areaAt(x, y, z)
     return best
 end
 
+-- the name of the place (the nav mesh's "place", such as BombsiteA or LongHall) at a point, or nil. The stock CS 1.6 nav files carry
+-- no place names (only Condition Zero's do), so on those maps this is always nil and the bots only use the lines that need no place.
+-- world.txt has an @navplace section (one name, or -, per nav area in the order of @nav) when the nav mesh had some.
+local placeNames = {}
+for i, r in ipairs(sec.navplace or {}) do if r[1] and r[1] ~= '-' then placeNames[i] = tostring(r[1]) end end
+W.hasPlaces = next(placeNames) ~= nil
+function W.placeAt(x, y, z)
+    if not W.hasPlaces then return nil end
+    local a = areaAt(x, y, z)
+    return a and placeNames[a.i] or nil
+end
+
 local siteGoal = {}
 function W.siteGoal(letter)                                 -- a spot bots can stand on inside the site
     if siteGoal[letter] then return unpack(siteGoal[letter]) end

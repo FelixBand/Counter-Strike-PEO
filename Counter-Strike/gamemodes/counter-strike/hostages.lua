@@ -30,7 +30,7 @@ end
 
 function useHostage(h, sid)                              -- authority: toggle following
     if h.state == 2 then return end
-    if h.state == 0 then h.state, h.leader = 1, sid
+    if h.state == 0 then h.state, h.leader = 1, sid if CH then CH.hostageUsed(h, sid) end
     elseif h.leader == sid then h.state, h.leader = 0, '' end
 end
 

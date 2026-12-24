@@ -175,6 +175,7 @@ function H.authority(dt)
     -- round state machine (only the authority drives it; everybody else follows its G messages)
     if authoritySid() == meSid then
         authorityTick()
+        if CH then CH.tick(dt) end
         timers.hb = timers.hb + dt
         if timers.hb >= 2 then timers.hb = 0 broadcastG() end
         GM.beat(dt)
@@ -425,6 +426,11 @@ function H.command(cmd, arg, words, ctx)
         if CFG.round < 10 then CFG.round = 10 end
         say(cmd .. ' set to ' .. CFG[key])
         net(string.format('M|%d|%d|%d|%d|%d|%d', CFG.freeze, CFG.round, CFG.maxRounds, CFG.winLimit, CFG.timeLimit, CFG.startMoney))
+    elseif cmd == 'bot_chatter' then
+        if not needBotAuthority() then return end
+        local v = (arg or ''):lower()
+        if v == 'normal' or v == 'minimal' or v == 'off' then CH.setVerbosity(v) end
+        say('bot_chatter = ' .. CH.verbosity .. '  (normal, minimal, off)')
     elseif cmd == 'endround' then
         if online and authoritySid() ~= meSid then
             say('Only the host can end the round')

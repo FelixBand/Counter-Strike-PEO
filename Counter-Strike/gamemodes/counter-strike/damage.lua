@@ -269,6 +269,7 @@ end
 function defuseBomb()
     if not bomb.planted or bomb.defused then return end
     bomb.defused = true
+    if CH then CH.bombDefused(AI.bombLeft()) end
     pushFeed('THE BOMB HAS BEEN DEFUSED')
     playCsSound('cstrike/weapons/c4_disarmed')
     SFX.bombDefused()
