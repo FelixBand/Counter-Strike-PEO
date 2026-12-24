@@ -132,12 +132,47 @@ function onCreate()
         });
         // mouse wheel ticks since the last frame (up is positive)
         createCallback('csWheel', function() { return FlxG.mouse.wheel; });
-        // positional sound: pan is -1 (left) .. 1 (right). The CS sounds are mono, so the engine can pan them.
-        createCallback('csSound', function(path:String, vol:Float, pan:Float, pitch:Float) {
+        // Keep handles for positional sounds so Lua can refresh their pan/volume as the listener moves.
+        // Use a simple array: this callback runs inside the existing Lua/Haxe bridge on all targets.
+        var csDirectionalSounds:Array<Dynamic> = [];
+        createCallback('csSound', function(id:Int, path:String, vol:Float, pan:Float, pitch:Float) {
             try {
                 var snd = FlxG.sound.play(Paths.sound(path), vol);
-                if (snd != null) { snd.pan = pan; snd.pitch = pitch; }
+                if (snd != null) {
+                    snd.pan = pan;
+                    snd.pitch = pitch;
+                    // FlxG.sound may recycle a FlxSound object; an object can belong to only one ID.
+                    for (old in csDirectionalSounds.copy()) if (old.sound == snd) csDirectionalSounds.remove(old);
+                    csDirectionalSounds.push({ id: id, sound: snd });
+                }
             } catch (e:Dynamic) {}
+        });
+        // One host callback per frame updates every active sound in a single bridge call.
+        createCallback('csSoundFrame', function(updates:String) {
+            var finished:Array<String> = [];
+            if (updates == null || updates.length == 0) return "";
+            for (entry in updates.split(";")) {
+                var fields = entry.split(",");
+                if (fields.length < 3) continue;
+                var id = Std.parseInt(fields[0]);
+                if (id == null) continue;
+                var found = false;
+                for (record in csDirectionalSounds) {
+                    if (record.id == id) {
+                        found = true;
+                        if (record.sound == null || !record.sound.playing) {
+                            csDirectionalSounds.remove(record);
+                            finished.push(Std.string(id));
+                        } else {
+                            record.sound.volume = Std.parseFloat(fields[1]);
+                            record.sound.pan = Std.parseFloat(fields[2]);
+                        }
+                        break;
+                    }
+                }
+                if (!found) finished.push(Std.string(id));
+            }
+            return finished.join(",");
         });
     ]])
     setProperty('skipCountdown', true)

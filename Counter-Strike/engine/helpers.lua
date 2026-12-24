@@ -94,23 +94,63 @@ function playCsSound(path, volume)
     if type(_G.playSound) == 'function' then playSound(path, volume or 1) end
 end
 
--- Directional audio: the sound is panned left/right by where it is relative to where we look, quieter with distance and a bit duller
--- behind us. The CS sounds are mono, which is what lets the engine pan them. csSound is set up in onCreate (falls back to playSound).
-function playAt(path, x, y, maxDist, gain, pitch)
-    if not me then return end
-    local lx, ly = me.x, me.y
-    local d = sqrt((lx - x) ^ 2 + (ly - y) ^ 2)
-    if d >= maxDist then return end
+-- Directional audio is recalculated while each sound is playing, so turning or moving does not leave a long sound
+-- fixed at the stereo position it had when it started. The sounds are mono, which lets the engine pan them.
+local directionalSounds = {}
+local directionalSoundId = 0
+
+local function directionalAudioMix(x, y, maxDist, gain, angle)
+    local dx, dy = x - me.x, y - me.y
+    local d = sqrt(dx * dx + dy * dy)
+    if d >= maxDist then return 0, 0, false end
+
     local volume = max(0.08, 1 - d / maxDist) * (gain or 1)
     local pan = 0
     if d > 24 then
-        local ux, uy = (x - lx) / d, (y - ly) / d
-        local a = (camTargetAng and camTargetAng() or me.ang)
-        pan = max(-1, min(1, (-sin(a) * ux + cos(a) * uy) * 0.95))       -- "right" of the view direction, y points down
+        local ux, uy = dx / d, dy / d
+        local a = angle or (camTargetAng and camTargetAng() or me.ang)
+        pan = max(-1, min(1, (-sin(a) * ux + cos(a) * uy) * 0.95))
         local ahead = cos(a) * ux + sin(a) * uy
         if ahead < 0 then volume = volume * (1 + ahead * 0.28) end
     end
-    if type(_G.csSound) == 'function' then csSound(path, volume, pan, pitch or 1) else playCsSound(path, volume) end
+    return volume, pan, true
+end
+
+function playAt(path, x, y, maxDist, gain, pitch)
+    if not me then return end
+    local volume, pan, inRange = directionalAudioMix(x, y, maxDist, gain)
+    if not inRange then return end
+    if type(_G.csSound) == 'function' then
+        -- Generate the ID in Lua instead of relying on a host callback return value.
+        directionalSoundId = directionalSoundId + 1
+        local id = directionalSoundId
+        csSound(id, path, volume, pan, pitch or 1)
+        directionalSounds[#directionalSounds + 1] = { id = id, x = x, y = y, maxDist = maxDist, gain = gain or 1 }
+    else
+        playCsSound(path, volume)
+    end
+end
+
+function updateDirectionalAudio()
+    if #directionalSounds == 0 or not me or type(_G.csSoundFrame) ~= 'function' then return end
+    local angle = camTargetAng and camTargetAng() or me.ang
+    local updates = {}
+    for i = 1, #directionalSounds do
+        local s = directionalSounds[i]
+        local volume, pan = directionalAudioMix(s.x, s.y, s.maxDist, s.gain, angle)
+        updates[#updates + 1] = tostring(s.id) .. ',' .. tostring(volume) .. ',' .. tostring(pan)
+    end
+
+    local finished = csSoundFrame(table.concat(updates, ';'))
+    if type(finished) ~= 'string' or finished == '' then return end
+    local ended = {}
+    for id in string.gmatch(finished, '[^,]+') do
+        local number = tonumber(id)
+        if number then ended[number] = true end
+    end
+    for i = #directionalSounds, 1, -1 do
+        if ended[directionalSounds[i].id] then table.remove(directionalSounds, i) end
+    end
 end
 
 function setText(tag, text)                      -- text rendering is costly: only touch it when it changes
