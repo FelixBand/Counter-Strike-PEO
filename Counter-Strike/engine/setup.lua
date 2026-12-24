@@ -127,16 +127,20 @@ end
 -- Keep CS HUD anchors aligned to the expanded camOther viewport. The text
 -- helper above makes FlxText use the same camera scroll coordinates as sprites.
 CS_SCREEN_W, CS_SCREEN_H = VIEW_W, VIEW_H
-function onCounterStrikeResize(width, height)
+function onCounterStrikeResize(width, height, viewOriginX, viewOriginY)
     CS_SCREEN_W = tonumber(width) or VIEW_W
     CS_SCREEN_H = tonumber(height) or VIEW_H
 
+    -- The expanded viewport can start before the original 16:9 canvas.
+    -- Convert viewport-relative HUD positions into camOther world coordinates.
+    local originX = tonumber(viewOriginX) or 0
+    local originY = tonumber(viewOriginY) or 0
     local centerX = (CS_SCREEN_W - VIEW_W) / 2
     local centerY = CS_SCREEN_H / 2
     local function move(tag, x, y)
         if MADE and MADE[tag] then
-            setProperty(tag .. '.x', x)
-            setProperty(tag .. '.y', y)
+            setProperty(tag .. '.x', x + originX)
+            setProperty(tag .. '.y', y + originY)
         end
     end
 
@@ -278,7 +282,7 @@ function onCreatePost()
             game.variables.set('csOverlayX', csOverlayX);
             game.variables.set('csOverlayY', csOverlayY);
             if (game.variables.get('csHudReady') == true)
-                game.callOnLuas('onCounterStrikeResize', [csViewW, csViewH], true);
+                game.callOnLuas('onCounterStrikeResize', [csViewW, csViewH, csOverlayX, csOverlayY], true);
         };
 
         game.variables.set('csOverlayResizeHandler', csOverlayResizeHandler);
@@ -411,6 +415,11 @@ function onCreatePost()
     end
     sendState()
     broadcastBots()
-    onCounterStrikeResize(tonumber(getVar('csOverlayW')) or VIEW_W, tonumber(getVar('csOverlayH')) or VIEW_H)
+    onCounterStrikeResize(
+        tonumber(getVar('csOverlayW')) or VIEW_W,
+        tonumber(getVar('csOverlayH')) or VIEW_H,
+        tonumber(getVar('csOverlayX')) or 0,
+        tonumber(getVar('csOverlayY')) or 0
+    )
     runHaxeCode("game.variables.set('csHudReady', true);")
 end
