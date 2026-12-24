@@ -46,6 +46,25 @@ function onCreate()
             createCallback('arenaLeave', function() {
                 GameClient.leaveRoom();
             });
+            // Return players who have not finished loading, with their live ping.
+            createCallback('arenaWaitingPlayers', function() {
+                if (!GameClient.isConnected() || GameClient.room == null || GameClient.room.state == null) return "";
+                var rows:Array<String> = [];
+                var terrorists = 0;
+                var counterTerrorists = 0;
+                for (sid => player in GameClient.room.state.players) {
+                    if (player == null) continue;
+                    if (player.bfSide) counterTerrorists++; else terrorists++;
+                    if (player.hasLoaded) continue;
+                    var name = player.name == null || player.name == "" ? sid : player.name;
+                    var ping = player.ping == null ? 0 : Std.int(player.ping);
+                    var pingText = ping > 0 ? Std.string(ping) + " ms" : "-- ms";
+                    rows.push((player.bfSide ? "CT" : "T") + "  " + name + "  LOADING  " + pingText);
+                }
+                if (rows.length == 0 && terrorists == 0) rows.push("WAITING FOR TERRORISTS");
+                if (rows.length == 0 && counterTerrorists == 0) rows.push("WAITING FOR COUNTER-TERRORISTS");
+                return rows.join("\n");
+            });
         ]])
     end
     V.started = not online
@@ -128,6 +147,15 @@ end
 -- helper above makes FlxText use the same camera scroll coordinates as sprites.
 CS_SCREEN_W, CS_SCREEN_H = VIEW_W, VIEW_H
 local RADAR_BASE_X, RADAR_BASE_Y
+CS_SCREEN_ORIGIN_X, CS_SCREEN_ORIGIN_Y = 0, 0
+function positionCounterStrikeBanner()
+    if not MADE or not MADE.csBanner then return end
+    local x = (CS_SCREEN_W - VIEW_W) / 2 + CS_SCREEN_ORIGIN_X
+    local y = (game and game.phase == PH_MATCH) and (CS_SCREEN_H - 135) or 200
+    setProperty('csBanner.x', x)
+    setProperty('csBanner.y', y + CS_SCREEN_ORIGIN_Y)
+end
+
 function onCounterStrikeResize(width, height, viewOriginX, viewOriginY)
     CS_SCREEN_W = tonumber(width) or VIEW_W
     CS_SCREEN_H = tonumber(height) or VIEW_H
@@ -136,6 +164,7 @@ function onCounterStrikeResize(width, height, viewOriginX, viewOriginY)
     -- Convert viewport-relative HUD positions into camOther world coordinates.
     local originX = tonumber(viewOriginX) or 0
     local originY = tonumber(viewOriginY) or 0
+    CS_SCREEN_ORIGIN_X, CS_SCREEN_ORIGIN_Y = originX, originY
 
     -- Keep the radar pinned to the expanded viewport's top-left, not the
     -- original 1280x720 play area. Remember the unshifted margin so repeated
@@ -165,7 +194,7 @@ function onCounterStrikeResize(width, height, viewOriginX, viewOriginY)
     move('csPlayers', (CS_SCREEN_W - 600) / 2, 130)
     move('csScore', centerX, 10)
     move('csTimer', centerX, CS_SCREEN_H - 62)
-    move('csBanner', centerX, 200)
+    positionCounterStrikeBanner()
     move('csTarget', centerX, centerY + 60)
     move('csHint', centerX, CS_SCREEN_H - 20)
     move('csBuyNote', centerX, centerY + 90)

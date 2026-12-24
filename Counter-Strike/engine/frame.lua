@@ -130,6 +130,7 @@ function updateMe(dt, live, frozen)
         end
         return
     end
+    local canMove = live or game.phase == PH_WAIT
     local sens = 0.0022 * (V.zoom > 0 and ZOOM[V.zoom] * 1.2 or 1)
     me.ang = me.ang + lx * sens + ((down('RIGHT') and 1 or 0) - (down('LEFT') and 1 or 0)) * 2.4 * dt
     me.ang = ((me.ang + PI) % (2 * PI)) - PI
@@ -147,7 +148,7 @@ function updateMe(dt, live, frozen)
     if tapped('R') then beginReload() end
 
     local w, a = weapons[me.weapon], ammo[me.weapon]
-    updateBurstFire()
+    if canMove then updateBurstFire() end
     if w.scope and not menuWasOpen and clicked('right') and not isReloading() and clock >= V.nextAttack - w.cycle + 0.3 then
         V.zoom = (V.zoom + 1) % 3
         V.resumeZoom = 0
@@ -174,7 +175,7 @@ function updateMe(dt, live, frozen)
     local holding = down('E')
     local busy = GM.call('actions', dt, live, len, holding)       -- the gamemode's hold-to-act things (plant, defuse...)
 
-    local jump = live and (me.onGround or me.ladder) and not holding and tapped('SPACE') and not CHEATS.noclip
+    local jump = canMove and (me.onGround or me.ladder) and not holding and tapped('SPACE') and not CHEATS.noclip
     if jump and (me.waterlevel or 0) < 2 then               -- (in the water it is a stroke, not a jump: the movement plays that)
         playCsSound('cstrike/player/pl_jump' .. getRandomInt(1, 2))
     end
@@ -198,7 +199,7 @@ function updateMe(dt, live, frozen)
     else
         local still = frozen or busy
         if still then me.vx, me.vy = 0, 0 end
-        me.ladderIn = { fw = still and 0 or fw, st = st, pitch = V.pitch, yaw = me.ang, swim = live and down('SPACE') and not holding }
+        me.ladderIn = { fw = still and 0 or fw, st = st, pitch = V.pitch, yaw = me.ang, swim = canMove and down('SPACE') and not holding }
         BSP.move(me, dt, wx, wy, (len > 0 and not still) and maxSpeed or 0, me.duck, jump, PHYS.duckScale, me.walking, PHYS.walkScale)
         WTR.tick(me, dt)
     end
@@ -213,8 +214,8 @@ function updateMe(dt, live, frozen)
     local click = clicked('left')
     local held = mouseHeld('left') or down('J')
     if w.kind == 'nade' then
-        if not busy and not menuOpen and not menuWasOpen then nadeInput(click, held) end
-    elseif live and not busy and not menuOpen and not menuWasOpen then
+        if canMove and not busy and not menuOpen and not menuWasOpen then nadeInput(click, held) end
+    elseif canMove and not busy and not menuOpen and not menuWasOpen then
         if w.kind == 'c4' then
             -- (the gamemode's actions hook arms the bomb while the trigger is held)
         elseif w.kind == 'knife' then
@@ -736,6 +737,16 @@ function updateHud(dt, t)
             table.insert(lines, string.format('%-4s   %-16s %3d / %d%s', s.team == 1 and 'CT' or 'T', s.name, floor(s.kills),
                 floor(s.deaths), s.alive and '' or '   DEAD'))
         end
+        if online and game.phase == PH_WAIT and not RP.replay and type(_G.arenaWaitingPlayers) == 'function' then
+            local ok, waiting = pcall(arenaWaitingPlayers)
+            lines[#lines + 1] = ''
+            if ok and type(waiting) == 'string' and waiting ~= '' then
+                lines[#lines + 1] = 'WAITING FOR PLAYERS'
+                for row in string.gmatch(waiting, '[^\r\n]+') do
+                    lines[#lines + 1] = row
+                end
+            end
+        end
     end
     setText('csPlayers', table.concat(lines, '\n'))
     for i = #feed, 1, -1 do if feed[i].untilT < clock then table.remove(feed, i) end end
@@ -820,7 +831,7 @@ function onUpdate(elapsed)
         if ok and ready == true then V.started = true end
     end
     local live = game.phase == PH_LIVE
-    local frozen = game.phase == PH_FREEZE or game.phase == PH_WAIT
+    local frozen = game.phase == PH_FREEZE
 
     updateMe(dt, live, frozen)
     GM.call('afterMe', dt)

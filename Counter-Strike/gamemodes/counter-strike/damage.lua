@@ -2,6 +2,7 @@
 local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
 
 function hurt(s, amount, armorMod, zone, killerSid, wIdx)
+    if game.phase ~= PH_LIVE then return end -- warm-up is free-roam: hits cannot damage players before the round starts.
     if s == me and CHEATS.god then return end
     local headshot = zone == 'head'
     -- CBasePlayer::TakeDamage / IsArmored: the vest covers chest, stomach and arms, the head only with a helmet, the legs never

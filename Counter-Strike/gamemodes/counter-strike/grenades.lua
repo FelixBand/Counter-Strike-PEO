@@ -36,15 +36,17 @@ function worldExplosion(x, y, z, magnitude)
     local radius = magnitude * 3.5                               -- RadiusDamage(pev, pev, magnitude): radius = damage * 3.5
     aiNoise(x, y, z, 1500, -1, 'nade')
     playAt('cstrike/weapons/hegrenade-1', x, y, 6000)
-    for _, t in ipairs(order) do
-        if t.alive and (t.isLocal or (t.isBot and isBotAuthority())) and t.x > -400 then
-            local d = sqrt((t.x - x) ^ 2 + (t.y - y) ^ 2 + (t.jumpZ + 30 - z) ^ 2)
-            if d < radius and (not BSP or BSP.los(x, y, z, t.x, t.y, t.jumpZ + 36)) then
-                hurt(t, max(1, magnitude * (1 - d / radius)), 1.0, 'chest', t.sid, 0)
+    if game.phase == PH_LIVE then
+        for _, t in ipairs(order) do
+            if t.alive and (t.isLocal or (t.isBot and isBotAuthority())) and t.x > -400 then
+                local d = sqrt((t.x - x) ^ 2 + (t.y - y) ^ 2 + (t.jumpZ + 30 - z) ^ 2)
+                if d < radius and (not BSP or BSP.los(x, y, z, t.x, t.y, t.jumpZ + 36)) then
+                    hurt(t, max(1, magnitude * (1 - d / radius)), 1.0, 'chest', t.sid, 0)
+                end
             end
         end
+        if me and me.alive and sqrt((me.x - x) ^ 2 + (me.y - y) ^ 2) < radius + 150 then V.punchUp = V.punchUp + 4 V.dmg = max(V.dmg, 0.3) end
     end
-    if me and me.alive and sqrt((me.x - x) ^ 2 + (me.y - y) ^ 2) < radius + 150 then V.punchUp = V.punchUp + 4 V.dmg = max(V.dmg, 0.3) end
 end
 
 function explodeNade(n)
@@ -54,25 +56,29 @@ function explodeNade(n)
     if n.kind == W_HE then
         playAt('cstrike/weapons/hegrenade-1', x, y, 6000)
         n.boomAt, n.boomUntil = clock, clock + 1.6                 -- the fireball (zerogxplode, 15 frames at 15 fps) and the steam after it
-        if BSP and BSP.explode then BSP.explode(x, y, z + 6, 350, 110) end      -- grates, glass and crates in reach break
-        for _, t in ipairs(order) do
-            if t.alive and canHurt(n.team, n.owner, t, true) and (t.isLocal or (t.isBot and isBotAuthority())) and t.x > -400 then
-                local d = sqrt((t.x - x) ^ 2 + (t.y - y) ^ 2 + (t.jumpZ + 30 - z) ^ 2)
-                if d < 350 and (not BSP or BSP.los(x, y, z + 6, t.x, t.y, t.jumpZ + 36)) then
-                    hurt(t, max(1, 110 * (1 - d / 350)), 1.0, 'chest', n.owner, W_HE)
+        if game.phase == PH_LIVE then
+            if BSP and BSP.explode then BSP.explode(x, y, z + 6, 350, 110) end      -- grates, glass and crates in reach break
+            for _, t in ipairs(order) do
+                if t.alive and canHurt(n.team, n.owner, t, true) and (t.isLocal or (t.isBot and isBotAuthority())) and t.x > -400 then
+                    local d = sqrt((t.x - x) ^ 2 + (t.y - y) ^ 2 + (t.jumpZ + 30 - z) ^ 2)
+                    if d < 350 and (not BSP or BSP.los(x, y, z + 6, t.x, t.y, t.jumpZ + 36)) then
+                        hurt(t, max(1, 110 * (1 - d / 350)), 1.0, 'chest', n.owner, W_HE)
+                    end
                 end
             end
+            if me and me.alive and sqrt((me.x - x) ^ 2 + (me.y - y) ^ 2) < 500 then V.punchUp = V.punchUp + 4 V.dmg = max(V.dmg, 0.3) end
         end
-        if me and me.alive and sqrt((me.x - x) ^ 2 + (me.y - y) ^ 2) < 500 then V.punchUp = V.punchUp + 4 V.dmg = max(V.dmg, 0.3) end
     elseif n.kind == W_FLASH then
         playAt('cstrike/weapons/flashbang-1', x, y, 4000)
         n.boomAt, n.boomUntil = clock, clock + 0.25
-        for _, t in ipairs(order) do
-            if t.alive and (t.isLocal or t.isBot) and t.x > -400 then
-                local secs = blindFrom(x, y, z, t, t.isLocal and t.eye or 53)
-                if secs > 0.2 then
-                    if t.isLocal then V.blindUntil, V.blindTotal = max(V.blindUntil or 0, clock + secs), secs
-                    else t.blind = clock + secs end
+        if game.phase == PH_LIVE then
+            for _, t in ipairs(order) do
+                if t.alive and (t.isLocal or t.isBot) and t.x > -400 then
+                    local secs = blindFrom(x, y, z, t, t.isLocal and t.eye or 53)
+                    if secs > 0.2 then
+                        if t.isLocal then V.blindUntil, V.blindTotal = max(V.blindUntil or 0, clock + secs), secs
+                        else t.blind = clock + secs end
+                    end
                 end
             end
         end

@@ -95,6 +95,7 @@ function applyG(phase, round, phaseMs, scoreT, scoreCT, winner, reason, planted,
         elseif phase == PH_MATCH then
             setText('csBanner', 'MATCH OVER\n' .. teamName(winner) .. ' WIN THE MATCH')
             setTextColor('csBanner', teamColor(winner))
+            positionCounterStrikeBanner()
             matchOverClock = clock
         elseif phase == PH_WAIT then
             setText('csBanner', 'WAITING FOR PLAYERS ON BOTH SIDES\n(BF side = Counter-Terrorists, Opponent side = Terrorists)')
