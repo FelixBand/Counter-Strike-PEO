@@ -155,7 +155,49 @@ def map_info(mod, name):
         return {}
     mode = re.search(r'@mode\s*\n(\w+)', text)
     nav = re.search(r'@nav\s*\n([^\n@]+)', text)
-    return {'mode': mode.group(1) if mode else '?', 'bots': bool(nav)}
+    gm = re.search(r'@gamemode\s*\n([\w-]+)', text)
+    uses = re.search(r'@uses\s*\n([^\n@]+)', text)
+    return {'mode': mode.group(1) if mode else '?', 'bots': bool(nav), 'gamemode': gm.group(1) if gm else '',
+            'uses': uses.group(1).split() if uses else []}
+
+
+def describe_use(info):
+    """One line for lists: 'bomb', 'sandbox', 'bomb (gamemode my-mode)'."""
+    return info.get('mode', '?') + (f" (gamemode {info['gamemode']})" if info.get('gamemode') and info['gamemode'] != info.get('mode') else '')
+
+
+def set_map_use(mod, name, use):
+    """Change what an installed map is used for without converting it again: patches @gamemode and @mode in its world.txt.
+    use: one of conv.USES (not 'auto') or 'gamemode:<id>'. Raises ConvertError when the map cannot be used that way."""
+    use = conv.parse_use(use)
+    path = Path(mod) / 'maps' / name / 'world.txt'
+    if not path.is_file():
+        raise ConvertError(f'There is no converted map called "{name}" in {Path(mod).name}.')
+    text = path.read_text()
+    info = map_info(mod, name)
+    if use == 'auto':
+        raise ConvertError('Pick what the map should be used for (bomb, hostage, vip, elim, sandbox or gamemode:<id>). "auto" is only for converting.')
+    if not info['uses']:
+        info['uses'] = [info['mode'], 'elim', 'sandbox']           # converted before Studio wrote @uses: only what it already is, elim and sandbox
+    mode, gamemode = info['mode'], ''
+    if use.startswith('gamemode:'):
+        gamemode = use[9:]
+    elif use in info['uses']:
+        mode, gamemode = use, 'sandbox' if use == 'sandbox' else ''
+    else:
+        raise ConvertError(f'"{name}" cannot be used as "{use}" (it has to contain the objective). It can be: {", ".join(info["uses"])}.')
+    # drop the old @gamemode and @mode sections, then write the new ones where the old @mode was (the end of the file)
+    keep, skip = [], False
+    for ln in text.splitlines():
+        if ln.startswith('@'):
+            skip = ln.strip() in ('@gamemode', '@mode')
+        if not skip:
+            keep.append(ln)
+    if gamemode:
+        keep += ['@gamemode', gamemode]
+    keep += ['@mode', mode]
+    path.write_text('\n'.join(keep) + '\n')
+    return mode, gamemode
 
 
 def remove_map(mod, name):
@@ -262,6 +304,7 @@ class MapJob:
     nav: object = None                                         # a Path, or None (no bots)
     nav_decided: bool = False                                  # the person (or --no-nav) has already answered "no nav file"
     wads: list = field(default_factory=list)
+    use: str = 'auto'                                          # what the map is used for (conv.USES, or "gamemode:<id>")
     info: dict = field(default_factory=dict)
     error: str = ''
 
@@ -286,7 +329,7 @@ def run_job(job, mod, week=None, extra_wad_dirs=(), extra_wads=(), log=log_print
         log(f'texture file: {w}')
     if missing:
         log('texture files not found: ' + ', '.join(missing))
-    return conv.convert(job.bsp, job.name, wads, job.nav, mod, title, pages, world_only, graphics_only, week, game_mod(), log)
+    return conv.convert(job.bsp, job.name, wads, job.nav, mod, title, pages, world_only, graphics_only, week, game_mod(), log, job.use)
 
 
 # ----- developer tasks ---------------------------------------------------------------------------------------------------------

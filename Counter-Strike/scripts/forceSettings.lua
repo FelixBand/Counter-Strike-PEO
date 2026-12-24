@@ -34,6 +34,7 @@ if originalFilterScriptFunctions == true then
 end
 
 function onCreate()
+    setProperty('canSpaceTaunt', false) -- some people have taunt sounds, can be annoying.
     -- Reassert both settings in case something changed them during loading.
     if originalShaders == false then
         setShaderPref(true)

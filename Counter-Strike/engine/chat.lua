@@ -66,6 +66,7 @@ function runCommand(text)
         say('BOTS  (host): /bot_add [count] [ct|t]  /bot_kick [ct|t|all]  /bot_stop [0|1]  /bot_status  /bot_difficulty 0-3  /bot_info', 190)
         say('PLAYER: /noclip  /god  /kill  /pos  /restart  /sv_cheats 0|1  /money N  /give <weapon>', 205)
         say('MATCH  (host): /mp_maxrounds N  /mp_winlimit N  /mp_timelimit MIN  /mp_roundtime SEC  /mp_freezetime SEC  /mp_startmoney N  /endmatch  (0 = no limit)', 42)
+        say('GAMEMODE: /gamemode [id]   switch while playing (host): counter-strike, sandbox', 145)
         say('GRAPHICS: /lightmap 0|1  /exposure TEXTURE_GAIN LIGHTMAP_GAIN (default 1.00 1.75)', 145)
         GM.call('help', say)
     elseif cmd == 'sky' then
@@ -90,6 +91,15 @@ function runCommand(text)
         end
     elseif cmd == 'pos' then
         say(string.format('position %d %d %d   facing %d', floor(me.x), floor(me.y), floor(me.jumpZ), floor(math.deg(me.ang))))
+    elseif cmd == 'gamemode' or cmd == 'gm' then
+        if not arg then
+            say('gamemode: ' .. tostring(GM.cur and GM.cur.title or GM.id) .. ' (' .. tostring(GM.id) .. ')   available: ' .. table.concat(GM.builtin, ', ')
+                .. '   (an addon can bring more: /gamemode <id>)')
+            return
+        end
+        if online and authoritySid() ~= meSid then say('Only the host can change the gamemode') return end
+        local ok, err = GM.switch(arg, true)
+        if not ok then say(err) end
     elseif cmd == 'kill' then
         if me.alive then GM.call('suicide', me) end
     elseif cmd == 'sv_cheats' then

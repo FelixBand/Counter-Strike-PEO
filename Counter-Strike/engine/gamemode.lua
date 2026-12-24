@@ -29,6 +29,7 @@
 --   hud(dt, t) every frame / hudSlow() ten times a second       command(cmd, arg, words, ctx)  chat commands
 --   teamChanging(s)    a player is about to switch sides         suicide(s)  /kill
 --   weaponAdded(def, id)  a weapon was registered after the gamemode's own list (map packs)
+--   shutdown()         the gamemode is being switched away from (/gamemode): put back what you changed
 --   mapLoaded()        the map is loaded (BSP and game.mode are set)      help(say)  adds lines to /help
 --   songEnding()       just before Psych reads the score          songEnded()  the room ended the song
 GM = { modes = {}, cur = nil, id = nil }
@@ -101,6 +102,17 @@ function GM.pick()
     return id and string.match(id, '^[%w_%-]+$') or DEFAULT
 end
 
+-- loads a gamemode: its init.lua, then its modules (all of them, in this Lua state)
+local function loadMode(id)
+    GM.load('gamemodes/' .. id .. '/init')
+    GM.cur = GM.modes[id]
+    if not GM.cur then error('gamemodes/' .. id .. '/init.lua did not register a gamemode') end
+    GM.id = id
+    for _, module in ipairs(GM.cur.modules or {}) do GM.load(module) end
+    Weapons.loadMapPacks()                                  -- weapons the map brings along (after the gamemode's own)
+    GM.call('init')
+end
+
 function GM.boot()
     if GM.cur then return end
     local id = GM.pick()
@@ -109,11 +121,83 @@ function GM.boot()
         debugPrint('Counter-Strike: gamemode "' .. id .. '" not found, using ' .. DEFAULT)
         id = DEFAULT
     end
-    GM.load('gamemodes/' .. id .. '/init')
-    GM.cur = GM.modes[id]
-    if not GM.cur then error('gamemodes/' .. id .. '/init.lua did not register a gamemode') end
-    GM.id = id
-    for _, module in ipairs(GM.cur.modules or {}) do GM.load(module) end
-    Weapons.loadMapPacks()                                  -- weapons the map brings along (after the gamemode's own)
-    GM.call('init')
+    loadMode(id)
+end
+
+-- ===== switching gamemode while playing (/gamemode <id>) ==============================================================================
+-- Everything of the new gamemode is loaded fresh (so state like scores, the bomb or the bots' plans starts over) and the match starts again:
+-- everybody is put back, the bots are replaced by the new gamemode's (spawnBots), the rounds start from the beginning. The map stays.
+-- A gamemode that wants to clean up after itself has a 'shutdown' hook. What it left in global names stays until the new one redefines it:
+-- gamemodes that share modules (counter-strike, sandbox) do not notice, and one that does not can reset what it changed in 'shutdown'.
+GM.builtin = { 'counter-strike', 'sandbox' }
+GM.switching = false
+
+local function restartMatch()
+    BSP.mode = BSP.mapMode or BSP.mode
+    game.mode = BSP.mode
+    game.phase, game.round, game.phaseMs = PH_WAIT, 0, nowMs()
+    game.scoreT, game.scoreCT, game.winner, game.reason = 0, 0, -1, ''
+    for i = #order, 1, -1 do
+        if order[i].isBot then removeShip(order[i]) end     -- (the new gamemode brings its own)
+    end
+    resetLocalAmmo()
+    GM.call('kit', me)
+    resetBody(me)
+    me.x, me.y, me.jumpZ, me.ang = BSP.spawn(me.team, 1)
+    V.pitch, V.punchUp, V.punchSide, V.zoom, V.buy, V.specSid = 0, 0, 0, 0, nil, nil
+    V.nextAttack = weapons[me.weapon].deploy
+    V.anim = { action = 'draw', elapsed = 0, weapon = me.weapon, sound = 1 }
+    GM.call('mapLoaded')
+    GM.call('createRadar')
+    GM.call('createHud')
+    local others = 0
+    if online then for _, sid in ipairs(sortedSids()) do if sid ~= meSid then others = others + 1 end end end
+    if (not online) or (others <= 0 and isBotAuthority()) then GM.call('spawnBots', me.team) end
+    setText('csBanner', '')
+    sendState()
+    broadcastBots()
+end
+
+-- returns true, or false and the reason
+function GM.switch(id, announce)
+    id = type(id) == 'string' and string.match(string.lower(id), '^[%w_%-]+$') or nil
+    if not id then return false, 'usage: /gamemode <id>   (' .. table.concat(GM.builtin, ', ') .. ')' end
+    if not BSP or not me then return false, 'no map is loaded' end
+    if RP and RP.replay then return false, 'not while watching a replay' end
+    if not checkFileExists('gamemodes/' .. id .. '/init.lua') then return false, 'there is no gamemode called "' .. id .. '"' end
+    local before = GM.id
+    if announce and online then net('GM|' .. id) end
+    GM.switching = true
+    GM.call('shutdown')
+    local oldWeapons = Weapons.byKey
+    Weapons.byKey = {}                                      -- (the new gamemode's list starts over)
+    local ok, err = pcall(loadMode, id)
+    if not ok then
+        debugPrint('Counter-Strike: could not switch to "' .. id .. '": ' .. tostring(err))
+        Weapons.byKey = {}
+        local back = pcall(loadMode, before)                -- (try to get the old one back)
+        if not back then Weapons.byKey = oldWeapons end
+        GM.switching = false
+        return false, 'could not load "' .. id .. '" (' .. tostring(err) .. ')' .. (back and '; staying in ' .. before or '')
+    end
+    restartMatch()
+    GM.switching = false
+    GM.switched = true
+    if announce then pushFeed('gamemode: ' .. tostring(GM.cur.title or id)) end
+    return true
+end
+
+-- the host reminds everybody (a player who joined later) which gamemode is on, once it has been switched
+local beatT = 0
+function GM.beat(dt)
+    if not (GM.switched and online) then return end
+    beatT = beatT + dt
+    if beatT >= 4 then beatT = 0 net('GM|' .. GM.id) end
+end
+
+-- a message from another player
+function GM.netSwitch(sid, id)
+    if id == GM.id then return end
+    if type(authoritySid) == 'function' and sid ~= authoritySid() then return end    -- only the host decides
+    GM.switch(id, false)
 end

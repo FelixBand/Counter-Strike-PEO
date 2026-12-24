@@ -982,7 +982,38 @@ def floor_cells(bsp, cell=32):
                  nez=r[2], swz=r[2], place='', attr=0, links=[], id=0) for r, gy in out]
 
 
-def write_world(bsp, areas, ox, oy, path, radar_scale):
+USES = ('auto', 'bomb', 'hostage', 'vip', 'elim', 'sandbox')   # what a map is used for ("gamemode:<id>" picks a gamemode of an addon)
+
+
+def parse_use(use):
+    """'auto', a Counter-Strike objective, 'sandbox' or 'gamemode:<id>'  ->  the normalised text. Raises ConvertError for anything else."""
+    use = (use or 'auto').strip().lower()
+    if use in USES:
+        return use
+    if use.startswith('gamemode:') and re.fullmatch(r'[a-z0-9_-]+', use[9:]):
+        return use
+    _fail(f'"{use}" is not something a map can be used as. Pick one of: {", ".join(USES)}, or gamemode:<id> for a gamemode an addon brings.')
+
+
+def world_sections(text, names):
+    """The lines of some small sections of an existing world.txt: {'gamemode': [...], 'weapons': [...]} (only those present)."""
+    found, cur = {}, None
+    for ln in text.splitlines():
+        if ln.startswith('@'):
+            cur = ln[1:].strip()
+            if cur in names:
+                found[cur] = []
+            else:
+                cur = None
+        elif cur and ln.strip():
+            found[cur].append(ln.strip())
+    return found
+
+
+def write_world(bsp, areas, ox, oy, path, radar_scale, use=None):
+    """Writes world.txt. use: what the map is for (see USES). Returns the bomb sites, the mode, and the gamemode id ('' = Counter-Strike)."""
+    use = parse_use(use)
+    old = world_sections(Path(path).read_text(), ('gamemode', 'weapons')) if Path(path).exists() else {}     # (hand edits are kept)
     out = []
 
     def section(name, rows):
@@ -1084,12 +1115,30 @@ def write_world(bsp, areas, ox, oy, path, radar_scale):
     w = bsp.models[0][3] + ox
     h = oy - bsp.models[0][1]
     section('meta', [(float(w), float(h), radar_scale)])
-    # a map with none of Counter-Strike's objectives and no proper set of CS spawns is not a CS map: sandbox (nobody wins, nobody has to be there)
-    mode = 'bomb' if sites else 'hostage' if (hostages or rescue) else 'vip' if vip else 'elim' if (cs_spawns or buyrows) else 'sandbox'
+    # what the entities say: a map with none of Counter-Strike's objectives and no proper set of CS spawns is not a CS map: sandbox
+    detected = 'bomb' if sites else 'hostage' if (hostages or rescue) else 'vip' if vip else 'elim' if (cs_spawns or buyrows) else 'sandbox'
+    mode, gamemode = detected, ''
+    if use == 'auto':
+        gamemode = (old.get('gamemode') or [''])[0] or ('sandbox' if detected == 'sandbox' else '')
+    elif use.startswith('gamemode:'):
+        gamemode = use[9:]
+    elif use == 'sandbox':
+        mode, gamemode = 'sandbox', 'sandbox'
+    else:                                                       # a Counter-Strike objective the map has to be able to play
+        need = {'bomb': (sites, 'bomb sites (func_bomb_target)'), 'hostage': (hostages, 'hostages (hostage_entity)'),
+                'vip': (vip, 'a VIP start (info_vip_start)')}
+        if use in need and not need[use][0]:
+            _fail(f'This map has no {need[use][1]}, so it cannot be used as "{use}". It is {detected} as it stands: pick that, "elim" or "sandbox".')
+        mode = use
+    if gamemode:
+        out += ['@gamemode', gamemode]
+    out += ['@uses', ' '.join(m for m, ok in (('bomb', sites), ('hostage', hostages), ('vip', vip), ('elim', True), ('sandbox', True)) if ok)]   # (for Studio's "use as")
+    if old.get('weapons'):
+        out += ['@weapons', *old['weapons']]
     out.append('@mode')
     out.append(mode)
     path.write_text('\n'.join(out) + '\n')
-    return rows, mode
+    return rows, mode, gamemode
 
 
 _radar_cache = {}
@@ -1220,8 +1269,12 @@ def inspect_bsp(path):
     spawns, cs = spawn_rows(bsp, 0, 0)
     sites = sum(1 for c in classes if c == 'func_bomb_target' or c == 'info_bomb_target')
     hostages = sum(1 for c in classes if c == 'hostage_entity')
-    kind = 'bomb defusal' if sites else 'hostage rescue' if hostages else 'elimination' if cs else 'sandbox (not a CS map)'
-    return dict(wads=bsp_wads(path), spawns=len(spawns), cs_spawns=cs, bomb_sites=sites, hostages=hostages, mode=kind,
+    rescue = sum(1 for c in classes if c in ('func_hostage_rescue', 'info_hostage_rescue'))
+    vip = 'info_vip_start' in classes
+    detected = 'bomb' if sites else 'hostage' if (hostages or rescue) else 'vip' if vip else 'elim' if (cs or buy_zone_rows(bsp, 0, 0)) else 'sandbox'
+    kind = {'bomb': 'bomb defusal', 'hostage': 'hostage rescue', 'vip': 'VIP assassination', 'elim': 'elimination', 'sandbox': 'sandbox (not a CS map)'}[detected]
+    can = ['auto', *(m for m, ok in (('bomb', sites), ('hostage', hostages), ('vip', vip)) if ok), 'elim', 'sandbox']     # what this map can be used as
+    return dict(wads=bsp_wads(path), spawns=len(spawns), cs_spawns=cs, bomb_sites=sites, hostages=hostages, mode=kind, detected=detected, uses=can,
                 doors=sum(1 for c in classes if c in DOOR_ENTS), breakables=classes.count('func_breakable'), name=Path(path).stem)
 
 
@@ -1230,7 +1283,7 @@ def clean_name(text):
 
 
 def convert(bsp_path, name=None, wads=(), nav=None, out=None, title=None, pages=3, world_only=False, graphics_only=False,
-            week=None, game_root=None, log=None):
+            week=None, game_root=None, log=None, use=None):
     """Convert one map into the mod folder `out` (default: this repo's Counter-Strike mod). The same thing the command line does.
     nav: a .nav path, or None to look next to the .bsp (no file: the map works without bots). Raises ConvertError for anything the person
     can fix. Returns a dict: name, mode, sites, nav_areas, missing_textures, wads_missing."""
@@ -1242,12 +1295,18 @@ def convert(bsp_path, name=None, wads=(), nav=None, out=None, title=None, pages=
     if log:
         LOG = log
     try:
-        return _convert(Path(bsp_path), clean_name(name or Path(bsp_path).stem), list(wads), nav, title, pages, world_only, graphics_only, week)
+        return _convert(Path(bsp_path), clean_name(name or Path(bsp_path).stem), list(wads), nav, title, pages, world_only, graphics_only, week, use)
     finally:
         OUT, LOG, ROOT = old
 
 
-def _convert(bsp_path, name, wads, nav, title, pages, world_only, graphics_only, week):
+def _convert(bsp_path, name, wads, nav, title, pages, world_only, graphics_only, week, use=None):
+    use = parse_use(use)                                       # (before the slow part)
+    if use != 'auto' and not use.startswith('gamemode:'):
+        info = inspect_bsp(bsp_path) if bsp_path.exists() else None
+        if info and use not in info['uses']:
+            _fail(f'{bsp_path.name} cannot be used as "{use}": it has none of that objective\'s entities. It is {info["detected"]} as it stands; '
+                  f'pick one of: {", ".join(info["uses"])}.')
     if not bsp_path.exists():
         _fail(f'{bsp_path} does not exist.')
     if OUT != ROOT and (ROOT / 'maps' / name / 'world.txt').exists():
@@ -1267,9 +1326,9 @@ def _convert(bsp_path, name, wads, nav, title, pages, world_only, graphics_only,
     result = dict(name=name, nav_areas=len(areas), missing_textures=sorted(missing), wads_missing=[], mode=None, sites=[], out=OUT)
     if world_only:
         w, h = x1 + ox, oy - y0
-        sites, mode = write_world(bsp, areas, ox, oy, OUT / 'maps' / name / 'world.txt', 230 / max(w, h))
-        LOG(f'{name}: world.txt rewritten ({mode})')
-        result.update(mode=mode, sites=[s[0] for s in sites])
+        sites, mode, gamemode = write_world(bsp, areas, ox, oy, OUT / 'maps' / name / 'world.txt', 230 / max(w, h), use)
+        LOG(f'{name}: world.txt rewritten ({mode}{", gamemode " + gamemode if gamemode else ""})')
+        result.update(mode=mode, gamemode=gamemode, sites=[s[0] for s in sites])
         return result
     if not graphics_only and not week and len(list_weeks(OUT)) > 1:     # (before the slow part)
         raise NeedsChoice([w.name for w in list_weeks(OUT)])
@@ -1304,13 +1363,13 @@ def _convert(bsp_path, name, wads, nav, title, pages, world_only, graphics_only,
     LOG('collision, spawns, bomb sites, bot navigation')
     w, h = x1 + ox, oy - y0
     scale = 230 / max(w, h)
-    sites, mode = write_world(bsp, areas, ox, oy, OUT / 'maps' / name / 'world.txt', scale)
+    sites, mode, gamemode = write_world(bsp, areas, ox, oy, OUT / 'maps' / name / 'world.txt', scale, use)
     ra = radar_areas(bsp, areas)
     draw_radar(ra, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar.png')
     draw_radar(ra, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar_hi.png', 4)
     wk = add_song(name, title, week)
-    LOG(f'done: "{name}" added to {OUT.name} ({wk.name}). Mode: {mode}. Bomb sites: {", ".join(s[0] for s in sites) or "none"}; {len(areas) or "no"} nav areas{"" if areas else " (bots off)"}.')
-    result.update(mode=mode, sites=[s[0] for s in sites], week=wk.name)
+    LOG(f'done: "{name}" added to {OUT.name} ({wk.name}). Mode: {mode}{', gamemode ' + gamemode if gamemode else ''}. Bomb sites: {", ".join(s[0] for s in sites) or "none"}; {len(areas) or "no"} nav areas{"" if areas else " (bots off)"}.')
+    result.update(mode=mode, gamemode=gamemode, sites=[s[0] for s in sites], week=wk.name)
     have = {Path(w).name.lower() for w in wads}
     result['wads_missing'] = [w for w in bsp_wads(bsp_path) if w not in have] if missing else []
     if result['wads_missing']:
@@ -1333,9 +1392,10 @@ def main():
     ap.add_argument('--pack', help='write into this mod folder (an addon) instead of the Counter-Strike mod')
     ap.add_argument('--title', help='a new addon\'s display name (default: the folder name)')
     ap.add_argument('--week', help='which week file of the mod the map goes in (when it has several)')
+    ap.add_argument('--use', default='auto', help='what the map is used for: ' + ', '.join(USES) + ', or gamemode:<id> (default: auto, from what the map contains)')
     args = ap.parse_args()
     try:
-        convert(args.bsp, args.name, args.wad, args.nav, args.pack, args.title, args.pages, args.world_only, args.graphics_only, args.week)
+        convert(args.bsp, args.name, args.wad, args.nav, args.pack, args.title, args.pages, args.world_only, args.graphics_only, args.week, use=args.use)
     except ConvertError as e:
         sys.exit(str(e))
 

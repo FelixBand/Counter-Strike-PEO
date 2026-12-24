@@ -116,6 +116,18 @@ room, and commands that change you need `sv_cheats 1` (the sandbox turns it on b
 - Bots: `bot_add`, `bot_kick`, `bot_kill`, `bot_stop`, `bot_difficulty`, `bot_dont_shoot`, `bot_knives_only`, `bot_pistols_only`.
 - World: `cleanup` (grenades, smoke, tracers gone, doors shut), `restart`.
 
+What a map is used for is chosen when you convert it: GoldSrc Studio has "Use this map as" under the map list, and the command line has
+`studio.py map add my.bsp --use sandbox` (`auto` by default, `bomb`, `hostage`, `vip`, `elim`, `sandbox`, or `gamemode:<id>`). An installed
+map can be changed without converting it again: `studio.py map use my_map elim` or "Use as" on the Installed tab. Studio writes the
+`@gamemode` and `@mode` sections of `world.txt` (and an `@uses` line listing what the map can be: an objective needs its entities).
+`auto` follows the entities, and a map with no Counter-Strike objectives or spawns becomes a sandbox; a hand-edited `@gamemode` or
+`@weapons` section survives converting the map again.
+
+In the game, `/gamemode <id>` switches while playing (`/gamemode` alone shows the current one): the host's choice for the whole room,
+everything of the new gamemode is loaded fresh and the match starts over on the same map (bots are replaced by the new gamemode's, scores
+reset). A gamemode can tidy up in a `shutdown` hook; sandbox puts the speeds, cvars and cheats back. The host re-sends the gamemode every
+few seconds, so players who join later follow.
+
 A new gamemode can start the same way: copy `gamemodes/sandbox/`, keep the module list, and change the rules.
 
 ## 3D player models (groundwork)

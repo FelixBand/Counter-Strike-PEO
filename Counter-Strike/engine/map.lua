@@ -18,6 +18,7 @@ function loadMap()
         BSP.onExplode = worldExplosion
         BSP.onTouchHurt = function(s, amount) hurt(s, amount, 1, 'chest', s.sid, 0) end
     end
+    if BSP and not BSP.mapMode then BSP.mapMode = BSP.mode end   -- (what the map file says; a gamemode may change BSP.mode)
     game.mode = BSP and BSP.mode or 'bomb'
     GM.call('mapLoaded')                                    -- (a gamemode may take over the map's mode, spawns, ...)
 end

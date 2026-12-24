@@ -5,6 +5,7 @@ things on the command line (headless) for development.
     python dev-tools/studio.py                        open the window
     python dev-tools/studio.py map add my_map.bsp [--mod MODFOLDER] [--nav my_map.nav | --no-nav] [--wad f.wad] [--wad-dir DIR] [--week W]
     python dev-tools/studio.py map list [--mod MODFOLDER]
+    python dev-tools/studio.py map use my_map sandbox [--mod MODFOLDER]      what an installed map is used for (bomb, hostage, vip, elim, sandbox, gamemode:<id>)
     python dev-tools/studio.py map remove my_map [--mod MODFOLDER]
     python dev-tools/studio.py addon new MyAddon [--parent mods/] [--title "My Addon"]
     python dev-tools/studio.py addon zip [--mod MODFOLDER] [--url https://...] [--out DIR]
@@ -69,9 +70,12 @@ def cli(argv):
     a.add_argument('--world-only', action='store_true', help='only redo world.txt (collision, nav, spawns)')
     a.add_argument('--graphics-only', action='store_true', help='only redo textures, lightmap and mesh')
     a.add_argument('--pages', type=int, default=3)
+    a.add_argument('--use', default='auto', help='what the map is used for: auto (from what it contains), bomb, hostage, vip, elim, sandbox, or gamemode:<id>')
     a.add_argument('--yes', '-y', action='store_true', help='never ask a question')
     l = ms.add_parser('list'),
     ms.choices['list'].add_argument('--mod')
+    u = ms.add_parser('use', help='change what an installed map is used for')
+    u.add_argument('name'), u.add_argument('use'), u.add_argument('--mod')
     r = ms.add_parser('remove')
     r.add_argument('name'), r.add_argument('--mod'), r.add_argument('--yes', '-y', action='store_true')
 
@@ -119,7 +123,10 @@ def _run(args):
             print(f'{md.path} ({md.kind}), weeks: {", ".join(md.weeks) or "-"}')
             for name in md.maps:
                 i = core.map_info(mod, name)
-                print(f'  {name:24} {i.get("mode", "?"):10} {"bots" if i.get("bots") else "no bots"}')
+                print(f'  {name:24} {core.describe_use(i):28} {"bots" if i.get("bots") else "no bots"}')
+        elif args.action == 'use':
+            mode, gm = core.set_map_use(mod, args.name, args.use)
+            print(f'{args.name}: {mode}' + (f', gamemode {gm}' if gm else ''))
         elif args.action == 'remove':
             if not args.yes and sys.stdin.isatty() and _ask(f'Remove {args.name} from {mod.name}? [y/N] ').lower() != 'y':
                 return 1
@@ -168,6 +175,7 @@ def _map_add(args, mod):
                 job.nav = Path(ans.strip('"')) if ans else None
             else:
                 print(f'warning: no .nav for {job.bsp.name}: converting without bots (--nav FILE adds them)', file=sys.stderr)
+        job.use = core.conv.parse_use(args.use)
         week = args.week
         while True:
             try:
@@ -189,6 +197,17 @@ def _map_add(args, mod):
 
 
 # ======================================================== window ===================================================================
+# what a map can be used for: (value, text in the window). 'gamemode' means "another gamemode": its id goes in the box next to it.
+USE_CHOICES = [('auto', 'Automatic (from what the map contains)'), ('bomb', 'Counter-Strike: bomb defusal'), ('hostage', 'Counter-Strike: hostage rescue'),
+               ('vip', 'Counter-Strike: VIP assassination'), ('elim', 'Counter-Strike: team elimination'), ('sandbox', 'Sandbox (free play, no rounds)'),
+               ('gamemode', 'Another gamemode (an addon brings it)…')]
+
+
+def use_label(use):
+    use = use or 'auto'
+    return next((t for v, t in USE_CHOICES if v == use.split(':')[0]), use)
+
+
 def gui(run=True):
     try:
         import tkinter as tk
@@ -323,18 +342,40 @@ def gui(run=True):
             self.wadlabel.grid(row=2, column=1, columnspan=2, sticky='w', padx=6, pady=(6, 0))
             ttk.Button(self.det, text='Add .wad files…', command=self.add_wads).grid(row=2, column=3, sticky='e', pady=(6, 0))
             self.det.columnconfigure(2, weight=1)
+            self.usebox = ttk.LabelFrame(f, text='Use this map as', padding=8)
+            self.usebox.pack(fill='x', pady=(8, 0))
+            self.usevar, self.gmvar = tk.StringVar(), tk.StringVar()
+            self.usecombo = ttk.Combobox(self.usebox, textvariable=self.usevar, state='readonly', width=44)
+            self.usecombo.grid(row=0, column=0, sticky='w')
+            ttk.Label(self.usebox, text='Gamemode id:').grid(row=0, column=1, padx=(12, 4))
+            self.gmentry = ttk.Entry(self.usebox, textvariable=self.gmvar, width=18)
+            self.gmentry.grid(row=0, column=2)
+            self.usehint = ttk.Label(self.usebox, foreground='#555', wraplength=620, justify='left')
+            self.usehint.grid(row=1, column=0, columnspan=3, sticky='w', pady=(6, 0))
+            self.usecombo.bind('<<ComboboxSelected>>', lambda e: self.use_changed())
+            self.gmvar.trace_add('write', lambda *a: self.use_changed())
             self.select_job()
 
         def build_installed(self, f):
             self.nb.add(f, text='  Installed maps & sharing  ')
             self.itree = ttk.Treeview(f, columns=('name', 'mode', 'bots'), show='headings', height=8)
-            for c, t, w in (('name', 'Map', 220), ('mode', 'Game mode', 140), ('bots', 'Bots', 100)):
+            for c, t, w in (('name', 'Map', 220), ('mode', 'Used as', 200), ('bots', 'Bots', 100)):
                 self.itree.heading(c, text=t)
                 self.itree.column(c, width=w)
             self.itree.pack(fill='both', expand=True)
             row = ttk.Frame(f)
             row.pack(fill='x', pady=8)
             ttk.Button(row, text='Remove selected map', command=self.remove_installed).pack(side='left')
+            ttk.Label(row, text='Use as:').pack(side='left', padx=(18, 4))
+            self.iusevar, self.igmvar = tk.StringVar(), tk.StringVar()
+            self.iuse = ttk.Combobox(row, textvariable=self.iusevar, state='readonly', width=36)
+            self.iuse.pack(side='left')
+            self.iuse.bind('<<ComboboxSelected>>', lambda e: self.igmentry.configure(state='normal' if self.iuse_value() == 'gamemode' else 'disabled'))
+            ttk.Label(row, text='id:').pack(side='left', padx=(8, 2))
+            self.igmentry = ttk.Entry(row, textvariable=self.igmvar, width=14, state='disabled')
+            self.igmentry.pack(side='left')
+            ttk.Button(row, text='Apply', command=self.apply_installed_use).pack(side='left', padx=6)
+            self.itree.bind('<<TreeviewSelect>>', lambda e: self.fill_iuse())
             self.sharebox = ttk.LabelFrame(f, text='Share this addon', padding=8)
             self.sharebox.pack(fill='x')
             ttk.Label(self.sharebox, text='Download link for the zip (optional, goes in mod_url.txt):').grid(row=0, column=0, sticky='w')
@@ -502,7 +543,7 @@ def gui(run=True):
 
         # ---- maps tab
         def job_row(self, j):
-            kind = j.error or j.info.get('mode', '?')
+            kind = j.error or (j.info.get('mode', '?') if j.use == 'auto' else 'as: ' + j.use.replace('gamemode:', 'gamemode '))
             nav = 'yes: ' + Path(j.nav).name if j.nav else ('no bots (chosen)' if j.nav_decided else 'none found (you will be asked)')
             return (j.name, kind, nav, str(j.bsp))
 
@@ -542,6 +583,7 @@ def gui(run=True):
             self.loading = True
             self.namevar.set(j.name if j else '')
             self.loading = False
+            self.fill_use(j)
             self.navlabel.configure(text=(str(j.nav) if j and j.nav else 'none' + (' (no bots)' if j and j.nav_decided else '')) if j else '')
             if j:
                 want = j.info.get('wads', [])
@@ -553,6 +595,42 @@ def gui(run=True):
                 self.wadlabel.configure(text=txt + ('\nOnly an issue if textures end up flat-coloured: the converter checks.' if missing else ''))
             else:
                 self.wadlabel.configure(text='')
+
+        def fill_use(self, j):
+            """The 'Use this map as' box for the selected map: only what the map can be (it has to contain an objective's entities)."""
+            can = j.info.get('uses', []) if j else []
+            self.use_values = [(v, t) for v, t in USE_CHOICES if v in can or v == 'gamemode']
+            self.loading = True
+            self.usecombo.configure(values=[t for _, t in self.use_values], state='readonly' if j else 'disabled')
+            cur = (j.use if j else 'auto').split(':')[0]
+            self.usevar.set(use_label(cur))
+            self.gmvar.set(j.use.split(':', 1)[1] if j and ':' in j.use else '')
+            self.gmentry.configure(state='normal' if j and cur == 'gamemode' else 'disabled')
+            self.loading = False
+            self.usehint.configure(text=(f'By its entities this map is: {j.info.get("mode", "?")}. ' + self.use_help(cur)) if j else '')
+
+        @staticmethod
+        def use_help(v):
+            return {'auto': 'It plays as that. A map with none of Counter-Strike\'s objectives and spawns becomes a sandbox.',
+                    'bomb': 'Terrorists plant, Counter-Terrorists defuse.', 'hostage': 'Counter-Terrorists rescue the hostages.',
+                    'vip': 'Assassination: protect or kill the VIP.', 'elim': 'Rounds are won by killing the other team (no objective).',
+                    'sandbox': 'No rounds, no score: respawn, free buying and a pile of commands (/help).',
+                    'gamemode': 'The id of a gamemode folder (gamemodes/<id>/) that your addon brings along.'}.get(v, '')
+
+        def use_changed(self):
+            j = self.cur()
+            if not j or getattr(self, 'loading', False):
+                return
+            text = self.usevar.get()
+            v = next((v for v, t in self.use_values if t == text), 'auto')
+            if v == 'gamemode':
+                gid = ''.join(c for c in self.gmvar.get().strip().lower() if c.isalnum() or c in '-_')
+                j.use = f'gamemode:{gid}' if gid else 'auto'
+            else:
+                j.use = v
+            self.gmentry.configure(state='normal' if v == 'gamemode' else 'disabled')
+            self.usehint.configure(text=f'By its entities this map is: {j.info.get("mode", "?")}. ' + self.use_help(v))
+            self.tree.item(j.iid, values=self.job_row(j))
 
         def rename_job(self):
             j = self.cur()
@@ -699,7 +777,54 @@ def gui(run=True):
             if self.mod:
                 for n in self.mod.maps:
                     i = core.map_info(self.mod.path, n)
-                    self.itree.insert('', 'end', values=(n, i.get('mode', '?'), 'yes' if i.get('bots') else 'no'))
+                    self.itree.insert('', 'end', values=(n, core.describe_use(i), 'yes' if i.get('bots') else 'no'))
+            self.fill_iuse()
+
+        def iuse_value(self):
+            return next((v for v, t in getattr(self, 'iuse_values', []) if t == self.iusevar.get()), 'auto')
+
+        def fill_iuse(self):
+            """The 'Use as' box of the Installed tab: what the selected installed map can be used as."""
+            sel = self.itree.selection()
+            if not sel or not self.mod:
+                self.iuse.configure(values=[], state='disabled')
+                self.iusevar.set('')
+                return
+            name = str(self.itree.item(sel[0])['values'][0])
+            i = core.map_info(self.mod.path, name)
+            can = i.get('uses') or [i.get('mode', ''), 'elim', 'sandbox']
+            self.iuse_values = [(v, t) for v, t in USE_CHOICES if v in can or v == 'gamemode']
+            self.iuse.configure(values=[t for _, t in self.iuse_values], state='readonly')
+            if i.get('gamemode') and i['gamemode'] != 'sandbox':
+                self.iusevar.set(use_label('gamemode'))
+                self.igmvar.set(i['gamemode'])
+                self.igmentry.configure(state='normal')
+            else:
+                cur = 'sandbox' if i.get('mode') == 'sandbox' else i.get('mode', 'elim')
+                self.iusevar.set(use_label(cur))
+                self.igmentry.configure(state='disabled')
+
+        def apply_installed_use(self):
+            sel = self.itree.selection()
+            if not sel or not self.mod:
+                return
+            name, v = str(self.itree.item(sel[0])['values'][0]), self.iuse_value()
+            if v == 'gamemode':
+                gid = ''.join(c for c in self.igmvar.get().strip().lower() if c.isalnum() or c in '-_')
+                if not gid:
+                    messagebox.showinfo(APP, 'Type the id of the gamemode (the name of its gamemodes/<id> folder).')
+                    return
+                v = f'gamemode:{gid}'
+            elif v == 'auto':
+                messagebox.showinfo(APP, 'Pick what the map should be used for.')
+                return
+            try:
+                mode, gm = core.set_map_use(self.mod.path, name, v)
+            except (ConvertError, OSError) as e:
+                messagebox.showerror(APP, str(e))
+                return
+            self.log(f'{name}: now used as {mode}' + (f' (gamemode {gm})' if gm else ''), 'ok')
+            self.fill_installed()
 
         def remove_installed(self):
             sel = self.itree.selection()

@@ -177,6 +177,7 @@ function H.authority(dt)
         authorityTick()
         timers.hb = timers.hb + dt
         if timers.hb >= 2 then timers.hb = 0 broadcastG() end
+        GM.beat(dt)
     end
 
 end
@@ -260,10 +261,16 @@ function H.createRadar()
     end
 end
 function H.radar(place)
+    if BSP.mode ~= 'bomb' and V.siteLabels then             -- (the gamemode was switched away from bomb defusal)
+        for _, name in ipairs({ 'A', 'B' }) do setProperty('csMMT' .. name .. '.visible', false) end
+        V.siteLabels = nil
+    end
     if BSP.mode == 'bomb' then
         for _, name in ipairs({ 'A', 'B' }) do
             local sx, sy = BSP.siteGoal(name)
             if sx then
+                V.siteLabels = true
+                setProperty('csMMT' .. name .. '.visible', true)
                 local out = place('csMMT' .. name, sx, sy, 10, 12)
                 setProperty('csMMT' .. name .. '.y', getProperty('csMMT' .. name .. '.y') - 7)       -- (text boxes are taller than they are wide)
                 setProperty('csMMT' .. name .. '.alpha', out and 0.7 or 1)

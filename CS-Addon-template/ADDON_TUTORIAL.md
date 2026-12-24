@@ -114,10 +114,13 @@ This port is a GoldSrc engine port with Counter-Strike running on top of it, so 
   of both is treated as a CS map. Any other map (a Half-Life deathmatch map, a mod with its own entity names like `info_player_coop`
   or `info_player_teamspawn`) has all of its spawn points shared out between the two teams. A map with no spawn entity at all still
   works: the game looks for floor near the middle of the map and spawns you there.
-- **Game mode** is read from the entities: bomb targets = bomb, hostages / rescue zones = hostage rescue, a CS-style set of spawns or a
-  buy zone = team elimination, anything else = **sandbox**: no objective, no round clock, you can buy anywhere, and a round restarts
-  once everybody is dead (or, with two or more players, when one is left). Edit `@mode` at the bottom of `world.txt` to change it
-  (`bomb`, `hostage`, `elim`, `sandbox`).
+- **What the map is used for** is read from the entities: bomb targets = bomb defusal, hostages / rescue zones = hostage rescue, a
+  CS-style set of spawns or a buy zone = team elimination, anything else = **sandbox**: no rounds, no score, you respawn a moment after
+  you die, you can buy anywhere for free and there are plenty of commands (`/help`). You choose it yourself in GoldSrc Studio: under
+  the map list, "Use this map as" (or `--use bomb|hostage|vip|elim|sandbox|gamemode:<id>` on the command line), and for a map that is
+  already installed, "Use as" on the Installed tab (`studio.py map use my_map sandbox`). A map can only be used as an objective it
+  contains (a bomb defusal map needs bomb sites); elimination and sandbox work on any map. Players can also switch while playing with
+  `/gamemode sandbox` or `/gamemode counter-strike` (the host, in an online room).
 
 ## 5. What the converter handles
 

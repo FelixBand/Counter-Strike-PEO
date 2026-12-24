@@ -46,7 +46,15 @@ function setText(tag, text)                      -- text rendering is costly: on
     end
 end
 
+-- the HUD objects made so far: while a gamemode is being switched (GM.switching) making one again is skipped
+MADE = {}
+local function again(tag)
+    if MADE[tag] and GM.switching then return true end
+    MADE[tag] = true
+end
+
 function mkRect(tag, x, y, w, h, color, alpha, cam)
+    if again(tag) then return end
     makeLuaSprite(tag, '', x, y)
     makeGraphic(tag, w, h, color)
     setObjectCamera(tag, cam or 'other')
@@ -55,6 +63,7 @@ function mkRect(tag, x, y, w, h, color, alpha, cam)
 end
 
 function mkCircle(tag, r)
+    if again(tag) then return end
     makeLuaSprite(tag, '', -500, -500)
     makeGraphic(tag, r * 2, r * 2, 'FFFFFF')
     if type(_G.arenaCircle) == 'function' then arenaCircle(tag, r) end
@@ -63,6 +72,7 @@ function mkCircle(tag, r)
 end
 
 function mkText(tag, text, x, y, w, size, color, align)
+    if again(tag) then return end
     makeLuaText(tag, text, w, x, y)
     setTextSize(tag, size)
     setTextColor(tag, color or 'FFFFFF')

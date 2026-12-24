@@ -6,7 +6,17 @@ for k, v in pairs(H) do CS[k] = v end
 
 function H.init()
     if CS.init then CS.init() end
+    SB.prevCheats = CHEATS.on
     CHEATS.on = true                                       -- this is a sandbox: cheats are on (the host can still turn them off)
+end
+
+-- leaving (/gamemode): the rules, speeds and cheats go back to normal
+function H.shutdown()
+    cvarDefaults()
+    CHEATS.notarget, CHEATS.botNoShoot, CHEATS.noclip, CHEATS.god = nil, nil, false, false
+    CHEATS.on = SB.prevCheats or false
+    V.showpos = nil
+    setText('sbInfo', '')
 end
 
 function H.mapLoaded()
@@ -58,6 +68,7 @@ function H.authority(dt)
     if timers.sbhb >= 2 then
         timers.sbhb = 0
         broadcastG()
+        GM.beat(2)
         net('V|' .. cvarServerList())                      -- the room's settings (also for whoever came in late)
     end
 end

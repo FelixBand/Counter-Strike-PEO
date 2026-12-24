@@ -11,7 +11,7 @@ function onMessageCharPlay(sid, message)
     if sid ~= meSid then
         local body = string.sub(first, #PREFIX + 1)
         if RP.rec then RP.tap(sid, body) end
-        GM.net(sid, body)
+        if string.sub(body, 1, 3) == 'GM|' then GM.netSwitch(sid, string.sub(body, 4)) else GM.net(sid, body) end
     end
     return FUNCTION_STOP
 end
