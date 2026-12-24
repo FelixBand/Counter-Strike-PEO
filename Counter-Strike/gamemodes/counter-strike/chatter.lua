@@ -75,19 +75,21 @@ local function hasFile(path)
 end
 
 -- a line of a bot of `team`: everybody on that team hears it, at the pitch of the speaker, whatever the distance (CBasePlayer::Radio)
-function CH.hear(team, fileIdx, pitch)
+local talking = {}                                  -- sid -> { untilT, team }: the "who is talking" box
+function CH.hear(team, fileIdx, pitch, sid)
     if not me or me.team ~= team or not FILES then return end
     local f = FILES[fileIdx]
     if not f then return end
     local path = 'cstrike/radio/bot/' .. f[1]
     if not hasFile(path) then return end
+    if sid then talking[sid] = { untilT = clock + f[2] / ((pitch or 100) / 100) + 0.15, team = team, t = clock } end
     if type(_G.csSound) == 'function' then csSound(path, 1, 0, (pitch or 100) / 100) else playCsSound(path, 1) end
 end
 
 local function emit(b, fileIdx)
     local pitch = b.ch and b.ch.pitch or 100
     teams[b.team].silence = clock
-    CH.hear(b.team, fileIdx, pitch)
+    CH.hear(b.team, fileIdx, pitch, b.sid)
     if sends and sends() then net(string.format('V|%s|%d|%d', b.sid, fileIdx, pitch)) end
 end
 
@@ -645,6 +647,23 @@ local function planted(b)                                    -- a CT near the pl
     end
 end
 
+-- the box at the bottom right: the names of the teammates whose radio line is playing
+function CH.hud()
+    local list = {}
+    for sid, e in pairs(talking) do
+        if e.untilT < clock then talking[sid] = nil else list[#list + 1] = { sid = sid, e = e } end
+    end
+    table.sort(list, function(a, b) return a.e.t < b.e.t end)
+    for i = 1, 4 do
+        local it = list[i]
+        local s = it and ships[it.sid]
+        setText('csVoice' .. i, s and s.name or '')
+        setProperty('csVoiceBG' .. i .. '.alpha', s and 0.55 or 0)
+        setProperty('csVoiceBar' .. i .. '.alpha', s and 1 or 0)
+        if s then tint('csVoiceBar' .. i, teamColor(it.e.team)) end
+    end
+end
+
 -- ---------- the frame (host) ---------------------------------------------------------------------------------------------------------------
 function CH.tick(dt)
     if not init() or not isBotAuthority() then return end
@@ -705,7 +724,9 @@ function CH.profile(b)                                      -- a voice: a random
         if floor(mask / bit) % 2 == 1 then list[#list + 1] = p end
     end
     if #list == 0 then list = CHATTER_DB.profiles end
-    local p = list[getRandomInt(1, #list)]
+    local p
+    for _, q in ipairs(CHATTER_DB.profiles) do if q[1] == b.name then p = q end end       -- the voice of the name the bot has
+    p = p or list[getRandomInt(1, #list)]
     c.pitch, c.profile = p[2], p[1]
 end
 

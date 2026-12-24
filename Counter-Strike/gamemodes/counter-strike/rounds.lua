@@ -140,8 +140,16 @@ function broadcastBots()
     net('B|' .. (CHEATS.botStop and '1' or '0') .. '|' .. table.concat(records, ';'))
 end
 
-function botName(sid, team)
-    return (team == 1 and 'CT BOT ' or 'T BOT ') .. (sid:match('(%d+)$') or sid)
+function botName(sid, team)                          -- a common name from BotProfile.db (the same on every client, no two bots alike)
+    local n = tonumber(sid:match('(%d+)$'))
+    local list = type(_G.CHATTER_DB) == 'table' and CHATTER_DB.profiles
+    local name
+    if n and list and #list > 0 then
+        name = list[((n * 53) % #list) + 1][1]
+    else
+        name = (team == 1 and 'CT BOT ' or 'T BOT ') .. (sid:match('(%d+)$') or sid)
+    end
+    return name .. ' (Bot)'
 end
 
 function createBot(team)
