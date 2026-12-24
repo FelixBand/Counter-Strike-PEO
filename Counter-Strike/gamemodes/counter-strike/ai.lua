@@ -842,6 +842,7 @@ function AI.planBombT(tm)
     tm.routes = BSP.routes(ref.x, ref.y, ref.jumpZ, tm.plant.x, tm.plant.y, tm.plant.z, 3)
     local otherGoal = { BSP.siteGoal(other) }
     tm.routesOther = BSP.routes(ref.x, ref.y, ref.jumpZ, otherGoal[1], otherGoal[2], otherGoal[3], 2)
+    tm.execAt = AI.rnd(28, 52)                                  -- 'default': seconds of map control before going (also when there is no route)
     if #tm.routes == 0 then
         for _, b in ipairs(bots) do AI.setTask(b, { kind = 'goto', x = tm.plant.x, y = tm.plant.y, z = tm.plant.z }) end
         return
@@ -854,7 +855,6 @@ function AI.planBombT(tm)
     if kind == 'split' and #bots >= 3 then
         for i = #free, max(1, #free - 1), -1 do splitters[free[i]] = true end
     end
-    tm.execAt = AI.rnd(28, 52)                                  -- 'default': seconds of map control before going
     local escorts = {}
     for i, b in ipairs(bots) do
         local route = tm.routes[((i - 1) % #tm.routes) + 1]

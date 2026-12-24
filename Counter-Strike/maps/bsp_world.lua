@@ -7,6 +7,9 @@ local sqrt, cos, sin, tan, floor, max, min, abs, huge = math.sqrt, math.cos, mat
     math.min, math.abs, math.huge
 
 local W = {}
+-- how long the 3D loads take (they are text parsed by the game's script engine, which is slow): logged next to each "3D ..." message
+local osClock = (type(os) == 'table' and os.clock) or function() return 0 end
+local function took(t0, text) return string.format(' [%.1f s, %.1f MB]', osClock() - t0, #(text or '') / 1048576) end
 local name = ctx.map
 
 -- ===== map data ==============================================================================================================
@@ -91,8 +94,17 @@ local models = sec.models                                  -- world first, then 
 local MARGIN = { [0] = 1, [1] = 40, [3] = 24 }
 
 -- hull 0 = a point, 1 = standing player, 3 = ducked player. Coordinates are the hull's centre.
+-- A trace is called thousands of times a second (movement, bots' line of sight, shots), so it builds no tables: the result is one of POOL_N
+-- tables used in turn (the caller reads it before the next few traces; none keeps one longer) and the per-brush result is one scratch table.
+-- Allocating them was about 2 MB of garbage a second: the garbage collector then ran every few seconds and the game stuttered.
+local POOL_N, POOL, pooled = 32, {}, 0
+for i = 1, POOL_N do POOL[i] = { fraction = 1, x = 0, y = 0, z = 0, nx = 0, ny = 0, nz = 0, startsolid = false, allsolid = false } end
+local SCRATCH = { fraction = 1, x = 0, y = 0, z = 0, nx = 0, ny = 0, nz = 0, startsolid = false, allsolid = true }
+
 local function trace(hull, x1, y1, z1, x2, y2, z2, worldOnly, skipGlass)
-    local best = { fraction = 1, x = x2, y = y2, z = z2, nx = 0, ny = 0, nz = 0, startsolid = false, allsolid = false }
+    pooled = pooled % POOL_N + 1
+    local best = POOL[pooled]
+    best.fraction, best.x, best.y, best.z, best.nx, best.ny, best.nz, best.startsolid, best.allsolid, best.brk = 1, x2, y2, z2, 0, 0, 0, false, false, nil
     local lox, hix, loy, hiy, loz, hiz = min(x1, x2), max(x1, x2), min(y1, y2), max(y1, y2), min(z1, z2), max(z1, z2)
     local m = MARGIN[hull] + 24
     T = hull == 0 and drawTree or clipTree
@@ -101,7 +113,8 @@ local function trace(hull, x1, y1, z1, x2, y2, z2, worldOnly, skipGlass)
         if i == 1 or (not r.broken and not (skipGlass and r.glass) and hix > r[5] - m and lox < r[8] + m and hiy > r[6] - m and loy < r[9] + m and hiz > r[7] - 48
                 and loz < r[10] + 48) then
             head = r[hull + 1]
-            tr = { fraction = 1, x = x2, y = y2, z = z2, nx = 0, ny = 0, nz = 0, startsolid = false, allsolid = true }
+            tr = SCRATCH
+            tr.fraction, tr.x, tr.y, tr.z, tr.nx, tr.ny, tr.nz, tr.startsolid, tr.allsolid = 1, x2, y2, z2, 0, 0, 0, false, true
             check(head, 0, 1, x1, y1, z1, x2, y2, z2)
             if tr.startsolid then best.startsolid = true end
             if tr.allsolid then
@@ -122,7 +135,8 @@ local function trace(hull, x1, y1, z1, x2, y2, z2, worldOnly, skipGlass)
             local cx, cy, cz, cr, sr, tx, ty = d.cx, d.cy, d.cz, d.cr, d.sr, d.tx, d.ty
             local ax, ay, bx, by = x1 - cx, y1 - cy, x2 - cx, y2 - cy
             head = d.h[hull + 1]
-            tr = { fraction = 1, x = x2, y = y2, z = z2, nx = 0, ny = 0, nz = 0, startsolid = false, allsolid = true }
+            tr = SCRATCH
+            tr.fraction, tr.x, tr.y, tr.z, tr.nx, tr.ny, tr.nz, tr.startsolid, tr.allsolid = 1, x2, y2, z2, 0, 0, 0, false, true
             check(head, 0, 1, cr * ax + sr * ay + tx, -sr * ax + cr * ay + ty, z1 - cz, cr * bx + sr * by + tx,
                 -sr * bx + cr * by + ty, z2 - cz)
             if tr.startsolid then best.startsolid = true end
@@ -2290,8 +2304,9 @@ function W.createView()
     ]==])
     local meshText = getTextFromFile('maps/' .. name .. '/mesh.txt')
     if type(w3Init) ~= 'function' then return 'the 3D setup script did not run' end
+    local t0 = osClock()
     local result = w3Init(name, meshText)
-    debugPrint('3D view: ' .. tostring(result))
+    debugPrint('3D view: ' .. tostring(result) .. took(t0, meshText))
     if type(result) == 'string' and string.sub(result, 1, 2) == 'ok' then
         W.doors.drawAll()
         for _, b in ipairs(B.list) do W.gibs.load(b.material) end       -- now, not at the first break
@@ -2317,8 +2332,9 @@ function W.vmLoad(slot)                                     -- false when this w
         vmLoaded[slot] = false
         return false
     end
-    local r = w3VMLoad(slot, getTextFromFile(file), 'cstrike/generated/models/v3d_' .. key)
-    debugPrint('3D view model ' .. key .. ': ' .. tostring(r))
+    local text, t0 = getTextFromFile(file), osClock()
+    local r = w3VMLoad(slot, text, 'cstrike/generated/models/v3d_' .. key)
+    debugPrint('3D view model ' .. key .. ': ' .. tostring(r) .. took(t0, text))
     vmLoaded[slot] = type(r) == 'string' and string.sub(r, 1, 2) == 'ok'
     return vmLoaded[slot]
 end
@@ -2365,15 +2381,17 @@ local function loadModels()
     end
     do
         for team, key in pairs({ [0] = 't', [1] = 'ct' }) do
-            local r = w3ModelsLoad(team, getTextFromFile('models/players3d/' .. key .. '.txt'), 'cstrike/generated/models/' .. key)
-            debugPrint('3D models ' .. key .. ': ' .. tostring(r))
+            local text, t0 = getTextFromFile('models/players3d/' .. key .. '.txt'), osClock()
+            local r = w3ModelsLoad(team, text, 'cstrike/generated/models/' .. key)
+            debugPrint('3D models ' .. key .. ': ' .. tostring(r) .. took(t0, text))
             if type(r) ~= 'string' or string.sub(r, 1, 2) ~= 'ok' then modelsError = 'could not load 3D models: ' .. tostring(r) return modelsError end
             if (tonumber(string.match(r, 'ok (%d+)')) or 0) < PLAYER_POSES + 1 then playerBlends = false end    -- no in-between poses baked
         end
         if checkFileExists('models/weapons3d/p_weapons.txt') and checkFileExists('models/weapons3d/hands_t.txt') and checkFileExists('models/weapons3d/hands_ct.txt') then
+            local t0 = osClock()
             local r = w3WeaponsLoad(getTextFromFile('models/weapons3d/p_weapons.txt'), 'cstrike/generated/models/p_weapons',
                                     getTextFromFile('models/weapons3d/hands_t.txt'), getTextFromFile('models/weapons3d/hands_ct.txt'))
-            debugPrint('3D weapons: ' .. tostring(r))
+            debugPrint('3D weapons: ' .. tostring(r) .. took(t0))
             weaponsOk = type(r) == 'string' and string.sub(r, 1, 2) == 'ok'
         end
     end
@@ -2382,8 +2400,9 @@ local function loadModels()
         for skin = 0, 1 do
             local key = 'h' .. skin
             if checkFileExists('models/players3d/' .. key .. '.txt') then
-                local r = w3ModelsLoad(2 + skin, getTextFromFile('models/players3d/' .. key .. '.txt'), 'cstrike/generated/models/' .. key)
-                debugPrint('3D models ' .. key .. ': ' .. tostring(r))
+                local text, t0 = getTextFromFile('models/players3d/' .. key .. '.txt'), osClock()
+                local r = w3ModelsLoad(2 + skin, text, 'cstrike/generated/models/' .. key)
+                debugPrint('3D models ' .. key .. ': ' .. tostring(r) .. took(t0, text))
                 if type(r) == 'string' and string.sub(r, 1, 2) == 'ok' then
                     hostagesOk = true
                     if (tonumber(string.match(r, 'ok (%d+)')) or 0) < HOSTAGE_POSES + 1 then hostageBlends = false end
@@ -2395,8 +2414,9 @@ local function loadModels()
         bombLoaded = true
         for slot, key in pairs({ [4] = 'c4', [5] = 'pack' }) do
             if checkFileExists('models/players3d/' .. key .. '.txt') then
-                local r = w3ModelsLoad(slot, getTextFromFile('models/players3d/' .. key .. '.txt'), 'cstrike/generated/models/' .. key)
-                debugPrint('3D models ' .. key .. ': ' .. tostring(r))
+                local text, t0 = getTextFromFile('models/players3d/' .. key .. '.txt'), osClock()
+                local r = w3ModelsLoad(slot, text, 'cstrike/generated/models/' .. key)
+                debugPrint('3D models ' .. key .. ': ' .. tostring(r) .. took(t0, text))
                 if type(r) == 'string' and string.sub(r, 1, 2) == 'ok' then bombModels = (bombModels or 0) + 1 end
             end
         end
@@ -2405,8 +2425,9 @@ local function loadModels()
         nadeLoaded = true
         for slot, key in pairs({ [6] = 'he', [7] = 'flash', [8] = 'smoke' }) do
             if checkFileExists('models/players3d/' .. key .. '.txt') then
-                local r = w3ModelsLoad(slot, getTextFromFile('models/players3d/' .. key .. '.txt'), 'cstrike/generated/models/' .. key)
-                debugPrint('3D models ' .. key .. ': ' .. tostring(r))
+                local text, t0 = getTextFromFile('models/players3d/' .. key .. '.txt'), osClock()
+                local r = w3ModelsLoad(slot, text, 'cstrike/generated/models/' .. key)
+                debugPrint('3D models ' .. key .. ': ' .. tostring(r) .. took(t0, text))
                 if type(r) == 'string' and string.sub(r, 1, 2) == 'ok' then nadeModels[slot] = true end
             end
         end

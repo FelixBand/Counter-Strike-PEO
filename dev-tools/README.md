@@ -130,6 +130,16 @@ few seconds, so players who join later follow.
 
 A new gamemode can start the same way: copy `gamemodes/sandbox/`, keep the module list, and change the rules.
 
+## Performance notes
+
+- **No garbage in hot paths.** Lua's garbage collector pauses the game when it runs, and it runs when the heap has doubled, so anything that
+  builds tables every frame shows up as a stutter every few seconds. `BSP.trace` (movement, bots' line of sight, shots: ~2,400 calls a
+  second) used to build two tables per call (about 2 MB of garbage a second, a collection every ~6-9 s); it now hands out the result from a
+  ring of 32 tables. **A trace result is only valid until 32 more traces: read what you need from it straight away, do not store it.**
+- **Loading.** Maps and models are text that the game's script engine parses: `models/players3d/t.txt` and `ct.txt` are about 19-20 MB each
+  and are parsed on every map load; a map's `mesh.txt` is 1-7 MB; each first-person weapon model (1-3 MB) is parsed the first time that
+  weapon is used. The console log shows how long each step took (`3D models t: ok 18 [12.3 s, 19.5 MB]`).
+
 ## 3D player models (groundwork)
 
     python dev-tools/bake_meshes.py
