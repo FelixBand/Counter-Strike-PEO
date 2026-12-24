@@ -1,0 +1,11 @@
+{
+ "name": "A template GoldSrc Port mod.",
+ "description": "An awesome mod for the GoldSrc Port for Psych Online.",
+ "restart": false,
+ "runsGlobally": true,
+ "color": [
+  255,
+  120,
+  40
+ ]
+}
