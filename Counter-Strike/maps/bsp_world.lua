@@ -514,9 +514,9 @@ function W.shoot(x, y, z, dx, dy, slope, flat, damage)
         local rem = flat - used
         if rem <= 0 then return flat end
         local t = trace(0, x, y, z, x + dx * rem, y + dy * rem, z + slope * rem)
-        local dist = used + rem * t.fraction
-        if not t.brk or not damage or damage <= 0 or not B.hurt(t.brk, damage, ox, oy, oz) then return dist end
-        x, y, z, used = t.x, t.y, t.z, dist
+        local dist, brk, hx, hy, hz = used + rem * t.fraction, t.brk, t.x, t.y, t.z      -- B.hurt traces again (the debris): read t first
+        if not brk or not damage or damage <= 0 or not B.hurt(brk, damage, ox, oy, oz) then return dist end
+        x, y, z, used = hx, hy, hz, dist
     end
     return used
 end
@@ -2452,19 +2452,27 @@ function W.blends() return not loadModels() and playerBlends end
 function W.hostageBlends() return not loadModels() and hostagesOk and hostageBlends end
 
 -- weapon: zero-based index into the 28 visible p_ weapon models
+local bodyShown = {}              -- slot -> whether its body is on screen; hiding one that is hidden already is a call for nothing
 function W.soldier(slot, team, legs, torso, aimYaw, legYaw, dz, x, y, z, camX, camY, pitch, weapon)
     if loadModels() then return end
+    bodyShown[slot] = true
     w3Body('P' .. slot, team, legs, torso, x, y, z, dz, legYaw, aimYaw, pitch or 0, (weaponsOk and weapon) or -1)
 end
 
 -- a hostage is only ever a 3D model (poses 0-5 crouching, 6-9 standing, 10-17 walking). Returns false when the models are not there.
 function W.hostage(slot, skin, pose, yaw, x, y, z)
     if loadModels() or not hostagesOk then return false end
+    bodyShown[slot] = true
     w3Body('P' .. slot, 2 + skin, -1, pose, x, y, z, 0, yaw, yaw, 0, -1)
     return true
 end
 
-function W.hideSoldier(slot) if modelsLoaded then w3BodyHide('P' .. slot) end end
+function W.hideSoldier(slot)
+    if modelsLoaded and bodyShown[slot] ~= false then
+        bodyShown[slot] = false
+        w3BodyHide('P' .. slot)
+    end
+end
 function W.hideSlots(a, b) for i = a, b do W.hideSoldier(i) end end
 
 function W.tracer(slot, x1, y1, z1, x2, y2, z2, camX, camY, camZ)

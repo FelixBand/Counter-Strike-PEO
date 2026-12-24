@@ -1,6 +1,80 @@
 -- (engine/gamemode split) shared-state module: its top-level names are real globals, loaded by scripts/counter-strike.lua.
 local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
 
+-- ===== calls into the host engine ==========================================================================================
+-- setProperty reaches into the host engine: the path is looked up by name and the value is boxed, which costs time and makes garbage there too.
+-- The HUD sets the same values every frame (in play 95 % of the ~55 calls a frame change nothing), so only a changed value goes through.
+-- Only this script's own objects (tags starting cs or bl) are cached, and an object's entries are dropped whenever something other than
+-- setProperty can change it: it is made again, resized, ... and the whole cache when the window is resized (the host script that handles
+-- that moves and scales csWater, csShade, csWhite, csScope and its bars by itself, so their position and size are never cached).
+local rawSetProperty, rawUpdateHitbox, rawGetColorFromHex = setProperty, updateHitbox, getColorFromHex
+local propLast, propInfo, tagKeys, tagDirty = {}, {}, {}, {}
+local HOST_MOVES = { csWater = true, csShade = true, csWhite = true, csScope = true, csScopeBarT = true, csScopeBarB = true, csScopeBarL = true,
+    csScopeBarR = true }
+local STEADY = { visible = true, alpha = true, color = true, angle = true }
+
+local function propTag(key)                   -- the object a key belongs to, and whether this key may be cached
+    local info = propInfo[key]
+    if info == nil then
+        local dot = string.find(key, '.', 1, true)
+        local tag = dot and string.sub(key, 1, dot - 1) or key
+        local lead = string.sub(tag, 1, 2)
+        local cache = dot and (lead == 'cs' or lead == 'bl') and not (HOST_MOVES[tag] and not STEADY[string.sub(key, dot + 1)])
+        if cache then
+            local list = tagKeys[tag]
+            if not list then list = {} tagKeys[tag] = list end
+            list[#list + 1] = key
+        end
+        info = { tag, cache or false }
+        propInfo[key] = info
+    end
+    return info[1], info[2]
+end
+
+function propCacheForget(tag)                 -- something changed this object behind setProperty's back
+    local list = tagKeys[tag]
+    if list then for i = 1, #list do propLast[list[i]] = nil end end
+    tagDirty[tag] = true
+end
+
+function propCacheClear()
+    propLast, tagDirty = {}, {}
+end
+
+function setProperty(key, value)
+    local tag, cache = propTag(key)
+    if cache then
+        if propLast[key] == value and type(value) ~= 'table' then return end
+        propLast[key] = value
+    end
+    tagDirty[tag] = true
+    return rawSetProperty(key, value)
+end
+
+function updateHitbox(tag)                    -- only when something moved or resized the object since the last time
+    if tagDirty[tag] == false then return end
+    tagDirty[tag] = false
+    return rawUpdateHitbox(tag)
+end
+
+for _, name in ipairs({ 'makeLuaSprite', 'makeGraphic', 'makeLuaText', 'makeAnimatedLuaSprite', 'loadGraphic', 'setGraphicSize', 'scaleObject',
+        'screenCenter', 'removeLuaSprite', 'removeLuaText' }) do
+    local raw = _G[name]
+    if type(raw) == 'function' then
+        _G[name] = function(tag, ...)
+            if type(tag) == 'string' then propCacheForget(tag) end
+            return raw(tag, ...)
+        end
+    end
+end
+
+local colorOf = {}                            -- a colour from its hex text never changes
+function getColorFromHex(hex)
+    local c = colorOf[hex]
+    if c == nil then c = rawGetColorFromHex(hex) colorOf[hex] = c end
+    return c
+end
+
 -- ===== helpers ==============================================================================================================
 function inRoom()
     return type(_G.isRoomConnected) == 'function' and type(_G.getPlayerSelfSID) == 'function' and isRoomConnected()

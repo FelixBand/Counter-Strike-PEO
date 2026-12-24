@@ -157,6 +157,7 @@ function positionCounterStrikeBanner()
 end
 
 function onCounterStrikeResize(width, height, viewOriginX, viewOriginY)
+    propCacheClear()                                        -- the host moved and scaled things itself: nothing cached is safe now
     CS_SCREEN_W = tonumber(width) or VIEW_W
     CS_SCREEN_H = tonumber(height) or VIEW_H
 

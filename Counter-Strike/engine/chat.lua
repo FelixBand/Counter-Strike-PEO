@@ -161,7 +161,7 @@ end
 
 function keepMusicGoing(dt)
     timers.music = (timers.music or 0) + dt
-    if timers.music < 1 then return end
+    if timers.music < 5 then return end                      -- (each run parses a script in the host engine: no need for it every second)
     timers.music = 0
     if ENDING then return end
     runHaxeCode(KEEP_MUSIC_ENDLESS)
