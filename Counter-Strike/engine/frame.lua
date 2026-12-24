@@ -494,7 +494,11 @@ function V.drawMap()
         end
     end
 
-    setProperty('csScope.visible', zoom > 0)
+    local showScopeOverlay = zoom > 0
+    for _, csBar in ipairs({'csScopeBarT', 'csScopeBarB', 'csScopeBarL', 'csScopeBarR'}) do
+        setProperty(csBar .. '.visible', showScopeOverlay)
+    end
+    setProperty('csScope.visible', showScopeOverlay)
     local shade = ct.alive and (mine and V.dmg * 0.45 or 0) or 0.45
     setProperty('csShade.color', ct.alive and getColorFromHex('C00000') or getColorFromHex('000000'))
     setProperty('csShade.alpha', shade)
@@ -848,6 +852,14 @@ function onMessageEndSong()          -- the room is ending the song (everybody f
 end
 
 function onDestroy()
+    -- Unregister the window-resize listener so it cannot retain this PlayState after leaving the song.
+    runHaxeCode([==[
+        var csResizeHandler = game.variables.get('csOverlayResizeHandler');
+        if (csResizeHandler != null) {
+            FlxG.signals.gameResized.remove(csResizeHandler);
+            game.variables.remove('csOverlayResizeHandler');
+        }
+    ]==])
     if type(_G.csMouseBack) == 'function' then pcall(csMouseBack) end
 end
 

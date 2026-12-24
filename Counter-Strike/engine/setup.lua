@@ -140,6 +140,110 @@ function onCreatePost()
     setProperty('dad.visible', false)
     setProperty('gf.visible', false)
     runHaxeCode('game.camGame.target = null; game.camGame.followLerp = 0; FlxG.mouse.visible = false;')
+    -- Keep camOther expanded to the physical display whenever Flixel reports a window resize.
+    -- gameResized fires after FlxG's scale mode and camera sizes have been recalculated.
+    runHaxeCode([==[
+        // Remove a stale listener first (for example after a script reload).
+        var csOldOverlayResizeHandler = game.variables.get('csOverlayResizeHandler');
+        if (csOldOverlayResizeHandler != null)
+            FlxG.signals.gameResized.remove(csOldOverlayResizeHandler);
+
+        // The overlay graphics are created just below at the initial dimensions. Keep those as
+        // the scale baseline so later resize events do not generate new BitmapData every time.
+        var csOverlayBaseW = 0;
+        var csOverlayBaseH = 0;
+        var csOverlayResizeHandler = function(w:Int, h:Int):Void {
+            var csScaleX = FlxG.scaleMode.scale.x;
+            var csScaleY = FlxG.scaleMode.scale.y;
+            if (csScaleX <= 0) csScaleX = 1;
+            if (csScaleY <= 0) csScaleY = 1;
+
+            var csViewW = Std.int(Math.ceil(w / csScaleX));
+            var csViewH = Std.int(Math.ceil(h / csScaleY));
+            if (csViewW <= 0 || csViewH <= 0) return;
+
+            var csOffsetX = FlxG.scaleMode.offset.x / csScaleX;
+            var csOffsetY = FlxG.scaleMode.offset.y / csScaleY;
+            var csOverlayX = -csOffsetX;
+            var csOverlayY = -csOffsetY;
+
+            game.camOther.setSize(csViewW, csViewH);
+            game.camOther.setPosition(csOverlayX, csOverlayY);
+            game.camOther.scroll.set(csOverlayX, csOverlayY);
+
+            if (csOverlayBaseW <= 0 || csOverlayBaseH <= 0) {
+                csOverlayBaseW = csViewW;
+                csOverlayBaseH = csViewH;
+            }
+            var csOverlayScaleX = csViewW / csOverlayBaseW;
+            var csOverlayScaleY = csViewH / csOverlayBaseH;
+
+            // Scale the plain-color overlays instead of recreating their bitmaps on each resize.
+            var csWaterSprite = game.modchartSprites.get('csWater');
+            if (csWaterSprite != null) {
+                csWaterSprite.scale.set(csOverlayScaleX, csOverlayScaleY);
+                csWaterSprite.updateHitbox();
+                csWaterSprite.setPosition(csOverlayX, csOverlayY);
+            }
+            var csShadeSprite = game.modchartSprites.get('csShade');
+            if (csShadeSprite != null) {
+                csShadeSprite.scale.set(csOverlayScaleX, csOverlayScaleY);
+                csShadeSprite.updateHitbox();
+                csShadeSprite.setPosition(csOverlayX, csOverlayY);
+            }
+            var csWhiteSprite = game.modchartSprites.get('csWhite');
+            if (csWhiteSprite != null) {
+                csWhiteSprite.scale.set(csOverlayScaleX, csOverlayScaleY);
+                csWhiteSprite.updateHitbox();
+                csWhiteSprite.setPosition(csOverlayX, csOverlayY);
+            }
+            var csScopeSprite = game.modchartSprites.get('csScope');
+            if (csScopeSprite != null) {
+                // Keep the scope image centered (rounded so the bars meet it on whole pixels).
+                var csSX = Math.round(csOverlayX + (csViewW - csScopeSprite.width) * 0.5);
+                var csSY = Math.round(csOverlayY + (csViewH - csScopeSprite.height) * 0.5);
+                var csSW = csScopeSprite.width;
+                var csSH = csScopeSprite.height;
+                csScopeSprite.setPosition(csSX, csSY);
+
+                // Stretch a 1x1 black sprite to the rectangle (bx, by, bw, bh).
+                var csPlaceBar = function(name:String, bx:Float, by:Float, bw:Float, bh:Float):Void {
+                    var bar = game.modchartSprites.get(name);
+                    if (bar == null) return;
+                    bar.scale.set(Math.max(bw, 0), Math.max(bh, 0));
+                    bar.updateHitbox();
+                    bar.setPosition(bx, by);
+                };
+
+                var csLeft = csOverlayX - 1;
+                var csTop = csOverlayY - 1;
+                var csRight = csOverlayX + csViewW + 1;
+                var csBottom = csOverlayY + csViewH + 1;
+
+                // Bars overlap the scope image by 1px so there are no hairline seams.
+                // Top/bottom span the full width; left/right only span the scope's height.
+                csPlaceBar('csScopeBarT', csLeft, csTop, csRight - csLeft, (csSY + 1) - csTop);
+                csPlaceBar('csScopeBarB', csLeft, csSY + csSH - 1, csRight - csLeft, csBottom - (csSY + csSH - 1));
+                csPlaceBar('csScopeBarL', csLeft, csSY, (csSX + 1) - csLeft, csSH);
+                csPlaceBar('csScopeBarR', csSX + csSW - 1, csSY, csRight - (csSX + csSW - 1), csSH);
+            }
+
+            game.variables.set('csOverlayW', csViewW);
+            game.variables.set('csOverlayH', csViewH);
+            game.variables.set('csOverlayX', csOverlayX);
+            game.variables.set('csOverlayY', csOverlayY);
+        };
+
+        game.variables.set('csOverlayResizeHandler', csOverlayResizeHandler);
+        FlxG.signals.gameResized.add(csOverlayResizeHandler);
+        // Run once immediately; the actual overlay sprites are made after this Haxe block.
+        csOverlayResizeHandler(FlxG.stage.stageWidth, FlxG.stage.stageHeight);
+    ]==])
+    local OVERLAY_W = tonumber(getVar('csOverlayW')) or VIEW_W
+    local OVERLAY_H = tonumber(getVar('csOverlayH')) or VIEW_H
+    local OVERLAY_X = tonumber(getVar('csOverlayX')) or 0
+    local OVERLAY_Y = tonumber(getVar('csOverlayY')) or 0
+    debugPrint('Counter-Strike overlay viewport: ' .. OVERLAY_W .. 'x' .. OVERLAY_H .. ' (live resize enabled)')
     setProperty('camZooming', false)
     RP.init()                                               -- watching a replay, or recording this match?
     meSid = RP.replay and 'viewer' or (online and getPlayerSelfSID() or 'me')
@@ -149,17 +253,34 @@ function onCreatePost()
     V.shader = ok and err == ''
     V.viewError = not V.shader and tostring(err) or nil
     V.viewInfo = info
-    makeLuaSprite('csWater', '', 0, 0)                      -- the tint under water
-    makeGraphic('csWater', VIEW_W, VIEW_H, 'FFFFFF')
+    makeLuaSprite('csWater', '', OVERLAY_X, OVERLAY_Y)      -- the tint under water; cover the full display
+    makeGraphic('csWater', OVERLAY_W, OVERLAY_H, 'FFFFFF')
     setObjectCamera('csWater', 'other')
     setProperty('csWater.alpha', 0)
     addLuaSprite('csWater', true)
-    makeLuaSprite('csShade', '', 0, 0)
-    makeGraphic('csShade', VIEW_W, VIEW_H, 'FFFFFF')
+    makeLuaSprite('csShade', '', OVERLAY_X, OVERLAY_Y)
+    makeGraphic('csShade', OVERLAY_W, OVERLAY_H, 'FFFFFF')
     setObjectCamera('csShade', 'other')
     setProperty('csShade.alpha', 0)
     addLuaSprite('csShade', true)
+    -- Black beyond the original 16:9 scope artwork fills the wider/taller display.
+    -- Four 1x1 black bars that get stretched around the centered scope image (see the resize handler).
+    -- They must NOT cover the scope's lens, so there is no single full-screen black rectangle.
+    for _, csBar in ipairs({'csScopeBarT', 'csScopeBarB', 'csScopeBarL', 'csScopeBarR'}) do
+        makeLuaSprite(csBar, '', OVERLAY_X, OVERLAY_Y)
+        makeGraphic(csBar, 1, 1, '000000')
+        setObjectCamera(csBar, 'other')
+        setProperty(csBar .. '.visible', false)
+        addLuaSprite(csBar, true)
+    end
     makeLuaSprite('csScope', 'cstrike/generated/fx/scope', 0, 0)
+    setProperty('csScope.x', (OVERLAY_W - getProperty('csScope.width')) / 2 + OVERLAY_X)
+    setProperty('csScope.y', (OVERLAY_H - getProperty('csScope.height')) / 2 + OVERLAY_Y)
+    -- Lay the bars out now that the scope image size is known.
+    runHaxeCode([==[
+        var csLayoutHandler = game.variables.get('csOverlayResizeHandler');
+        if (csLayoutHandler != null) csLayoutHandler(FlxG.stage.stageWidth, FlxG.stage.stageHeight);
+    ]==])
     setObjectCamera('csScope', 'other')
     setProperty('csScope.visible', false)
     addLuaSprite('csScope', true)
@@ -230,7 +351,7 @@ function onCreatePost()
     mkText('csSpecInfo', '', VIEW_W / 2 - 210, VIEW_H - 116, 420, 18, 'FFD060', 'left')
     mkText('csSpecHelp', '', VIEW_W / 2 - 210, VIEW_H - 90, 420, 14, 'DDDDDD', 'center')
     setProperty('csSpecBG.visible', false)
-    mkRect('csWhite', 0, 0, VIEW_W, VIEW_H, 'FFFFFF', 0)
+    mkRect('csWhite', OVERLAY_X, OVERLAY_Y, OVERLAY_W, OVERLAY_H, 'FFFFFF', 0)
     setProperty('csWhite.visible', false)
     mkText('csTarget', '', 0, VIEW_H / 2 + 60, VIEW_W, 16, 'FFFFFF', 'center')
     mkText('csHint', RP.hintText or 'WASD move  SPACE jump  CTRL crouch  SHIFT walk  B buy  R reload  E plant/defuse/use  1-4 or wheel: weapons  Q last  RMB scope/stab/fire-mode  Z scores  TAB chat',
