@@ -271,8 +271,7 @@ function H.radar(place)
             if sx then
                 V.siteLabels = true
                 setProperty('csMMT' .. name .. '.visible', true)
-                local out = place('csMMT' .. name, sx, sy, 10, 12)
-                setProperty('csMMT' .. name .. '.y', getProperty('csMMT' .. name .. '.y') - 7)       -- (text boxes are taller than they are wide)
+                local out = place('csMMT' .. name, sx, sy, 10, 2)
                 setProperty('csMMT' .. name .. '.alpha', out and 0.7 or 1)
             end
         end

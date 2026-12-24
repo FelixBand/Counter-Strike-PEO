@@ -79,6 +79,11 @@ function mkText(tag, text, x, y, w, size, color, align)
     setTextAlignment(tag, align or 'left')
     setTextBorder(tag, 1.5, '000000')
     setObjectCamera(tag, 'other')
+    -- Psych's makeLuaText() defaults to scrollFactor (0, 0). That skips the
+    -- camOther scroll offset, unlike normal sprites, so text drifts when the
+    -- expanded camera is offset for a non-16:9 viewport. Match FlxSprites.
+    setProperty(tag .. '.scrollFactor.x', 1)
+    setProperty(tag .. '.scrollFactor.y', 1)
     addLuaText(tag)
 end
 

@@ -124,6 +124,50 @@ function onCreate()
     setProperty('skipCountdown', true)
 end
 
+-- Keep CS HUD anchors aligned to the expanded camOther viewport. The text
+-- helper above makes FlxText use the same camera scroll coordinates as sprites.
+CS_SCREEN_W, CS_SCREEN_H = VIEW_W, VIEW_H
+function onCounterStrikeResize(width, height)
+    CS_SCREEN_W = tonumber(width) or VIEW_W
+    CS_SCREEN_H = tonumber(height) or VIEW_H
+
+    local centerX = (CS_SCREEN_W - VIEW_W) / 2
+    local centerY = CS_SCREEN_H / 2
+    local function move(tag, x, y)
+        if MADE and MADE[tag] then
+            setProperty(tag .. '.x', x)
+            setProperty(tag .. '.y', y)
+        end
+    end
+
+    -- Centered fields retain their original logical width.
+    move('csPlayers', (CS_SCREEN_W - 600) / 2, 130)
+    move('csScore', centerX, 10)
+    move('csTimer', centerX, CS_SCREEN_H - 62)
+    move('csBanner', centerX, 200)
+    move('csTarget', centerX, centerY + 60)
+    move('csHint', centerX, CS_SCREEN_H - 20)
+    move('csBuyNote', centerX, centerY + 90)
+    move('csBarT', centerX, CS_SCREEN_H - 224)
+
+    -- Right-anchored fields keep their existing right-side inset.
+    move('csFeed', CS_SCREEN_W - 520, 16)
+    move('csAmmo', CS_SCREEN_W - 428, CS_SCREEN_H - 62)
+    move('csMoney', CS_SCREEN_W - 428, CS_SCREEN_H - 100)
+    move('sbInfo', CS_SCREEN_W - 360, 10)
+
+    -- Left-anchored fields stay at x=28 and follow the bottom edge vertically.
+    move('csMy', 28, CS_SCREEN_H - 62)
+    move('csBuyZone', 28, CS_SCREEN_H - 100)
+
+    -- Spectator panel and progress bar remain centred and bottom-anchored.
+    move('csSpecBG', CS_SCREEN_W / 2 - 230, CS_SCREEN_H - 150)
+    move('csSpecName', CS_SCREEN_W / 2 - 210, CS_SCREEN_H - 143)
+    move('csSpecInfo', CS_SCREEN_W / 2 - 210, CS_SCREEN_H - 116)
+    move('csSpecHelp', CS_SCREEN_W / 2 - 210, CS_SCREEN_H - 90)
+    move('csBarBG', CS_SCREEN_W / 2 - 150, CS_SCREEN_H - 200)
+    move('csBar', CS_SCREEN_W / 2 - 150, CS_SCREEN_H - 200)
+end
 -- ===== setup (after the engine objects exist) ===================================================================================
 function onCreatePost()
     if not BSP then
@@ -147,6 +191,7 @@ function onCreatePost()
         var csOldOverlayResizeHandler = game.variables.get('csOverlayResizeHandler');
         if (csOldOverlayResizeHandler != null)
             FlxG.signals.gameResized.remove(csOldOverlayResizeHandler);
+        game.variables.set('csHudReady', false);
 
         // The overlay graphics are created just below at the initial dimensions. Keep those as
         // the scale baseline so later resize events do not generate new BitmapData every time.
@@ -232,6 +277,8 @@ function onCreatePost()
             game.variables.set('csOverlayH', csViewH);
             game.variables.set('csOverlayX', csOverlayX);
             game.variables.set('csOverlayY', csOverlayY);
+            if (game.variables.get('csHudReady') == true)
+                game.callOnLuas('onCounterStrikeResize', [csViewW, csViewH], true);
         };
 
         game.variables.set('csOverlayResizeHandler', csOverlayResizeHandler);
@@ -364,4 +411,6 @@ function onCreatePost()
     end
     sendState()
     broadcastBots()
+    onCounterStrikeResize(tonumber(getVar('csOverlayW')) or VIEW_W, tonumber(getVar('csOverlayH')) or VIEW_H)
+    runHaxeCode("game.variables.set('csHudReady', true);")
 end

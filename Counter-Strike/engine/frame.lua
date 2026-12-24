@@ -592,15 +592,23 @@ function updateRadar()
     setShaderFloatArray('csRadar', 'uA', { ct.x * MMS / BSP.radarW, ct.y * MMS / BSP.radarH, rw * MMS / BSP.radarW, rw * MMS / BSP.radarH })
     setShaderFloatArray('csRadar', 'uB', { -sa, -ca, 0, 0 })
     local cx, cy = MM_X + half, MM_Y + half
-    local function place(tag, wx, wy, size, edge)           -- map position -> circle; past the rim it sticks to the rim
+    local function place(tag, wx, wy, size, edge)           -- map position -> circle; keep the whole marker inside the rim
         local dx, dy = wx - ct.x, wy - ct.y
         local sx, sy = (-dx * sa + dy * ca) * k, (-dx * ca - dy * sa) * k
         local d = sqrt(sx * sx + sy * sy)
-        local lim = half - edge
+        -- Use the marker's actual hitbox. In particular, A/B are FlxText
+        -- fields, not 20px square dots, and their full box must stay inside the circle.
+        local markerW = tonumber(getProperty(tag .. '.width')) or 0
+        local markerH = tonumber(getProperty(tag .. '.height')) or 0
+        if markerW <= 0 then markerW = (size or 0) * 2 end
+        if markerH <= 0 then markerH = (size or 0) * 2 end
+        local halfW, halfH = markerW * 0.5, markerH * 0.5
+        local markerRadius = sqrt(halfW * halfW + halfH * halfH)
+        local lim = max(0, half * 0.985 - markerRadius - (edge or 0))
         local out = d > lim
         if out then sx, sy = sx / d * lim, sy / d * lim end
-        setProperty(tag .. '.x', cx + sx - size)
-        setProperty(tag .. '.y', cy + sy - size)
+        setProperty(tag .. '.x', cx + sx - halfW)
+        setProperty(tag .. '.y', cy + sy - halfH)
         return out
     end
     for _, s in ipairs(order) do
