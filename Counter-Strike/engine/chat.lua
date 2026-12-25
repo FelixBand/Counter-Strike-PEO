@@ -2,7 +2,7 @@
 local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
 
 -- The in-game chat: make it exist (also offline), keep it above the game view, and catch our own /commands.
-COMMANDS = 'help noclip god pos kill restart bot_add bot_kick bot_stop bot_status endround lobby leave sv_cheats sky mouse lightmap exposure bot_difficulty bot_info bot_chatter mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney money give endmatch'
+COMMANDS = 'help noclip god pos kill restart bot_add bot_kick bot_stop bot_status endround lobby leave sv_cheats sky mouse lightmap exposure ambients bot_difficulty bot_info bot_chatter mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney money give endmatch'
 function setupChat()
     addHaxeLibrary('ChatBox', 'online.objects')
     addHaxeLibrary('SideUI', 'online.gui.sidebar')
@@ -69,6 +69,19 @@ function runCommand(text)
         say('GAMEMODE: /gamemode [id]   switch while playing (host): counter-strike, sandbox', 145)
         say('GRAPHICS: /lightmap 0|1  /exposure TEXTURE_GAIN LIGHTMAP_GAIN (default 1.00 1.75)', 145)
         GM.call('help', say)
+    elseif cmd == 'ambients' then
+        if arg == 'retry' then
+            say('retrying ' .. tostring(retryAmbientAudio()) .. ' failed ambient loop(s)')
+            updateDirectionalAudio()
+        end
+        say(ambientAudioReport(), 145)
+        local audioError = getVar('csAudioLastError')
+        local audioStatus = getVar('csAudioLastStatus')
+        if type(audioError) == 'string' and audioError ~= '' then
+            say(audioError, 196)
+        elseif type(audioStatus) == 'string' and audioStatus ~= '' then
+            say(audioStatus, 145)
+        end
     elseif cmd == 'sky' then
         if BSP then BSP.sky(arg == '1') say('sky polygons ' .. (arg == '1' and 'ON' or 'OFF')) end
     elseif cmd == 'mouse' then                              -- debugging: give the pointer back (arrow keys still turn)

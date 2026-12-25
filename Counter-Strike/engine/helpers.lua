@@ -156,16 +156,21 @@ local function removeDirectionalSound(id)
 end
 
 local function startAmbientEmitter(e, lx, ly, angle)
-    if e.id or type(_G.csLoop) ~= 'function' then return end
+    if e.id or e.failed or type(_G.csLoop) ~= 'function' then return end
     local volume, pan = e.gain, 0
     if e.maxDist then
         local inRange
         volume, pan, inRange = directionalAudioMix(e.x, e.y, e.maxDist, e.gain, lx, ly, angle)
         if not inRange then return end
     end
-    directionalSoundId = directionalSoundId + 1
-    e.id = directionalSoundId
-    csLoop(e.id, e.path, volume, pan, e.pitch)
+    local id = directionalSoundId + 1
+    local ok = csLoop(id, e.path, volume, pan, e.pitch)
+    if ok == false then
+        e.failed = true
+        return
+    end
+    directionalSoundId = id
+    e.id = id
     local record = { id = e.id, x = e.x, y = e.y, maxDist = e.maxDist, gain = e.gain, loop = true }
     if not e.maxDist then record.flat = e.gain end
     directionalSounds[#directionalSounds + 1] = record
@@ -194,16 +199,60 @@ end
 
 -- Register a map ambient loop. Positional loops are activated lazily when the listener enters range.
 function playLoop(path, x, y, maxDist, gain, pitch)
-    if type(_G.csLoop) ~= 'function' then return end
     ambientEmitters[#ambientEmitters + 1] = {
         path = path, x = x, y = y, maxDist = maxDist, gain = gain or 1, pitch = pitch or 1
     }
+end
+
+function resetAmbientEmitters()
+    ambientEmitters = {}
+    directionalSoundId = 0
+end
+
+function ambientAudioReport()
+    local registered, playing, failed = #ambientEmitters, 0, 0
+    for i = 1, #ambientEmitters do
+        local e = ambientEmitters[i]
+        if e.id then playing = playing + 1 end
+        if e.failed then failed = failed + 1 end
+    end
+    local mapRows = (BSP and type(BSP.ambients) == 'table') and #BSP.ambients or 0
+    local mapName = tostring(_G.songPath or '?')
+    local callback = type(_G.csLoop) == 'function' and 'yes' or 'no'
+    local directStarted = tonumber(getVar('csAmbientStarted')) or 0
+    if directStarted > 0 then playing = directStarted end
+    return string.format('ambient %s: %d map rows, %d registered, %d started, %d host failures, csLoop %s',
+        mapName, mapRows, registered, playing, failed, callback)
+end
+
+function retryAmbientAudio()
+    local n = 0
+    for i = 1, #ambientEmitters do
+        local e = ambientEmitters[i]
+        if e.failed then e.failed = nil n = n + 1 end
+    end
+    return n
 end
 
 function updateDirectionalAudio()
     if not me then return end
     local lx, ly, angle = audioListener()
     updateAmbientEmitters(lx, ly, angle)
+    if (tonumber(getVar('csAmbientStarted')) or 0) > 0 and type(_G.csAmbientFrame) == 'function' then
+        local count = 0
+        for i = 1, #ambientEmitters do
+            local e = ambientEmitters[i]
+            local volume, pan = e.gain, 0
+            if e.maxDist then
+                local inRange
+                volume, pan, inRange = directionalAudioMix(e.x, e.y, e.maxDist, e.gain, lx, ly, angle)
+                if not inRange then volume, pan = 0, 0 end
+            end
+            count = count + 1
+            audioUpdateParts[count] = tostring(i) .. ',' .. tostring(volume) .. ',' .. tostring(pan)
+        end
+        csAmbientFrame(table.concat(audioUpdateParts, ';', 1, count))
+    end
     if #directionalSounds == 0 or type(_G.csSoundFrame) ~= 'function' then return end
 
     local count = 0

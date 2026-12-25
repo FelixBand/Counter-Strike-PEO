@@ -26,6 +26,7 @@ function AMB.start()
         if line ~= '' then loops[line] = true end
     end
     local n, skipped = 0, 0
+    local ambientPaths = {}
     for _, r in ipairs(BSP.ambients) do
         local x, y, z = tonumber(r[1]) or 0, tonumber(r[2]) or 0, tonumber(r[3]) or 0
         local health, pitch, flags = tonumber(r[4]) or 10, tonumber(r[5]) or 100, tonumber(r[6]) or 0
@@ -43,12 +44,13 @@ function AMB.start()
             if checkFileExists('sounds/' .. path .. '.ogg') then
                 local volume = math.max(0, math.min(1, health / 10))
                 local reach
-                if flags % 2 == 1 then reach = nil                                    -- play everywhere
-                elseif flags % 4 >= 2 then reach = 1000 / 2.0                         -- small radius
-                elseif flags % 8 >= 4 then reach = 1000 / 1.25                        -- medium
-                elseif flags % 16 >= 8 then reach = 1000 / 0.8                        -- large
+                if flags % 2 == 1 then reach = nil
+                elseif flags % 4 >= 2 then reach = 1000 / 2.0
+                elseif flags % 8 >= 4 then reach = 1000 / 1.25
+                elseif flags % 16 >= 8 then reach = 1000 / 0.8
                 else reach = 1000 / 1.25 end
                 playLoop(path, x, y, reach, volume, (pitch > 0 and pitch or 100) / 100)
+                ambientPaths[#ambientPaths + 1] = { path = path, volume = volume, pitch = (pitch > 0 and pitch or 100) / 100 }
                 n = n + 1
             else
                 skipped = skipped + 1
@@ -57,6 +59,21 @@ function AMB.start()
             skipped = skipped + 1
         end
     end
+    if n > 0 and type(_G.runHaxeCode) == 'function' then
+        local haxeLines = { 'var csAmbientVoices:Array<Dynamic> = [];' }
+        for i = 1, #ambientPaths do
+            local a = ambientPaths[i]
+            local path = tostring(a.path):gsub('\\', '\\\\'):gsub('"', '\\\"')
+            haxeLines[#haxeLines + 1] = string.format(
+                'var csAmbient%d = FlxG.sound.play(Paths.sound("%s"), 0.0, true); if (csAmbient%d != null) { csAmbient%d.autoDestroy = false; csAmbient%d.pitch = %.4f; csAmbientVoices.push({ id: %d, sound: csAmbient%d }); }',
+                i, path, i, i, i, a.pitch, i, i
+            )
+        end
+        haxeLines[#haxeLines + 1] = "createCallback('csLoopStopAll', function() { for (record in csAmbientVoices.copy()) try { record.sound.stop(); } catch (e:Dynamic) {} csAmbientVoices = []; });"
+        haxeLines[#haxeLines + 1] = "createCallback('csAmbientFrame', function(updates:String) { for (entry in updates.split(';')) { var fields = entry.split(','); if (fields.length < 3) continue; var id = Std.parseInt(fields[0]); var record = csAmbientVoices[id - 1]; if (record != null && record.sound != null) { record.sound.volume = Std.parseFloat(fields[1]); record.sound.pan = Std.parseFloat(fields[2]); } } });"
+        haxeLines[#haxeLines + 1] = "game.variables.set('csAmbientStarted', csAmbientVoices.length);"
+        runHaxeCode(table.concat(haxeLines, '\n'))
+    end
     AMB.started = true
     debugPrint('ambient sounds: ' .. n .. ' emitters (' .. skipped .. ' skipped) from ' .. #BSP.ambients)
     if n == 0 then debugPrint('ambient sounds: no matching loop assets; re-run dev-tools/bake_sounds.py on cstrike/sound') end
@@ -64,6 +81,8 @@ end
 
 function loadMap()
     local name = _G.songPath
+    if type(resetAmbientEmitters) == 'function' then resetAmbientEmitters() end
+    AMB.started = false
     if type(name) ~= 'string' or not checkFileExists('maps/' .. name .. '/world.txt') then return end
     local chunk, err = loadstring(getTextFromFile('maps/bsp_world.lua'), 'bsp_world')
     if not chunk then debugPrint(tostring(err)) return end

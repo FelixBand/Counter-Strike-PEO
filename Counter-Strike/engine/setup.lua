@@ -133,8 +133,8 @@ function onCreate()
         });
         // mouse wheel ticks since the last frame (up is positive)
         createCallback('csWheel', function() { return FlxG.mouse.wheel; });
-        // Keep sound records in an ID map so each per-frame update is constant-time, not a linear scan.
-        // The small array is retained only for handling recycled FlxSound objects and stopping loops at teardown.
+    ]])
+    runHaxeCode([[
         var csDirectionalSounds:Array<Dynamic> = [];
         var csDirectionalById:Map<Int, Dynamic> = new Map();
         var csRememberDirectionalSound = function(id:Int, snd:Dynamic, loop:Bool):Void {
@@ -156,15 +156,34 @@ function onCreate()
                 }
             } catch (e:Dynamic) {}
         });
+        game.variables.set('csAudioLastStatus', 'no ambient loop has been attempted');
+        game.variables.set('csAudioLastError', '');
         createCallback('csLoop', function(id:Int, path:String, vol:Float, pan:Float, pitch:Float) {
             try {
-                var snd = FlxG.sound.play(Paths.sound(path), vol, true);
-                if (snd != null) {
-                    snd.pan = pan;
-                    snd.pitch = pitch;
-                    csRememberDirectionalSound(id, snd, true);
+                var asset = Paths.sound(path);
+                if (asset == null) {
+                    game.variables.set('csAudioLastError', 'csLoop: Paths.sound returned null for ' + path);
+                    game.variables.set('csAudioLastStatus', 'FAILED');
+                    return false;
                 }
-            } catch (e:Dynamic) {}
+                var snd = FlxG.sound.play(asset, vol, true);
+                if (snd == null) {
+                    game.variables.set('csAudioLastError', 'csLoop: FlxG.sound.play returned null for ' + path);
+                    game.variables.set('csAudioLastStatus', 'FAILED');
+                    return false;
+                }
+                snd.autoDestroy = false;
+                snd.pan = pan;
+                snd.pitch = pitch;
+                csRememberDirectionalSound(id, snd, true);
+                game.variables.set('csAudioLastError', '');
+                game.variables.set('csAudioLastStatus', 'started ' + path + ' (volume ' + Std.string(vol) + ')');
+                return true;
+            } catch (e:Dynamic) {
+                game.variables.set('csAudioLastError', 'csLoop exception for ' + path + ': ' + Std.string(e));
+                game.variables.set('csAudioLastStatus', 'FAILED');
+                return false;
+            }
         });
         createCallback('csLoopStop', function(id:Int) {
             var record = csDirectionalById.get(id);
@@ -181,7 +200,6 @@ function onCreate()
                 csDirectionalSounds.remove(record);
             }
         });
-        // One host callback per frame updates every active sound in one bridge call, using O(1) ID lookup.
         createCallback('csSoundFrame', function(updates:String) {
             var finished:Array<String> = [];
             if (updates == null || updates.length == 0) return "";
