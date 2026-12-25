@@ -215,6 +215,12 @@ function mkText(tag, text, x, y, w, size, color, align)
 end
 
 function tint(tag, hex) setProperty(tag .. '.color', getColorFromHex(hex)) end
+function utf8Length(s)                           -- characters in a UTF-8 string
+    local n = 0
+    for i = 1, #s do if bit.band(s:byte(i), 0xC0) ~= 0x80 then n = n + 1 end end
+    return n
+end
+
 function teamColor(team) return team == 1 and COLOR_CT or COLOR_T end
 function teamName(team) return team == 1 and 'COUNTER-TERRORISTS' or 'TERRORISTS' end
 

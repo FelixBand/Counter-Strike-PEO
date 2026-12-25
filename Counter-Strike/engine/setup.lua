@@ -6,6 +6,7 @@ function onCreate()
     loadMap()
     if not BSP then return end                              -- not a converted map: onCreatePost says so
     addHaxeLibrary('FlxSpriteUtil', 'flixel.util')
+    addHaxeLibrary('FlxTextFormat', 'flixel.text')           -- the coloured names in the kill feed
     if inRoom() then
         online = true
         addHaxeLibrary('GameClient', 'online')

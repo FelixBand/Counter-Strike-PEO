@@ -18,7 +18,7 @@ function sendState()
         floor(me.x), floor(me.y), me.ang, floor(max(0, me.hp)), me.alive and 1 or 0, me.weapon, me.team,
         me.kills, me.deaths, floor(me.jumpZ), me.duck and 1 or 0, me.reloadUntil > clock and 1 or 0,
         V.pitch or 0, me.eye or EYE_STAND, V.zoom or 0, a.clip or 0, a.reserve or 0,
-        anim.action or 'idle', anim.elapsed or 0))
+        anim.action or 'idle', anim.elapsed or 0) .. '|' .. (game.round or 0))     -- (the round: a late packet of the last round must not kill the respawned)
 end
 
 function spawnShip(s, index)                      -- put one ship on its team's spawn number `index`
@@ -139,7 +139,7 @@ function broadcastBots()
                 s.kills, s.deaths, floor(s.jumpZ), s.duck and 1 or 0, floor(max(0, s.armor)), floor(s.zoom or 0))
         end
     end
-    net('B|' .. (CHEATS.botStop and '1' or '0') .. '|' .. table.concat(records, ';'))
+    net('B|' .. (CHEATS.botStop and '1' or '0') .. ':' .. (game.round or 0) .. '|' .. table.concat(records, ';'))
 end
 
 function botName(sid, team)                          -- a common name from BotProfile.db (the same on every client, no two bots alike)

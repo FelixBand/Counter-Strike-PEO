@@ -4,8 +4,9 @@ local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, 
 -- ===== networking ===========================================================================================================
 function applyBotSnapshot(sid, rest)
     if sid ~= authoritySid() then return end
-    local stopped, records = rest:match('^(%d)|(.*)$')
+    local stopped, rnd, records = rest:match('^(%d):?(%d*)|(.*)$')
     if not stopped then return end
+    if rnd ~= '' and tonumber(rnd) < (game.round or 0) then return end      -- a snapshot of the round before: its bots are dead, ours just respawned
     CHEATS.botStop = stopped == '1'
     local present = {}
     for record in string.gmatch(records, '[^;]+') do
@@ -91,6 +92,8 @@ function handleNet(sid, body)
         local team = knownSide(sid) or tonumber(v[7])
         local s = ensureRemote(sid, team)
         s.lastSeen = clock
+        local theirRound = tonumber(v[20])
+        if theirRound and theirRound < (game.round or 0) then return end       -- sent before they reached this round: dead, as in the last one
         local x, y = tonumber(v[1]), tonumber(v[2])
         if not (x and y) then return end
         local z = tonumber(v[10]) or 0

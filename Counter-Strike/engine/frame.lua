@@ -491,14 +491,12 @@ function V.drawMap()
                 V.waterHex = hex
                 setProperty('csWater.color', getColorFromHex(hex))
                 BSP.clearColor(fr * 65536 + fg * 256 + fb)
-                BSP.skyBox(false)                                 -- (the engine fogs everything with the water's colour; the sky is not seen)
             end
             setProperty('csWater.alpha', min(0.7, 1 - math.exp(-dens * 400)))
         elseif V.waterHex then
             V.waterHex = nil
             setProperty('csWater.alpha', 0)
             BSP.clearColor(0x96B0CD)                         -- the sky colour of the map (bsp2port.py SKY_COLOR)
-            BSP.skyBox(true)
         end
     end
 
@@ -757,9 +755,24 @@ function updateHud(dt, t)
     end
     setText('csPlayers', table.concat(lines, '\n'))
     for i = #feed, 1, -1 do if feed[i].untilT < clock then table.remove(feed, i) end end
-    local fl = {}
-    for _, f in ipairs(feed) do table.insert(fl, f.text) end
+    local fl, marks, key, at = {}, {}, {}, 0                -- at: characters before this line (FlxText counts characters, not bytes)
+    for _, f in ipairs(feed) do
+        table.insert(fl, f.text)
+        table.insert(key, f.text)
+        for _, sp in ipairs(f.spans or {}) do
+            local before = utf8Length(f.text:sub(1, sp[1] - 1))
+            local len = utf8Length(f.text:sub(sp[1], sp[2]))
+            marks[#marks + 1] = string.format('t.addFormat(new FlxTextFormat(0xFF%s), %d, %d);', sp[3], at + before, at + before + len)
+            table.insert(key, sp[3] .. sp[1] .. sp[2])
+        end
+        at = at + utf8Length(f.text) + 1                     -- (+ the line break)
+    end
     setText('csFeed', table.concat(fl, '\n'))
+    local sig = table.concat(key, '|')
+    if sig ~= V.feedSig then                                -- the colours only change when the lines do
+        V.feedSig = sig
+        runHaxeCode("var t = game.modchartTexts.get('csFeed'); if (t != null) { t.clearFormats(); " .. table.concat(marks, ' ') .. " }")
+    end
 end
 
 -- Esc closes the buy menu instead of pausing the game. The short latch covers

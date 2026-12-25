@@ -64,8 +64,8 @@ function spawnTracer(x, y, z, endX, endY, endZ)
     end
 end
 
-function pushFeed(text)
-    table.insert(feed, { text = text, untilT = clock + 6 })
+function pushFeed(text, spans)                  -- spans: { { first, last, 'RRGGBB' } } = byte offsets of the words to colour
+    table.insert(feed, { text = text, spans = spans, untilT = clock + 6 })
     while #feed > 5 do table.remove(feed, 1) end
 end
 

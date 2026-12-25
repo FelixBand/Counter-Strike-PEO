@@ -5,8 +5,11 @@ local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, 
 function feedLine(killer, victim, wIdx, headshot)
     ACH.death(killer, victim, wIdx, headshot)
     if CH then CH.onKill(killer, victim, wIdx) end
-    pushFeed((killer and killer.name or '?') .. '  [' .. (weapons[wIdx] and weapons[wIdx].name or 'C4') ..
-        (headshot and ' HS' or '') .. ']  ' .. victim.name)
+    local head = (killer and killer.name or '?') .. '  [' .. (weapons[wIdx] and weapons[wIdx].name or 'C4') ..
+        (headshot and ' HS' or '') .. ']  '
+    local spans = { { #head + 1, #head + #victim.name, teamColor(victim.team) } }          -- the names in their team's colour
+    if killer then table.insert(spans, 1, { 1, #(killer.name or '?'), teamColor(killer.team) }) end
+    pushFeed(head .. victim.name, spans)
 end
 
 function markDead(s, headshot)
