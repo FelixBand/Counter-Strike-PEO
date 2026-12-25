@@ -30,13 +30,21 @@ for behaviour and numbers, do not paste their code into this mod.
 - VIP / assassination (`as_`) and escape (`es_`) rules. as_oilrig loads, but plays as plain elimination.
 - Hitting or killing a hostage: damage, the money penalty, and the kick after too many.
 - `mp_friendlyfire`, `mp_tkpunish`, `mp_autoteambalance`, `mp_limitteams` and `mp_forcecamera` outside sandbox.
-- Ammo is counted per weapon. The original counts it per calibre, so two guns of one calibre share it. Bots get full ammo for free.
+- Bots get full spare ammo for free, so the gun of a dead bot always has all of it.
 - Bots answering the radio menu ("Cover me", "Follow me").
 - Spectator: chase cam and free look. While watching a bot, a client that is not the host sees the wrong ammo count.
 - The view roll on a hard landing, and the silent wading step (one in four).
+- Smoke: a cloud puff that drifts into a wall stops there (the original bounces it), and only one of the four small smoke pictures is used.
 - Doors with the "toggle" flag should also close when they are touched again.
 - A lift that starts in its open position (as_oilrig) stands at the wrong end until its first trip.
 - `func_breakable` opened by "touch" uses the speed after the collision, so a fast body sometimes does not break it.
+
+## Mobile controls
+
+- Try them on a real phone: does the mod load there at all, are the buttons in the right place, how long are the frames?
+- Moving and resizing the buttons yourself, as in most mobile shooters.
+- Auto fire and aim assist. Left out on purpose: phones and computers play in the same rooms.
+- Vibration and tilting the phone to aim.
 
 ## Loose ends in the code
 

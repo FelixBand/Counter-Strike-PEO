@@ -379,23 +379,31 @@ function sideTeam(sid)             -- BF side = CT (1), opponent side = T (0)
 end
 
 -- can soldier a see soldier b?
-function smokeBlocks(x1, y1, x2, y2)             -- a smoke cloud (radius ~120) on the line between the two
+-- CBotManager::IsLineBlockedBySmoke: a bot sees through 80 units of smoke, all clouds on the line together. A cloud counts as a ball of
+-- 115 units, until 4 seconds after its grenade is gone.
+function smokeBlocks(x1, y1, z1, x2, y2, z2)
+    local dx, dy, dz = x2 - x1, y2 - y1, z2 - z1
+    local len, smoked = sqrt(dx * dx + dy * dy + dz * dz), 0
+    if len < 1 then return false end
     for _, sm in ipairs(smokes) do
-        if clock < sm.untilT then
-            local dx, dy = x2 - x1, y2 - y1
-            local l2 = dx * dx + dy * dy
-            local t = l2 > 0 and max(0, min(1, ((sm.x - x1) * dx + (sm.y - y1) * dy) / l2)) or 0
-            local px, py = x1 + dx * t, y1 + dy * t
-            if (sm.x - px) ^ 2 + (sm.y - py) ^ 2 < 115 * 115 then return true end
+        if clock - sm.born < 25.1 then
+            local cx, cy, cz = sm.x - x1, sm.y - y1, sm.z - z1
+            local along = (cx * dx + cy * dy + cz * dz) / len
+            local half2 = 115 * 115 - (cx * cx + cy * cy + cz * cz - along * along)
+            if half2 > 0 then
+                local half = sqrt(half2)
+                smoked = smoked + max(0, min(len, along + half) - max(0, along - half))
+            end
         end
     end
-    return false
+    return smoked > 0.7 * 115
 end
 
 function sees(a, b)
     if a.blind and a.blind > clock then return false end
-    if #smokes > 0 and smokeBlocks(a.x, a.y, b.x, b.y) then return false end
-    return (BSP.sight or BSP.los)(a.x, a.y, a.jumpZ + (a.duck and 30 or 53), b.x, b.y, b.jumpZ + (b.duck and 24 or 45))   -- glass does not hide you
+    local az, bz = a.jumpZ + (a.duck and 30 or 53), b.jumpZ + (b.duck and 24 or 45)
+    if #smokes > 0 and smokeBlocks(a.x, a.y, az, b.x, b.y, bz) then return false end
+    return (BSP.sight or BSP.los)(a.x, a.y, az, b.x, b.y, bz)   -- glass does not hide you
 end
 
 function angDiff(a, b)

@@ -15,6 +15,7 @@ local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, 
 --   damage, range, rangeMod   damage of one bullet/pellet, how far it flies, falloff per 500 units (damage * rangeMod ^ (d / 500))
 --   armorMod        how well it goes through armor (CS 1.6: 0.95 .. 1.95)               pellets  bullets per shot
 --   mag, reserve    clip and spare ammo     reload, deploy   seconds      speed   movement speed while holding it
+--   bullet, ammo    calibre; guns with the same one share their spare ammo, `ammo` gives a gun a stock of its own
 --   auto            holding the trigger keeps firing        slot   1 primary, 2 pistol, 3 knife, 4 grenades
 --   cls             pose of the third person model: 0 pistol 1 rifle 2 shotgun 3 sniper 4 knife 5 grenade
 --   sp              how the spread is worked out: 'pistol' 'rifle' 'shotgun' 'sniper' 'none'

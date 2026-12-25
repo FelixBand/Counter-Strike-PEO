@@ -45,7 +45,8 @@ function giveWeapon(s, id)                       -- returns false when it does n
     s.inv[id] = true
     if s == me then
         local a = ammo[id]
-        a.clip, a.reserve, a.accuracy, a.shots = w.mag, w.reserve, w.accuracy, 0
+        a.clip, a.accuracy, a.shots = w.mag, w.accuracy, 0
+        if not CFG.buyAmmo then a.reserve = max(a.reserve, w.reserve) end
         a.burstMode, a.burstLeft, a.dualSide = w.defaultBurst or false, 0, false
     end
     return true
@@ -60,7 +61,7 @@ function giveKit(s)                              -- what you have at the start o
         resetLocalAmmo(true)
         if CFG.buyAmmo then                      -- CBasePlayer::GiveDefaultItems
             for _, a in ipairs(ammo) do a.reserve = 0 end
-            ammo[W_USP].reserve, ammo[W_GLOCK].reserve = 24, 40
+            if s.team == 1 then ammo[W_USP].reserve = 24 else ammo[W_GLOCK].reserve = 40 end
         end
     end
     s.weapon = bestWeapon(s)
@@ -133,23 +134,21 @@ function buyItem(s, id)
         if not teamAllows(w.team, s.team) then return false, 'Not for your team' end
         if s.inv[id] and w.kind ~= 'nade' then return false, 'You already have that' end
         if not giveWeapon(s, id) then return false, 'You cannot carry more' end
-        if s == me and CFG.buyAmmo and w.kind ~= 'nade' then ammo[id].reserve = 0 end
     end
     s.money = s.money - price
     return true
 end
 
 -- BuyGunAmmo: rounds in one clip and its price, per calibre
-local AMMO_CLIP = { ['338'] = { 10, 125 }, ['357sig'] = { 13, 50 }, ['45acp'] = { 12, 25 }, ['50ae'] = { 7, 40 }, ['556'] = { 30, 60 },
+local AMMO_CLIP = { ['338'] = { 10, 125 }, ['357sig'] = { 13, 50 }, ['45acp'] = { 12, 25 }, ['50ae'] = { 7, 40 }, ['556'] = { 30, 60 }, ['556box'] = { 30, 60 },
     ['57mm'] = { 50, 50 }, ['762'] = { 30, 80 }, ['9mm'] = { 30, 20 }, buckshot = { 8, 65 } }
 
 -- ammo for your gun in this slot (1 primary, 2 pistol): one clip, or as much as you can pay for and carry
--- shortcut: the spare rounds belong to a gun, not to a calibre, change it when two guns should share their ammo
 function buyAmmo(slot, all)
     local id = botHasSlot(me, slot)
     if not id then return false, 'You have no such weapon' end
     local w, a = weapons[id], ammo[id]
-    local clip = AMMO_CLIP[w.bullet or (w.sp == 'shotgun' and 'buckshot')] or AMMO_CLIP['556']
+    local clip = AMMO_CLIP[w.ammo or w.bullet] or AMMO_CLIP['556']
     if a.reserve >= w.reserve then return false, 'You cannot carry more' end
     if me.money < clip[2] then return false, 'Not enough money' end
     repeat

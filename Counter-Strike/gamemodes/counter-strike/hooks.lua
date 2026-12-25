@@ -43,7 +43,7 @@ function H.input(dt)
     local escapeTapped = menuWasOpen and tapped('ESCAPE')
     if escapeTapped then V.suppressPauseUntil = clock + 0.35 end
     local wantFree = V.buy ~= nil
-    if wantFree ~= V.buyFree then
+    if wantFree ~= V.buyFree and not TOUCH then
         V.buyFree = wantFree
         if wantFree then
             runHaxeCode("game.variables.set('csFree', true); FlxG.mouse.visible = true;")
@@ -289,14 +289,10 @@ function H.drawObjects(ct)
     if bomb.exploded and bomb.blastAt and clock - bomb.blastAt < 4.5 then BSP.bombBlast(clock - bomb.blastAt, bomb.x, bomb.y, bomb.z, ct.x, ct.y)
     else BSP.hideBombBlast() end
     for i = bi, 3 do BSP.hideBlast(i) end
-    for i = 1, 4 do
-        local sm = smokes[i]
-        if sm and clock < sm.untilT then
-            local grow = min(1, (clock - sm.born) / 1.2)
-            BSP.smoke(i, sm.x, sm.y, sm.z, 135 * grow, ct.x, ct.y, clock - sm.born, min(1, (sm.untilT - clock) / 3, (clock - sm.born) / 0.4))
-        else
-            BSP.hideSmoke(i)
-        end
+    for i = 1, 8 do
+        local sm
+        for _, s in ipairs(smokes) do if s.slot == i then sm = s end end
+        if sm and clock < sm.untilT then BSP.smoke(i, sm, clock, ct.x, ct.y) else BSP.hideSmoke(i) end
     end
 
 end
@@ -341,7 +337,7 @@ function H.createHud()
     mkText('csBuyT', '', BUY.x + 14, BUY.y + 10, BUY.w - 28, 20, 'FFFFFF', 'left')
     mkText('csBuyM', '', BUY.x + 14, BUY.y + 10, BUY.w - 28, 20, 'FFD060', 'right')
     for i = 1, BUY.rows do
-        mkText('csBuyL' .. i, '', BUY.x + 14, BUY.y + 42 + (i - 1) * BUY.rowH, BUY.w - 120, 18, BUY.on, 'left')
+        mkText('csBuyL' .. i, '', BUY.x + 14, BUY.y + 42 + (i - 1) * BUY.rowH, BUY.w - 28, 18, BUY.on, 'left')
         mkText('csBuyP' .. i, '', BUY.x + BUY.w - 114, BUY.y + 42 + (i - 1) * BUY.rowH, 100, 18, BUY.on, 'right')
     end
     mkText('csBuyNote', '', 0, VIEW_H / 2 + 90, VIEW_W, 20, 'FF5A5A', 'center')
@@ -380,16 +376,16 @@ function H.hud(dt, t)
             title, money = RADIO[V.radio].title, ''
             for i, line in ipairs(RADIO[V.radio]) do rows[i] = { i .. '. ' .. line[1], '', true } end
             rows[#rows + 1] = { '', '', true }
-            rows[#rows + 1] = { 'Close  (' .. RADIO_KEYS[V.radio] .. ')', '', true }
+            rows[#rows + 1] = { byInput('Close  (' .. RADIO_KEYS[V.radio] .. ')', 'Close'), '', true }
         elseif V.buy == 0 then
             for i, page in ipairs(BUY_TREE) do rows[#rows + 1] = { i .. '. ' .. page.label, '', true, true } end
             rows[#rows + 1] = { '', '', true }
-            rows[#rows + 1] = { 'Exit  (Esc)', '', true, true }
+            rows[#rows + 1] = { byInput('Exit  (Esc)', 'Exit'), '', true, true }
         else
             title = BUY_TREE[V.buy].label
             for i, o in ipairs(buyOptions(me, V.buy)) do rows[#rows + 1] = { i .. '. ' .. o.name, '$' .. o.price, me.money >= o.price, true } end
             rows[#rows + 1] = { '', '', true }
-            rows[#rows + 1] = { 'Back  (Backspace)', '', true, true }
+            rows[#rows + 1] = { byInput('Back  (Backspace)', 'Back'), '', true, true }
             if V.buyMsg and V.buyMsg ~= '' then rows[#rows + 1] = { '', '', true } rows[#rows + 1] = { V.buyMsg, '', true } end
         end
         setText('csBuyT', title)
@@ -418,22 +414,22 @@ function H.hud(dt, t)
     end
     setProperty('csBuyBG.visible', open)
     setText('csBuyNote', (V.buyNote and clock < (V.buyNoteUntil or 0)) and V.buyNote or '')
-    setText('csBuyZone', (V.canBuy and me.alive) and 'BUY ZONE  (B)' or '')
+    setText('csBuyZone', (V.canBuy and me.alive) and byInput('BUY ZONE  (B)', '') or '')
     local prog, label = 0, ''
-    if plantProg > 0 then prog, label = min(1, plantProg / PLANT_TIME), 'PLANTING THE BOMB  (keep the mouse button down)' end
-    if defuseProg > 0 then prog, label = min(1, defuseProg / defuseTime(me)), (me.kit and 'DEFUSING WITH THE DEFUSE KIT' or 'DEFUSING WITHOUT A DEFUSE KIT') .. '  (hold E)' end
+    if plantProg > 0 then prog, label = min(1, plantProg / PLANT_TIME), byInput('PLANTING THE BOMB  (keep the mouse button down)', 'PLANTING THE BOMB  (keep holding FIRE)') end
+    if defuseProg > 0 then prog, label = min(1, defuseProg / defuseTime(me)), (me.kit and 'DEFUSING WITH THE DEFUSE KIT' or 'DEFUSING WITHOUT A DEFUSE KIT') .. byInput('  (hold E)', '  (keep holding USE)') end
     setProperty('csBarBG.visible', prog > 0)
     setProperty('csBar.visible', prog > 0)
     if prog > 0 then setGraphicSize('csBar', max(1, floor(300 * prog)), 14) updateHitbox('csBar') end
     if me.alive and game.phase == PH_LIVE and me.team == 0 and not bomb.planted and plantProg == 0 and siteAt(me) and bomb.carrier == me.sid then
-        label = me.weapon == W_C4 and 'HOLD THE MOUSE BUTTON TO PLANT THE BOMB' or 'YOU ARE AT A BOMB SITE   (5: take out the C4)'
+        label = me.weapon == W_C4 and byInput('HOLD THE MOUSE BUTTON TO PLANT THE BOMB', 'HOLD FIRE TO PLANT THE BOMB') or byInput('YOU ARE AT A BOMB SITE   (5: take out the C4)', 'YOU ARE AT A BOMB SITE   (tap C4)')
     end
     if label == '' and me.alive and game.phase == PH_LIVE and me.team == 0 and not bomb.planted and BSP then
-        if bomb.carrier == me.sid then label = 'YOU HAVE THE BOMB   (5: take it out, G: drop)'
+        if bomb.carrier == me.sid then label = byInput('YOU HAVE THE BOMB   (5: take it out, G: drop)', 'YOU HAVE THE BOMB')
         elseif bomb.dropped then label = 'THE BOMB IS ON THE GROUND' end
     end
     if game.mode == 'hostage' and me.alive and me.team == 1 and game.phase == PH_LIVE and nearestHostage(me.x, me.y, me.jumpZ, 110) then
-        label = 'PRESS E TO USE THE HOSTAGE'
+        label = byInput('PRESS E TO USE THE HOSTAGE', 'PRESS USE FOR THE HOSTAGE')
     end
     setText('csBarT', label)
 end

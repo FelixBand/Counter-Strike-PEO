@@ -16,3 +16,4 @@ COLOR_T, COLOR_CT = 'FFA640', '5AA9FF'
 HUD_COLOR = 'FFA000'            -- the classic CS HUD orange
 BUY = { x = 28, y = 150, w = 560, rowH = 26, rows = 12, on = 'FFB000', off = '7A7A7A' }   -- menu layout (one table: Lua caps locals)
 BUY.bgH = 42 + BUY.rows * BUY.rowH + 14
+if TOUCH then touchBuy() end

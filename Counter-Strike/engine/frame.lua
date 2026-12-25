@@ -103,7 +103,13 @@ function buyPress(n)
     if ok then
         V.buyMsg = 'Bought ' .. item.name
         playCsSound('cstrike/weapons/clipin1')
-        if type(item.id) == 'number' and weapons[item.id].kind ~= 'nade' then deploy(item.id) end
+        local w = weapons[item.id]
+        if w and w.kind ~= 'nade' then
+            deploy(item.id)
+            if ammo[item.id].reserve == 0 then
+                V.buyMsg = V.buyMsg .. '. ' .. byInput('Press ' .. (w.slot == 1 and ',' or '.') .. ' for spare ammo', 'Spare ammo: see Back')
+            end
+        end
     else
         V.buyMsg = why
     end
@@ -182,6 +188,7 @@ function updateMe(dt, live, frozen)
 
     local fw = (down('W') and 1 or 0) - (down('S') and 1 or 0)
     local st = (down('D') and 1 or 0) - (down('A') and 1 or 0)
+    if TOUCH then fw, st = touchMove(fw, st) end
     local len = sqrt(fw * fw + st * st)
     if GM.call('use') ~= true and me.alive and BSP.use and tapped('E') then
         local kind, id = BSP.use(me.x, me.y, me.jumpZ + (me.duck and EYE_DUCK or EYE_STAND), me.ang, me)      -- doors, buttons
@@ -357,7 +364,7 @@ end
 -- In-between poses (dev-tools/bake_blends.py): the 3D models only have 6-8 keyframes per stride, so the baker appends blended poses
 -- after the keyframes and we pick the nearest one for the exact phase of the cycle. The layout must match that script:
 --   index = base + (poses of the chains before) + pair * (steps - 1) + (step - 1)
-BL = {}                                                -- a global on purpose: the script is at Lua's limit of 200 locals
+BL = { hipDrop = { [0] = 12.94, [1] = 10.46 } }    -- a global on purpose: the script is at Lua's limit of 200 locals
 function BL.chains(base, list)                 -- list of { first, count, steps, wraps }
     local chains, at = {}, base
     for i, c in ipairs(list) do
@@ -439,7 +446,14 @@ function posesFor(s, blend)
         elseif since < 0.2 then torso = torso + 2
         elseif s.reloadUntil > clock then torso = torso + 3 + floor(clock * 2) % 2 end
     end
-    return legs, torso, legYaw, dz or LEG_DZ[s.team][legs + 1]
+    -- upper bodies are baked at the height of standing or of crouched hips: move them to the hips of the legs shown below them
+    -- (the knife and the grenades only have standing ones; in the air the legs are standing ones, also when you crouch)
+    dz = dz or LEG_DZ[s.team][legs + 1]
+    if s.duck then
+        if s.onGround then dz = dz - BL.hipDrop[s.team] end
+        if w < 4 then dz = dz + BL.hipDrop[s.team] end
+    end
+    return legs, torso, legYaw, dz
 end
 
 function updateCamera(dt)
@@ -729,7 +743,8 @@ function updateHud(dt, t)
         setText('csSpecName', string.format('SPECTATING  |  %s  (%s)', spec.name, spec.team == 1 and 'CT' or 'T'))
         setText('csSpecInfo', string.format('%d HP    %s%s', floor(max(0, spec.hp or 0)), w.name,
             ammoText ~= '' and ('    ' .. ammoText) or ''))
-        setText('csSpecHelp', 'LEFT CLICK: NEXT PLAYER    RIGHT CLICK: PREVIOUS PLAYER    MOUSE WHEEL: CYCLE')
+        setText('csSpecHelp', byInput('LEFT CLICK: NEXT PLAYER    RIGHT CLICK: PREVIOUS PLAYER    MOUSE WHEEL: CYCLE',
+            'TAP RIGHT: NEXT PLAYER    TAP LEFT: PREVIOUS'))
     elseif specMode then
         setText('csSpecName', 'SPECTATING')
         setText('csSpecInfo', 'No living teammates available')
@@ -872,6 +887,7 @@ function onUpdate(elapsed)
     setProperty('camZooming', false)
 
     updateChat()
+    if TOUCH then touchTick(dt) end
     if online and not V.started and type(_G.arenaAllReady) == 'function' then
         local ok, ready = pcall(arenaAllReady)
         if ok and ready == true then V.started = true end

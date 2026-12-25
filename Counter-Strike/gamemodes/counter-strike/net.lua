@@ -181,7 +181,7 @@ function handleNet(sid, body)
             if allowed and uid and id and nextWeapon and clip then
                 applyWeaponDrop(uid, ownerSid, id, nextWeapon, clip, tonumber(v[7]) or owner.x, tonumber(v[8]) or owner.y,
                     tonumber(v[9]) or owner.jumpZ, tonumber(v[10]) or 0, tonumber(v[11]) or 0, tonumber(v[12]) or 0,
-                    tonumber(v[13]) or owner.ang, v[14] == '1')
+                    tonumber(v[13]) or owner.ang, v[14] == '1', tonumber(v[15]))
             end
         elseif v[1] == 'P' then
             local whoSid, selected = v[3], tonumber(v[4])

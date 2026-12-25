@@ -52,6 +52,7 @@ function worldExplosion(x, y, z, magnitude)
     end
 end
 
+local smokeSlot = 0                                       -- which of the 8 clouds of the 3D view the last smoke grenade got
 function explodeNade(n)
     n.dead = true
     local x, y, z = n.x, n.y, n.z + 2
@@ -92,8 +93,12 @@ function explodeNade(n)
         end
     else
         playAt('cstrike/weapons/sg_explode', x, y, 3500)
-        smokes[#smokes + 1] = { x = x, y = y, z = z, untilT = clock + 21, born = clock }
-        while #smokes > 4 do table.remove(smokes, 1) end
+        -- opaque for 15 s, then it takes 14 to fade away; the grenade hops up and goes on smoking for 21 s
+        smokeSlot = smokeSlot % 8 + 1
+        smokes[#smokes + 1] = { x = x, y = y, z = z, untilT = clock + 15 + 255 / 18, born = clock, slot = smokeSlot, nade = n, trail = {}, trails = 0 }
+        while #smokes > 8 do table.remove(smokes, 1) end
+        n.dead, n.rest, n.ground, n.smokeUntil = false, false, false, clock + 21.1
+        n.vx, n.vy, n.vz = math.random(-175, 175), math.random(-175, 175), math.random(250, 350)
     end
 end
 
@@ -126,8 +131,9 @@ end
 function nadeStep(n, dt)
     if n.dead then return end
     n.fuse = n.fuse - dt
+    if n.smokeUntil then n.dead = clock > n.smokeUntil end
     -- (SG_TumbleThink: a smoke grenade only goes off once it is on the floor; the limit is for one that falls out of the map)
-    if n.fuse <= 0 and (n.kind ~= W_SMOKE or n.ground or n.fuse < -8) then explodeNade(n) return end
+    if not n.smokeUntil and n.fuse <= 0 and (n.kind ~= W_SMOKE or n.ground or n.fuse < -8) then explodeNade(n) return end
     n.late = (n.late or 0) + dt
     while n.late >= NADE_TICK and not n.rest do              -- fixed ticks: the same flight on every client, whatever its frame rate
         n.late = n.late - NADE_TICK
@@ -141,5 +147,12 @@ function updateNades(dt)
         nadeStep(n, dt)
         if n.dead and (not n.boomUntil or clock > n.boomUntil) then table.remove(nades, i) end
     end
-    for i = #smokes, 1, -1 do if clock > smokes[i].untilT then table.remove(smokes, i) end end
+    for i = #smokes, 1, -1 do
+        local sm = smokes[i]
+        if clock > sm.untilT then table.remove(smokes, i)
+        elseif sm.trails < 22 and clock - sm.born > 0.1 + sm.trails then             -- SG_Smoke: a small dark puff every second
+            sm.trails = sm.trails + 1
+            sm.trail[sm.trails % 2 + 1] = { x = sm.nade.x, y = sm.nade.y, z = sm.nade.z, t = clock, a = sm.trails * PI / 6 }
+        end
+    end
 end

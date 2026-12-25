@@ -302,6 +302,7 @@ function onCounterStrikeResize(width, height, viewOriginX, viewOriginY)
     move('csSpecHelp', CS_SCREEN_W / 2 - 210, CS_SCREEN_H - 90)
     move('csBarBG', CS_SCREEN_W / 2 - 150, CS_SCREEN_H - 200)
     move('csBar', CS_SCREEN_W / 2 - 150, CS_SCREEN_H - 200)
+    if TOUCH then touchLayout() end
 end
 -- ===== setup (after the engine objects exist) ===================================================================================
 function onCreatePost()
@@ -539,6 +540,8 @@ function onCreatePost()
         GM.call('spawnBots', myTeam)
     end
 
+    touchInit()                                             -- on a phone: touch controls (engine/touch.lua)
+
     -- HUD
     mkText('csPlayers', '', 340, 130, 600, 20, 'FFFFFF', 'left')
     mkText('csFeed', '', VIEW_W - 520, 16, 500, 17, 'FFFFFF', 'right')
@@ -555,6 +558,7 @@ function onCreatePost()
     mkText('csHint', RP.hintText or 'WASD move  SPACE jump  CTRL crouch  SHIFT walk  B buy  , . ammo  X C V radio  R reload  E plant/defuse/use  1-4 or wheel: weapons  Q last  RMB scope/stab/fire-mode  Z scores  TAB chat',
         0, VIEW_H - 20, VIEW_W, 13, 'DDDDDD', 'center')
     GM.call('createHud')
+    if TOUCH then touchHud() end
     if not V.shader then
         setText('csBanner', '3D VIEW FAILED TO START - please send this message:\n' .. tostring(V.viewError))
     elseif online and others > 0 then

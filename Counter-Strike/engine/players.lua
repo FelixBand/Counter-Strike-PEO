@@ -71,15 +71,26 @@ function pushFeed(text, spans)                  -- spans: { { first, last, 'RRGG
     while #feed > 5 do table.remove(feed, 1) end
 end
 
+-- m_rgAmmo: spare rounds belong to a calibre, not to a gun, so an MP5 bought with a Glock in your pocket also has the Glock's 9mm rounds
+local spare = {}
+local function sharedReserve(a, w)
+    local calibre = w.ammo or w.bullet or w.key
+    return setmetatable(a, {
+        __index = function(_, k) if k == 'reserve' then return spare[calibre] or 0 end end,
+        __newindex = function(t, k, v) if k == 'reserve' then spare[calibre] = v else rawset(t, k, v) end end })
+end
+
 function resetLocalAmmo(keepOwned)              -- keepOwned: a surviving player keeps the weapons and tops up the ammo
+    if not keepOwned then spare = {} end
     for i, w in ipairs(weapons) do
         local a = ammo[i]
         if keepOwned and a and w.kind ~= 'nade' then
-            a.clip, a.reserve = w.mag, w.reserve
+            a.clip, a.reserve = w.mag, max(a.reserve, w.reserve)
             a.accuracy, a.shots, a.lastFire, a.decayAt = w.accuracy, 0, 0, 0
             a.burstMode, a.burstLeft, a.dualSide = w.defaultBurst or false, 0, false
         elseif not (keepOwned and a) then
-            ammo[i] = { clip = (w.kind == 'nade') and 0 or w.mag, reserve = w.reserve, accuracy = w.accuracy, shots = 0, lastFire = 0, decayAt = 0, burstMode = w.defaultBurst or false, burstLeft = 0, burstNext = 0, dualSide = false }
+            ammo[i] = sharedReserve({ clip = (w.kind == 'nade') and 0 or w.mag, accuracy = w.accuracy, shots = 0, lastFire = 0, decayAt = 0, burstMode = w.defaultBurst or false, burstLeft = 0, burstNext = 0, dualSide = false }, w)
+            ammo[i].reserve = max(ammo[i].reserve, w.reserve)
         end
     end
 end

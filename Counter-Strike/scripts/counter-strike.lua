@@ -39,6 +39,7 @@ local MODULES = {
     'engine/chat',
     'engine/setup',
     'engine/frame',
+    'engine/touch',
 }
 
 for _, name in ipairs(MODULES) do

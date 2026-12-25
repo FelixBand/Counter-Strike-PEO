@@ -156,7 +156,7 @@ local function removeDroppedWeapon(uid)
 end
 
 -- Apply the same authoritative drop event on the owner and every other client.
-function applyWeaponDrop(uid, ownerSid, id, nextWeapon, clip, x, y, z, vx, vy, vz, yaw, death)
+function applyWeaponDrop(uid, ownerSid, id, nextWeapon, clip, x, y, z, vx, vy, vz, yaw, death, spare)
     if droppedWeaponIds[uid] then return true end
     local owner, w = ships[ownerSid], weapons[id]
     if not owner or not w or not canDropWeapon(id) then return false end
@@ -180,13 +180,13 @@ function applyWeaponDrop(uid, ownerSid, id, nextWeapon, clip, x, y, z, vx, vy, v
     droppedWeapons[#droppedWeapons + 1] = {
         uid = uid, owner = ownerSid, weapon = id, clip = max(0, min(w.mag or clip or 0, clip or 0)),
         x = x, y = y, z = z, vx = vx or 0, vy = vy or 0, vz = vz or 0,
-        ang = yaw or 0, ground = false, age = 0
+        ang = yaw or 0, ground = false, age = 0, spare = spare or 0
     }
     return true
 end
 
 -- Drop the active primary/pistol, retaining its loaded magazine. Spare ammo stays with the player,
--- as in the default CSSDK weapon-box path (ammodrop is disabled by default).
+-- as in the default CSSDK weapon-box path. A gun dropped by dying takes the spare ammo along (PackDeadPlayerItems, bPackAmmo).
 function dropCurrentWeapon(s, death)
     if not s or not s.alive then return false end
     local id = death and (botHasSlot(s, 1) or botHasSlot(s, 2)) or s.weapon
@@ -195,6 +195,7 @@ function dropCurrentWeapon(s, death)
 
     local a = s == me and ammo[id] or nil
     local clip = floor(max(0, min(w.mag or 0, (a and a.clip) or (id == s.weapon and s.clip) or w.mag or 0)))
+    local spare = death and (a and a.reserve or w.reserve) or 0          -- (bots do not count their spare ammo)
     local selected = bestWeaponExcept(s, id)
     local ang = s.ang or 0
     local fx, fy = cos(ang), sin(ang)
@@ -216,10 +217,10 @@ function dropCurrentWeapon(s, death)
 
     droppedWeaponSerial = droppedWeaponSerial + 1
     local uid = tostring(s.sid) .. ':' .. tostring(droppedWeaponSerial)
-    local ok = applyWeaponDrop(uid, s.sid, id, selected, clip, x, y, z, vx, vy, vz, ang, death == true)
+    local ok = applyWeaponDrop(uid, s.sid, id, selected, clip, x, y, z, vx, vy, vz, ang, death == true, spare)
     if not ok then return false end
-    net(string.format('W|D|%s|%s|%d|%d|%d|%.2f|%.2f|%.2f|%.2f|%.2f|%.2f|%.4f|%d',
-        uid, tostring(s.sid), id, selected, clip, x, y, z, vx, vy, vz, ang, death and 1 or 0))
+    net(string.format('W|D|%s|%s|%d|%d|%d|%.2f|%.2f|%.2f|%.2f|%.2f|%.2f|%.4f|%d|%d',
+        uid, tostring(s.sid), id, selected, clip, x, y, z, vx, vy, vz, ang, death and 1 or 0, spare))
     if s == me and not death then sendState() end
     return true
 end
@@ -237,12 +238,12 @@ function applyDroppedWeaponPickup(uid, whoSid, selected, trusted)
     if not d or not s or not s.alive then return false end
     if not trusted and not weaponSlotFree(s, d.weapon) then return false end
 
-    local oldReserve = s == me and ammo[d.weapon] and ammo[d.weapon].reserve or nil
+    local oldReserve = s == me and ammo[d.weapon] and ammo[d.weapon].reserve
     if not giveWeapon(s, d.weapon) then return false end
     if s == me then
         local a = ammo[d.weapon]
         a.clip = min(weapons[d.weapon].mag or d.clip, d.clip or 0)
-        if oldReserve ~= nil then a.reserve = oldReserve end
+        a.reserve = min(max(oldReserve, weapons[d.weapon].reserve), oldReserve + d.spare)
         if selected == d.weapon and s.weapon ~= d.weapon then deploy(d.weapon)
         elseif weapons[selected] then s.weapon = selected end
         sendState()

@@ -2,7 +2,7 @@
 local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
 
 -- The in-game chat: make it exist (also offline), keep it above the game view, and catch our own /commands.
-COMMANDS = 'help noclip god pos kill restart bot_add bot_kick bot_stop bot_status endround lobby leave sv_cheats sky mouse lightmap exposure ambients bot_difficulty bot_info bot_chatter mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney mp_buytime mp_c4timer money give endmatch'
+COMMANDS = 'help noclip god pos kill restart bot_add bot_kick bot_stop bot_status endround lobby leave sv_cheats sky mouse touch_sens lightmap exposure ambients bot_difficulty bot_info bot_chatter mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney mp_buytime mp_c4timer money give endmatch'
     -- the sandbox gamemode's own
     .. ' gamemode gm cvarlist sb_defaults echo impulse ammo armor helmet health sethealth heal respawn setpos tp savepos loadpos notarget'
     .. ' status cleanup bot_kill sv_gravity sv_friction sv_accelerate sv_airaccelerate sv_stopspeed sb_aircap sb_jump sv_maxspeed'
@@ -22,7 +22,7 @@ function setupChat()
             game.remove(c, true);
             game.add(c);
             c.cameras = [game.camOther];
-            c.y -= 66;
+            c.y -= ]] .. byInput(66, 104) .. [[;
             var input = c.typeText;
             var original = input.callback;
             input.callback = function(text, action) {
@@ -73,6 +73,7 @@ function runCommand(text)
         say('MATCH  (host): /mp_maxrounds N  /mp_winlimit N  /mp_timelimit MIN  /mp_roundtime SEC  /mp_freezetime SEC  /mp_startmoney N  /mp_buytime SEC  /mp_c4timer SEC  /endmatch  (0 = no limit)', 42)
         say('GAMEMODE: /gamemode [id]   switch while playing (host): counter-strike, sandbox', 145)
         say('GRAPHICS: /lightmap 0|1  /exposure TEXTURE_GAIN LIGHTMAP_GAIN (default 1.00 1.75)', 145)
+        if TOUCH then say('TOUCH: /touch_sens 0.2 - 5   how fast dragging turns you (default 1)', 145) end
         GM.call('help', say)
     elseif cmd == 'ambients' then
         if arg == 'retry' then
@@ -94,6 +95,10 @@ function runCommand(text)
         if arg == '1' then CHEATS.freeMouse = true end
         runHaxeCode("game.variables.set('csFree', " .. (CHEATS.freeMouse and 'true' or 'false') .. "); FlxG.mouse.visible = " .. (CHEATS.freeMouse and 'true' or 'false') .. ";")
         say('mouse capture ' .. (CHEATS.freeMouse and 'OFF (pointer free)' or 'ON'))
+    elseif cmd == 'touch_sens' then
+        if not TOUCH then say('/touch_sens is for the touch controls on phones') return end
+        if tonumber(arg) then touchSens(tonumber(arg)) end
+        say('touch look speed ' .. TOUCH.sens .. '   (/touch_sens 0.2 - 5)')
     elseif cmd == 'lightmap' then                           -- debugging: the lightmap layer of the map (on by default)
         if BSP and BSP.lightmap then BSP.lightmap(arg ~= '0') say('lightmaps ' .. (arg ~= '0' and 'ON' or 'OFF')) end
     elseif cmd == 'exposure' then                          -- independently tune texture and lightmap gains

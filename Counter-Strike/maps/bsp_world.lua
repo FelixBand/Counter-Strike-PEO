@@ -1879,6 +1879,7 @@ function W.createView()
                         W3.lightMeshes.push(lm.mesh);
                         parts.push(lm.mesh);
                         lm.mesh.bounds = new NullBounds(true);
+                        lm.mesh.zOffset = -1000000;                // the first of the see-through things: drawn later it darkens smoke and sprites in front of the wall
                     }
                     if (m.door > 0) {                              // a door: its vertices are relative to its origin, w3Door places it
                         var list = W3.doors.get(m.door);
@@ -1948,6 +1949,60 @@ function W.createView()
                 }
                 return 'ok ' + first;
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
+        });
+
+        // A smoke cloud: 20 sprites of 320 units that keep their place in the world, one material for all of them so they fade together.
+        // They are made once per cloud and only moved and turned after that: w3Quad would send 20 lists of corners every frame.
+        // p: x, up, z, speed x, speed z, seconds until it reaches a wall, for each sprite
+        createCallback('w3Smoke', function(slot:Int, mat:Int, u0:Float, v0:Float, u1:Float, v1:Float, p) {
+            if (W3.smokes == null) W3.smokes = new haxe.ds.IntMap();
+            var s = W3.smokes.get(slot);
+            if (s == null) {
+                var m = new TextureMaterial(W3.mats[mat].texture, true, false, false);
+                m.alphaBlending = true;
+                m.bothSides = true;
+                // rendercolor 210 - 230. As an offset: the texture's own white is multiplied by its alpha already, which made the smoke dark
+                m.colorTransform = new ColorTransform(0, 0, 0, 1, 220, 220, 220, 0);
+                var v = [];
+                for (k in 0...4) {
+                    v.push(k % 2 == 0 ? -160 : 160); v.push(k < 2 ? 160 : -160); v.push(0);
+                    v.push(0); v.push(1); v.push(0); v.push(1); v.push(0); v.push(0);
+                    v.push(k % 2 == 0 ? u0 : u1); v.push(k < 2 ? v0 : v1); v.push(0); v.push(0);
+                }
+                var first = mesh(v, [0, 1, 2, 1, 3, 2], m).mesh;
+                s = { mat: m, on: true, puffs: [{ mesh: first, x: 0.0, z: 0.0, vx: 0.0, vz: 0.0, stop: 0.0 }] };
+                for (i in 1...20) {
+                    var c = new Mesh(first.geometry, m);
+                    W3.view.scene.addChild(c);
+                    s.puffs.push({ mesh: c, x: 0.0, z: 0.0, vx: 0.0, vz: 0.0, stop: 0.0 });
+                }
+                W3.smokes.set(slot, s);
+            }
+            for (i in 0...20) {
+                var q = s.puffs[i];
+                q.x = p[i * 6]; q.mesh.y = p[i * 6 + 1]; q.z = p[i * 6 + 2];
+                q.vx = p[i * 6 + 3]; q.vz = p[i * 6 + 4]; q.stop = p[i * 6 + 5];
+            }
+        });
+        createCallback('w3SmokeDraw', function(slot:Int, t:Float, alpha:Float) {
+            var s = W3.smokes.get(slot);
+            var show = alpha > 0;
+            if (s.on != show) { s.on = show; for (q in s.puffs) q.mesh.visible = show; }
+            if (!show) return;
+            if (s.mat.alpha != alpha) s.mat.alpha = alpha;
+            var cam = W3.view.camera;
+            var rx = cam.rotationX;
+            var ry = cam.rotationY;
+            var rz = cam.rotationZ;
+            for (q in s.puffs) {
+                var m = q.mesh;
+                var k = t < q.stop ? t : q.stop;
+                m.x = q.x + q.vx * k;
+                m.z = q.z + q.vz * k;
+                m.rotationX = rx;
+                m.rotationY = ry;
+                m.rotationZ = rz;
+            }
         });
 
         // OpenFL's 2D renderer and Stage3D/Away3D share the GL context.
@@ -2786,26 +2841,44 @@ function W.bombBlast(age, x, y, z, camX, camY)
 end
 function W.hideBombBlast() for i = 1, 6 do hide('X' .. i) end end
 
--- the smoke grenade: a cloud of gas_puff_01 sprites (fade 0..1 at the end of its life, t seconds since it went off)
-local SMOKE_PUFFS = {
-    { 0, 0, 0.50, 1.00, 1 }, { 40, 0.55, 0.35, 0.85, 2 }, { 110, 0.60, 0.45, 0.80, 1 }, { 170, 0.50, 0.30, 0.90, 2 }, { 235, 0.65, 0.40, 0.75, 1 },
-    { 290, 0.55, 0.55, 0.85, 2 }, { 20, 0.25, 0.75, 0.70, 1 }, { 150, 0.30, 0.70, 0.65, 2 }, { 260, 0.30, 0.65, 0.70, 1 },
-}
-function W.smoke(slot, x, y, z, r, camX, camY, t, fade)
-    if t and loadFx() then
-        for i, p in ipairs(SMOKE_PUFFS) do
-            local a = math.rad(p[1]) + (t or 0) * 0.06 * (i % 2 == 0 and 1 or -1)
-            local d = p[2] * r * 0.7
-            sprite('S' .. slot .. '_' .. i, 'gas_puff_01', p[5], x + cos(a) * d, y + sin(a) * d, z + p[3] * r + sin((t or 0) * 0.6 + i) * r * 0.03,
-                   r * 1.3 * p[4] / 64, camX, camY, 0.9 * (fade or 1))
+-- the smoke grenade (EV_CreateSmoke of the original): 20 gas_puff_01 sprites at scale 5, within 100 units of it and 30 above the floor,
+-- that hang there and drift a little. All of them opaque for 15 seconds, then alpha - 18 (of 255) per second. sm: one of `smokes`
+local smokeBorn = {}                                        -- slot -> when the cloud in it went off, nil while it is hidden
+function W.smoke(slot, sm, now, camX, camY)
+    local t = now - sm.born
+    if not loadFx() then
+        for i = 1, 5 do
+            local a = i * 1.257
+            puff('S' .. slot .. '_' .. i, 2, sm.x + cos(a) * 70, sm.y + sin(a) * 70, sm.z + 60, 90, camX, camY)
         end
         return
     end
-    local o = r * 0.55
-    local spots = { { 0, 0, r * 0.7 }, { o, 0, r * 0.45 }, { -o, 0, r * 0.45 }, { 0, o, r * 0.45 }, { 0, -o, r * 0.45 } }
-    for i, p in ipairs(spots) do puff('S' .. slot .. '_' .. i, 2, x + p[1], y + p[2], z + p[3], r * 0.62, camX, camY) end
+    if smokeBorn[slot] ~= sm.born then
+        smokeBorn[slot] = sm.born
+        local p, f, z = {}, fx.gas_puff_01.frames[1], sm.z + 30
+        for i = 0, 19 do
+            local x, y = sm.x, sm.y
+            if i > 0 then x, y = x + rnd(-100, 100), y + rnd(-100, 100) end
+            local vx, vy = math.random(-5, 5), math.random(-5, 5)
+            local hit = trace(0, x, y, z, x + vx * 30, y + vy * 30, z)
+            p[#p + 1] = x p[#p + 1] = z p[#p + 1] = -y p[#p + 1] = vx p[#p + 1] = -vy p[#p + 1] = hit.fraction * 30
+        end
+        w3Smoke(slot, FX_BLEND, f[1], f[2], f[3], f[4], p)
+    end
+    w3SmokeDraw(slot, t, max(0.001, min(1, 1 - (t - 15) * 18 / 255)))
+    for i = 1, 2 do                                         -- what still comes out of the grenade: 25 frames per second, rising
+        local s = sm.trail[i]
+        if s then
+            local age = now - s.t
+            sprite('S' .. slot .. '_' .. i, 'black_smoke1', floor(age * 25) + 1, s.x + cos(s.a) * 11 * age, s.y + sin(s.a) * 11 * age,
+                   s.z + 21 * max(0, age - 0.28) ^ 2, 1, camX, camY, 0.36)
+        end
+    end
 end
-function W.hideSmoke(slot) for i = 1, #SMOKE_PUFFS do hide('S' .. slot .. '_' .. i) end end
+function W.hideSmoke(slot)
+    if smokeBorn[slot] then smokeBorn[slot] = nil w3SmokeDraw(slot, 0, 0) end
+    for i = 1, 5 do hide('S' .. slot .. '_' .. i) end
+end
 
 -- everything that is read from disk, while the match is loading: the first time a weapon is drawn or something explodes is no time to do it
 function W.preload()
