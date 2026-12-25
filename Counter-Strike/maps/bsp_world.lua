@@ -2157,6 +2157,31 @@ function W.createView()
                 b.gun.visible = true;
             } else if (b.gun != null) b.gun.visible = false;
         });
+        // Dropped weapons reuse the baked p_ weapon geometry, detached from the player hand mesh.
+        var csDroppedWeaponMeshes = new haxe.ds.StringMap<Mesh>();
+        createCallback('w3DropWeapon', function(id:String, weapon:Int, x:Float, y:Float, z:Float, yaw:Float) {
+            if (W3.weaponGeo == null || W3.weaponMat == null || weapon < 0 || weapon >= W3.weaponGeo.length || W3.view == null) return;
+            var m = csDroppedWeaponMeshes.get(id);
+            if (m == null) {
+                m = new Mesh(W3.weaponGeo[weapon], W3.weaponMat);
+                m.bounds = new NullBounds(true);
+                W3.view.scene.addChild(m);
+                csDroppedWeaponMeshes.set(id, m);
+            } else if (m.geometry != W3.weaponGeo[weapon]) {
+                m.geometry = W3.weaponGeo[weapon];
+            }
+            m.x = x; m.y = z + 2.0; m.z = -y;
+            m.rotationY = yaw * 57.29578;
+            m.rotationZ = 90;
+            m.visible = true;
+        });
+        createCallback('w3DropWeaponHide', function(id:String) {
+            var m = csDroppedWeaponMeshes.get(id);
+            if (m != null) {
+                if (W3.view != null && W3.view.scene != null) W3.view.scene.removeChild(m);
+                csDroppedWeaponMeshes.remove(id);
+            }
+        });
         // ---- first-person weapon (dev-tools/bake_viewmodels.py): one mesh per weapon whose vertex positions are copied from the baked frame
         function vmParse(e, f) {
             var a = [];
@@ -2685,6 +2710,21 @@ end
 function W.hideNade(slot)
     hide('N' .. slot)
     if nadeBody[slot] then nadeBody[slot] = false w3BodyHide('G' .. slot) end
+end
+
+-- A dropped firearm uses its real baked third-person p_ mesh, laid on the floor.
+function W.dropWeapon(uid, model, x, y, z, yaw, camX, camY)
+    local id = 'DW' .. tostring(uid)
+    if not loadModels() and weaponsOk and type(_G.w3DropWeapon) == 'function' then
+        hide(id)
+        w3DropWeapon(tostring(uid), model, x, y, z, yaw or 0)
+    else
+        puff(id, 3, x, y, z + 1, 2.8, camX, camY)
+    end
+end
+function W.hideDropWeapon(uid)
+    hide('DW' .. tostring(uid))
+    if type(_G.w3DropWeaponHide) == 'function' then w3DropWeaponHide(tostring(uid)) end
 end
 
 -- an explosion: age in seconds since it went off. HE: the fireball (CS plays zerogxplode.spr at scale 3) and steam that rises after

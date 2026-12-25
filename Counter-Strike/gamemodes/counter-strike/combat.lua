@@ -110,7 +110,191 @@ function updateBombItem(dt)                       -- flight of the dropped bomb 
     end
 end
 
+-- Dropped primary/pistol weapons. Like CBasePlayer::DropPlayerItem, G drops the active
+-- droppable item; PackDeadPlayerItems also drops the active gun when a player dies.
+droppedWeapons = droppedWeapons or {}
+droppedWeaponIds = droppedWeaponIds or {}
+local droppedWeaponSerial = droppedWeaponSerial or 0
+
+function canDropWeapon(id)
+    local w = weapons[id]
+    -- ReGameDLL_CS: primary and pistol weapons CanDrop(); knife and grenades do not.
+    return w ~= nil and (w.slot == 1 or w.slot == 2) and w.kind ~= 'nade'
+end
+
+function weaponSlotFree(s, id)
+    local want = weapons[id]
+    if not s or not want or (want.slot ~= 1 and want.slot ~= 2) then return false end
+    for owned, w in ipairs(weapons) do
+        if w.slot == want.slot and s.inv and s.inv[owned] then return false end
+    end
+    return true
+end
+
+local function bestWeaponExcept(s, skipped)
+    for _, slot in ipairs({ 1, 2, 3 }) do
+        for id, w in ipairs(weapons) do
+            if id ~= skipped and s.inv[id] and w.slot == slot then return id end
+        end
+    end
+    return W_KNIFE
+end
+
+local function findDroppedWeapon(uid)
+    for _, d in ipairs(droppedWeapons) do if d.uid == uid then return d end end
+end
+
+local function removeDroppedWeapon(uid)
+    for i = #droppedWeapons, 1, -1 do
+        local d = droppedWeapons[i]
+        if d.uid == uid then
+            if BSP and BSP.hideDropWeapon then BSP.hideDropWeapon(d.uid) end
+            table.remove(droppedWeapons, i)
+            return d
+        end
+    end
+end
+
+-- Apply the same authoritative drop event on the owner and every other client.
+function applyWeaponDrop(uid, ownerSid, id, nextWeapon, clip, x, y, z, vx, vy, vz, yaw, death)
+    if droppedWeaponIds[uid] then return true end
+    local owner, w = ships[ownerSid], weapons[id]
+    if not owner or not w or not canDropWeapon(id) then return false end
+    if owner == me and (not owner.inv[id] or owner.weapon ~= id) then return false end
+
+    owner.inv[id] = nil
+    local selected = weapons[nextWeapon] and nextWeapon or bestWeaponExcept(owner, id)
+    if selected == id then selected = bestWeaponExcept(owner, id) end
+    owner.weapon = selected
+    if owner == me then
+        if owner.alive and not death then deploy(selected) end
+        owner.clip = (ammo[selected] and ammo[selected].clip) or weapons[selected].mag
+        owner.reserve = (ammo[selected] and ammo[selected].reserve) or weapons[selected].reserve or 0
+    else
+        owner.clip = weapons[selected].mag or 0
+        owner.reserve = weapons[selected].reserve or 0
+    end
+
+    droppedWeaponIds[uid] = true
+    droppedWeapons[#droppedWeapons + 1] = {
+        uid = uid, owner = ownerSid, weapon = id, clip = max(0, min(w.mag or clip or 0, clip or 0)),
+        x = x, y = y, z = z, vx = vx or 0, vy = vy or 0, vz = vz or 0,
+        ang = yaw or 0, ground = false, age = 0
+    }
+    return true
+end
+
+-- Drop the active primary/pistol, retaining its loaded magazine. Spare ammo stays with the player,
+-- as in the default CSSDK weapon-box path (ammodrop is disabled by default).
+function dropCurrentWeapon(s, death)
+    if not s or not s.alive then return false end
+    local id, w = s.weapon, weapons[s.weapon]
+    if not canDropWeapon(id) or not s.inv[id] then return false end
+
+    local a = s == me and ammo[id] or nil
+    local clip = floor(max(0, min(w.mag or 0, (a and a.clip) or s.clip or w.mag or 0)))
+    local selected = bestWeaponExcept(s, id)
+    local ang = s.ang or 0
+    local fx, fy = cos(ang), sin(ang)
+    local z = s.jumpZ + (s.duck and 18 or 36)
+    local x, y, vx, vy, vz
+    if death then
+        -- PackPlayerItem (PackDeadPlayerItems): drop at the player's origin with 75% of their velocity.
+        x, y = s.x, s.y
+        vx, vy, vz = (s.vx or 0) * 0.75, (s.vy or 0) * 0.75, (s.jumpVZ or 0) * 0.75
+    else
+        -- DropPlayerItem: put it just in front of the player and throw it forward at 400 units/s.
+        x, y = s.x + fx * 10, s.y + fy * 10
+        if BSP and BSP.trace then
+            local t = BSP.trace(0, s.x, s.y, z, x, y, z)
+            if t and t.fraction < 1 then x, y = t.x, t.y end
+        end
+        vx, vy, vz = fx * BOMB_TOSS, fy * BOMB_TOSS, 0
+    end
+
+    droppedWeaponSerial = droppedWeaponSerial + 1
+    local uid = tostring(s.sid) .. ':' .. tostring(droppedWeaponSerial)
+    local ok = applyWeaponDrop(uid, s.sid, id, selected, clip, x, y, z, vx, vy, vz, ang, death == true)
+    if not ok then return false end
+    net(string.format('W|D|%s|%s|%d|%d|%d|%.2f|%.2f|%.2f|%.2f|%.2f|%.2f|%.4f|%d',
+        uid, tostring(s.sid), id, selected, clip, x, y, z, vx, vy, vz, ang, death and 1 or 0))
+    if s == me and not death then sendState() end
+    return true
+end
+
+local function pickupWeaponSelection(s, id)
+    local current, picked = weapons[s.weapon], weapons[id]
+    if not current or picked.slot < current.slot then return id end
+    return s.weapon
+end
+
+-- The pickup packet is sent by the player who touched the weapon box. Receivers trust that
+-- actor's slot check; they still apply the inventory change locally and only once per item id.
+function applyDroppedWeaponPickup(uid, whoSid, selected, trusted)
+    local d, s = findDroppedWeapon(uid), ships[whoSid]
+    if not d or not s or not s.alive then return false end
+    if not trusted and not weaponSlotFree(s, d.weapon) then return false end
+
+    local oldReserve = s == me and ammo[d.weapon] and ammo[d.weapon].reserve or nil
+    if not giveWeapon(s, d.weapon) then return false end
+    if s == me then
+        local a = ammo[d.weapon]
+        a.clip = min(weapons[d.weapon].mag or d.clip, d.clip or 0)
+        if oldReserve ~= nil then a.reserve = oldReserve end
+        if selected == d.weapon and s.weapon ~= d.weapon then deploy(d.weapon)
+        elseif weapons[selected] then s.weapon = selected end
+        sendState()
+        playCsSound('cstrike/weapons/clipin1')
+    else
+        if weapons[selected] then s.weapon = selected end
+        if s.weapon == d.weapon then s.clip = d.clip end
+    end
+    removeDroppedWeapon(uid)
+    return true
+end
+
+local function pickupDroppedWeapon(s, d)
+    if not weaponSlotFree(s, d.weapon) then return false end
+    local selected = pickupWeaponSelection(s, d.weapon)
+    if not applyDroppedWeaponPickup(d.uid, s.sid, selected, false) then return false end
+    net(string.format('W|P|%s|%s|%d', d.uid, tostring(s.sid), selected))
+    return true
+end
+
+function updateDroppedWeapons(dt)
+    for i = #droppedWeapons, 1, -1 do
+        local d = droppedWeapons[i]
+        if not d.ground then
+            d.age = (d.age or 0) + dt
+            if BSP and BSP.toss and d.age < 8 then
+                d.x, d.y, d.z, d.vx, d.vy, d.vz, d.ground = BSP.toss(d.x, d.y, d.z, d.vx, d.vy, d.vz, dt)
+            else
+                d.ground = true
+            end
+        end
+        if d.ground and (game.phase == PH_LIVE or game.phase == PH_FREEZE) then
+            for _, s in ipairs(order) do
+                if s.alive and (s.isLocal or (s.isBot and isBotAuthority())) and weaponSlotFree(s, d.weapon)
+                        and abs(s.x - d.x) <= 18 and abs(s.y - d.y) <= 18
+                        and d.z >= s.jumpZ - 2 and d.z <= s.jumpZ + (s.duck and 36 or 72) then
+                    if pickupDroppedWeapon(s, d) then return end
+                end
+            end
+        end
+    end
+end
+
+function clearDroppedWeapons()
+    for i = #droppedWeapons, 1, -1 do
+        local d = droppedWeapons[i]
+        if BSP and BSP.hideDropWeapon then BSP.hideDropWeapon(d.uid) end
+    end
+    droppedWeapons = {}
+end
+
 function die(victim, killerSid, wIdx, headshot)
+    -- Pack the active primary/pistol before death removes C4 (which has its own drop path).
+    dropCurrentWeapon(victim, true)
     markDead(victim, headshot)
     victim.deaths = victim.deaths + 1
     local killer = ships[killerSid]

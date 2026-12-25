@@ -140,11 +140,15 @@ local function c4Arming()
 end
 
 function H.actions(dt, live, len, holding)
-    if live and me.alive and bomb.carrier == me.sid and not bomb.planted and tapped('G') then
-        dropBomb(me)
-        local d = bomb.dropped
-        if d then
-            net(string.format('I|0|%d|%d|%d|%s|%d|%d|%d', floor(d.x), floor(d.y), floor(d.z), me.sid, floor(d.vx), floor(d.vy), floor(d.vz)))
+    if me.alive and (live or game.phase == PH_FREEZE) and tapped('G') then
+        if me.weapon == W_C4 and bomb.carrier == me.sid and not bomb.planted then
+            dropBomb(me)
+            local d = bomb.dropped
+            if d then
+                net(string.format('I|0|%d|%d|%d|%s|%d|%d|%d', floor(d.x), floor(d.y), floor(d.z), me.sid, floor(d.vx), floor(d.vy), floor(d.vz)))
+            end
+        elseif not dropCurrentWeapon(me, false) then
+            playFlat('cstrike/common/wpn_denyselect', 0.4)
         end
     end
     act.planting = c4Arming()
@@ -173,7 +177,7 @@ end
 
 -- ===== frame =====
 function H.afterMe(dt) updateNades(dt) updateHostages(dt) end
-function H.worldTick(dt) updateBombItem(dt) end
+function H.worldTick(dt) updateBombItem(dt) updateDroppedWeapons(dt) end
 function H.afterWorld(dt, t) updateBomb(t) end
 function H.authority(dt)
     -- round state machine (only the authority drives it; everybody else follows its G messages)
@@ -235,6 +239,9 @@ end
 function H.drawObjects(ct)
     if bomb.dropped and not bomb.planted then BSP.bomb(true, bomb.dropped.x, bomb.dropped.y, bomb.dropped.z, false, true)
     else BSP.bomb(bomb.planted and not bomb.defused and not bomb.exploded, bomb.x, bomb.y, bomb.z, clock < V.beepUntil) end
+    for _, d in ipairs(droppedWeapons) do
+        BSP.dropWeapon(d.uid, viewOf(d.weapon) - 1, d.x, d.y, d.z, d.ang, ct.x, ct.y)
+    end
     local ni, bi = 0, 0
     for _, n in ipairs(nades) do
         if not n.dead and ni < 8 then if not n.rest then n.spin = clock * 9 end BSP.nade(ni, n.kind, n.x, n.y, n.z, ct.x, ct.y, n.spin or 0) ni = ni + 1

@@ -30,6 +30,7 @@ function spawnShip(s, index)                      -- put one ship on its team's 
 end
 
 function startRound()               -- everyone back to their spawn, full health
+    clearDroppedWeapons()
     for _, b in ipairs(tracers) do b.active = false end
     nades, smokes = {}, {}
     resetHostages()
