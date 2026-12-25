@@ -94,25 +94,29 @@ function playCsSound(path, volume)
     if type(_G.playSound) == 'function' then playSound(path, volume or 1) end
 end
 
--- Directional audio is recalculated while each sound is playing, so turning or moving does not leave a long sound
--- fixed at the stereo position it had when it started. The sounds are mono, which lets the engine pan them.
+-- Directional audio is refreshed while sounds play. Calculate the listener once per frame;
+-- map ambient emitters only create an audio voice while the listener is inside their audible radius.
 local directionalSounds = {}
 local directionalSoundId = 0
+local ambientEmitters = {}
+local audioUpdateParts = {}
 
-local function directionalAudioMix(x, y, maxDist, gain, angle)
-    -- the ears are where the camera is: a dead player hears from the player he is watching, not from his own body
+local function audioListener()
     local ear = (camTarget and camTarget()) or me
-    local dx, dy = x - ear.x, y - ear.y
+    return ear.x, ear.y, ear.ang or me.ang
+end
+
+local function directionalAudioMix(x, y, maxDist, gain, lx, ly, angle)
+    local dx, dy = x - lx, y - ly
     local d = sqrt(dx * dx + dy * dy)
-    if d >= maxDist then return 0, 0, false end
+    if maxDist and d >= maxDist then return 0, 0, false end
 
     local volume = max(0.08, 1 - d / maxDist) * (gain or 1)
     local pan = 0
     if d > 24 then
         local ux, uy = dx / d, dy / d
-        local a = angle or (camTargetAng and camTargetAng() or me.ang)
-        pan = max(-1, min(1, (-sin(a) * ux + cos(a) * uy) * 0.95))
-        local ahead = cos(a) * ux + sin(a) * uy
+        pan = max(-1, min(1, (-sin(angle) * ux + cos(angle) * uy) * 0.95))
+        local ahead = cos(angle) * ux + sin(angle) * uy
         if ahead < 0 then volume = volume * (1 + ahead * 0.28) end
     end
     return volume, pan, true
@@ -120,10 +124,10 @@ end
 
 function playAt(path, x, y, maxDist, gain, pitch)
     if not me then return end
-    local volume, pan, inRange = directionalAudioMix(x, y, maxDist, gain)
+    local lx, ly, angle = audioListener()
+    local volume, pan, inRange = directionalAudioMix(x, y, maxDist, gain, lx, ly, angle)
     if not inRange then return end
     if type(_G.csSound) == 'function' then
-        -- Generate the ID in Lua instead of relying on a host callback return value.
         directionalSoundId = directionalSoundId + 1
         local id = directionalSoundId
         csSound(id, path, volume, pan, pitch or 1)
@@ -133,8 +137,7 @@ function playAt(path, x, y, maxDist, gain, pitch)
     end
 end
 
--- a sound with no place (a radio line): full volume, centred, any pitch. It goes through the same csSound / csSoundFrame pair, so the
--- host callback also forgets it when it ends.
+-- A sound with no place (a radio line): full volume, centred, any pitch.
 function playFlat(path, volume, pitch)
     if type(_G.csSound) ~= 'function' then playCsSound(path, volume or 1) return end
     directionalSoundId = directionalSoundId + 1
@@ -143,33 +146,77 @@ function playFlat(path, volume, pitch)
     directionalSounds[#directionalSounds + 1] = { id = id, flat = volume or 1 }
 end
 
--- a looping sound at a place (maxDist nil: everywhere); it never ends, only its volume follows the listener
-function playLoop(path, x, y, maxDist, gain, pitch)
-    if type(_G.csLoop) ~= 'function' then return end
-    directionalSoundId = directionalSoundId + 1
-    local id = directionalSoundId
-    if maxDist then
-        local volume, pan = directionalAudioMix(x, y, maxDist, gain)
-        csLoop(id, path, volume, pan, pitch or 1)
-        directionalSounds[#directionalSounds + 1] = { id = id, x = x, y = y, maxDist = maxDist, gain = gain or 1 }
-    else
-        csLoop(id, path, gain or 1, 0, pitch or 1)
-        directionalSounds[#directionalSounds + 1] = { id = id, flat = gain or 1 }
+local function removeDirectionalSound(id)
+    for i = #directionalSounds, 1, -1 do
+        if directionalSounds[i].id == id then
+            table.remove(directionalSounds, i)
+            return
+        end
     end
 end
 
+local function startAmbientEmitter(e, lx, ly, angle)
+    if e.id or type(_G.csLoop) ~= 'function' then return end
+    local volume, pan = e.gain, 0
+    if e.maxDist then
+        local inRange
+        volume, pan, inRange = directionalAudioMix(e.x, e.y, e.maxDist, e.gain, lx, ly, angle)
+        if not inRange then return end
+    end
+    directionalSoundId = directionalSoundId + 1
+    e.id = directionalSoundId
+    csLoop(e.id, e.path, volume, pan, e.pitch)
+    local record = { id = e.id, x = e.x, y = e.y, maxDist = e.maxDist, gain = e.gain, loop = true }
+    if not e.maxDist then record.flat = e.gain end
+    directionalSounds[#directionalSounds + 1] = record
+end
+
+-- Ambient emitters are cheap Lua records. Start their audio voice only when audible,
+-- and stop it again when the listener leaves the radius (rather than updating a silent voice forever).
+local function updateAmbientEmitters(lx, ly, angle)
+    for i = 1, #ambientEmitters do
+        local e = ambientEmitters[i]
+        if e.maxDist then
+            local dx, dy = e.x - lx, e.y - ly
+            local inRange = dx * dx + dy * dy < e.maxDist * e.maxDist
+            if inRange then
+                if not e.id then startAmbientEmitter(e, lx, ly, angle) end
+            elseif e.id then
+                if type(_G.csLoopStop) == 'function' then csLoopStop(e.id) end
+                removeDirectionalSound(e.id)
+                e.id = nil
+            end
+        elseif not e.id then
+            startAmbientEmitter(e, lx, ly, angle)
+        end
+    end
+end
+
+-- Register a map ambient loop. Positional loops are activated lazily when the listener enters range.
+function playLoop(path, x, y, maxDist, gain, pitch)
+    if type(_G.csLoop) ~= 'function' then return end
+    ambientEmitters[#ambientEmitters + 1] = {
+        path = path, x = x, y = y, maxDist = maxDist, gain = gain or 1, pitch = pitch or 1
+    }
+end
+
 function updateDirectionalAudio()
-    if #directionalSounds == 0 or not me or type(_G.csSoundFrame) ~= 'function' then return end
-    local angle = camTargetAng and camTargetAng() or me.ang
-    local updates = {}
+    if not me then return end
+    local lx, ly, angle = audioListener()
+    updateAmbientEmitters(lx, ly, angle)
+    if #directionalSounds == 0 or type(_G.csSoundFrame) ~= 'function' then return end
+
+    local count = 0
     for i = 1, #directionalSounds do
         local s = directionalSounds[i]
         local volume, pan = s.flat or 0, 0
-        if not s.flat then volume, pan = directionalAudioMix(s.x, s.y, s.maxDist, s.gain, angle) end
-        updates[#updates + 1] = tostring(s.id) .. ',' .. tostring(volume) .. ',' .. tostring(pan)
+        if not s.flat then volume, pan = directionalAudioMix(s.x, s.y, s.maxDist, s.gain, lx, ly, angle) end
+        count = count + 1
+        audioUpdateParts[count] = tostring(s.id) .. ',' .. tostring(volume) .. ',' .. tostring(pan)
     end
+    for i = count + 1, #audioUpdateParts do audioUpdateParts[i] = nil end
 
-    local finished = csSoundFrame(table.concat(updates, ';'))
+    local finished = csSoundFrame(table.concat(audioUpdateParts, ';'))
     if type(finished) ~= 'string' or finished == '' then return end
     local ended = {}
     for id in string.gmatch(finished, '[^,]+') do
@@ -177,7 +224,14 @@ function updateDirectionalAudio()
         if number then ended[number] = true end
     end
     for i = #directionalSounds, 1, -1 do
-        if ended[directionalSounds[i].id] then table.remove(directionalSounds, i) end
+        local id = directionalSounds[i].id
+        if ended[id] then
+            table.remove(directionalSounds, i)
+            -- A loop should only be removed by range/teardown, but clear its emitter link if the host lost it.
+            for j = 1, #ambientEmitters do
+                if ambientEmitters[j].id == id then ambientEmitters[j].id = nil end
+            end
+        end
     end
 end
 

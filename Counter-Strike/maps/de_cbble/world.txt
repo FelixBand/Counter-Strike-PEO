@@ -28391,6 +28391,18 @@ B 4576 4640 -256 5120 5248 -64
 @usables
 @breakables
 @water
+@ambients
+256 3456 128 8 100 52 ambience/sheep
+240 3952 128 8 100 52 ambience/cow
+4448 3968 320 8 100 52 ambience/crow
+4288 1216 224 8 100 52 ambience/crow
+3168 1376 320 8 100 52 ambience/sparrow
+1056 2112 224 8 100 52 ambience/crow
+2432 2560 392 8 100 52 ambience/sparrow
+5240 5576 304 8 100 52 ambience/cow
+4136 3120 272 8 100 52 ambience/sheep
+1680 5248 152 8 100 52 ambience/crow
+2320 1256 584 8 100 52 ambience/crow
 @meta
 5824 6592 0.0348908
 @mode

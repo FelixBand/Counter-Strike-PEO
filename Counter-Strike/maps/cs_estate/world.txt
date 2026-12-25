@@ -24853,6 +24853,12 @@
 125 1e+22 1 0 5 255 0 0
 @water
 3103 -3 61 98 110 57 1443 611 -505 1456 624 -502
+@ambients
+688 2328 -536 1 100 2 ambience/cricket
+1684 216 -512 1 100 2 ambience/cricket
+1224 852 -328 1 100 2 ambience/deadsignal1
+1608 1232 -420 15 100 36 ambience/Doorbell
+1976 2080 -456 3 100 52 ambience/wren1
 @meta
 3080 3296 0.0697816
 @mode

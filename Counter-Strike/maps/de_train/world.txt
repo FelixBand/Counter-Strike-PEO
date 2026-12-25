@@ -15397,6 +15397,18 @@ B 2008 3352 -360 2744 3576 -224
 @usables
 @breakables
 @water
+@ambients
+336 376 -124 10 100 4 ambience/tankidle1
+2528 2128 340 3 100 33 ambience/jetflyby1
+2876 572 32 2 100 36 ambience/wren1
+2272 856 -192 4 100 2 ambience/flies
+4148 3464 -112 3 100 4 ambience/boomer
+2016 2344 -184 2 100 34 ambience/dog6
+2188 3208 -320 2 100 34 ambience/dog7
+2300 948 -192 3 100 2 ambience/flies
+1572 852 -160 3 100 2 ambience/flies
+1644 852 -96 3 100 2 ambience/flies
+1716 852 -168 4 100 2 ambience/flies
 @meta
 4224 4040 0.0544508
 @mode

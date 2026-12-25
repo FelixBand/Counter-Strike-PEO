@@ -133,37 +133,55 @@ function onCreate()
         });
         // mouse wheel ticks since the last frame (up is positive)
         createCallback('csWheel', function() { return FlxG.mouse.wheel; });
-        // Keep handles for positional sounds so Lua can refresh their pan/volume as the listener moves.
-        // Use a simple array: this callback runs inside the existing Lua/Haxe bridge on all targets.
+        // Keep sound records in an ID map so each per-frame update is constant-time, not a linear scan.
+        // The small array is retained only for handling recycled FlxSound objects and stopping loops at teardown.
         var csDirectionalSounds:Array<Dynamic> = [];
+        var csDirectionalById:Map<Int, Dynamic> = new Map();
+        var csRememberDirectionalSound = function(id:Int, snd:Dynamic, loop:Bool):Void {
+            for (old in csDirectionalSounds.copy()) if (old.sound == snd) {
+                csDirectionalSounds.remove(old);
+                csDirectionalById.remove(old.id);
+            }
+            var record:Dynamic = { id: id, sound: snd, loop: loop };
+            csDirectionalSounds.push(record);
+            csDirectionalById.set(id, record);
+        };
         createCallback('csSound', function(id:Int, path:String, vol:Float, pan:Float, pitch:Float) {
             try {
                 var snd = FlxG.sound.play(Paths.sound(path), vol);
                 if (snd != null) {
                     snd.pan = pan;
                     snd.pitch = pitch;
-                    // FlxG.sound may recycle a FlxSound object; an object can belong to only one ID.
-                    for (old in csDirectionalSounds.copy()) if (old.sound == snd) csDirectionalSounds.remove(old);
-                    csDirectionalSounds.push({ id: id, sound: snd });
+                    csRememberDirectionalSound(id, snd, false);
                 }
             } catch (e:Dynamic) {}
         });
-        // A looping sound (a map's ambient_generic): it stays in the same list, so csSoundFrame keeps its volume and pan up to date.
         createCallback('csLoop', function(id:Int, path:String, vol:Float, pan:Float, pitch:Float) {
             try {
                 var snd = FlxG.sound.play(Paths.sound(path), vol, true);
                 if (snd != null) {
                     snd.pan = pan;
                     snd.pitch = pitch;
-                    for (old in csDirectionalSounds.copy()) if (old.sound == snd) csDirectionalSounds.remove(old);
-                    csDirectionalSounds.push({ id: id, sound: snd, loop: true });
+                    csRememberDirectionalSound(id, snd, true);
                 }
             } catch (e:Dynamic) {}
         });
-        createCallback('csLoopStopAll', function() {
-            for (record in csDirectionalSounds.copy()) if (record.loop == true && record.sound != null) { record.sound.stop(); csDirectionalSounds.remove(record); }
+        createCallback('csLoopStop', function(id:Int) {
+            var record = csDirectionalById.get(id);
+            if (record != null && record.loop == true) {
+                try { if (record.sound != null) record.sound.stop(); } catch (e:Dynamic) {}
+                csDirectionalById.remove(id);
+                csDirectionalSounds.remove(record);
+            }
         });
-        // One host callback per frame updates every active sound in a single bridge call.
+        createCallback('csLoopStopAll', function() {
+            for (record in csDirectionalSounds.copy()) if (record.loop == true) {
+                try { if (record.sound != null) record.sound.stop(); } catch (e:Dynamic) {}
+                csDirectionalById.remove(record.id);
+                csDirectionalSounds.remove(record);
+            }
+        });
+        // One host callback per frame updates every active sound in one bridge call, using O(1) ID lookup.
         createCallback('csSoundFrame', function(updates:String) {
             var finished:Array<String> = [];
             if (updates == null || updates.length == 0) return "";
@@ -172,21 +190,17 @@ function onCreate()
                 if (fields.length < 3) continue;
                 var id = Std.parseInt(fields[0]);
                 if (id == null) continue;
-                var found = false;
-                for (record in csDirectionalSounds) {
-                    if (record.id == id) {
-                        found = true;
-                        if (record.sound == null || !record.sound.playing) {
-                            csDirectionalSounds.remove(record);
-                            finished.push(Std.string(id));
-                        } else {
-                            record.sound.volume = Std.parseFloat(fields[1]);
-                            record.sound.pan = Std.parseFloat(fields[2]);
-                        }
-                        break;
-                    }
+                var record = csDirectionalById.get(id);
+                if (record == null) {
+                    finished.push(Std.string(id));
+                } else if (record.sound == null || !record.sound.playing) {
+                    csDirectionalById.remove(id);
+                    csDirectionalSounds.remove(record);
+                    finished.push(Std.string(id));
+                } else {
+                    record.sound.volume = Std.parseFloat(fields[1]);
+                    record.sound.pan = Std.parseFloat(fields[2]);
                 }
-                if (!found) finished.push(Std.string(id));
             }
             return finished.join(",");
         });

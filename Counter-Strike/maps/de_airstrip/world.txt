@@ -65551,6 +65551,13 @@ B 656 5568 0 1200 6016 64
 @usables
 @breakables
 @water
+@ambients
+1968 3392 320 3 100 8 ambience/birds9
+576 2624 320 3 100 8 ambience/birds3
+928 4992 320 3 100 8 ambience/birds5
+1600 2224 64 3 100 8 ambience/birds4
+3312 1840 320 3 100 8 ambience/birds8
+4096 2816 320 3 100 8 ambience/birds3
 @meta
 4352 6816 0.0337441
 @mode

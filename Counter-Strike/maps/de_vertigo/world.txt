@@ -18050,6 +18050,9 @@ B 2336 864 0 2608 1216 80
 @usables
 @breakables
 @water
+@ambients
+2528 2528 128 4 100 8 ambience/wind2
+2400 2528 96 10 100 49 ambience/fallscream
 @meta
 2944 2944 0.078125
 @mode

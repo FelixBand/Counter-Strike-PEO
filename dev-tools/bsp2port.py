@@ -898,6 +898,9 @@ def ambient_rows(bsp, ox, oy):
         if e.get('classname') != 'ambient_generic':
             continue
         msg = (e.get('message') or '').strip().replace('\\', '/')
+        # BSP entities usually store a path relative to sound/, but some custom maps prefix it with sound/ or cstrike/sound/.
+        msg = re.sub(r'^(?:(?:cstrike|valve)/)?sound/', '', msg, flags=re.I)
+        msg = re.sub(r'^(?:cstrike|valve)/', '', msg, flags=re.I).lstrip('/')
         if not msg or msg[0] in '!*' or re.search(r'\s', msg):
             continue
         if msg.lower().endswith('.wav'):

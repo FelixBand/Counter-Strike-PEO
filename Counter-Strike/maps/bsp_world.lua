@@ -473,6 +473,7 @@ function D.draw()                                          -- put every door mes
 end
 
 W.doors = D
+W.ambientsPresent = sec.ambients ~= nil                    -- lets the engine distinguish old world.txt files from maps with no emitters
 W.ambients = sec.ambients or {}                            -- ambient_generic: x y z volume pitch flags wav (engine/map.lua AMB)
 function W.nearTrigger(x, y, z)                              -- a trigger volume that works a door is within reach (a keypad)
     for _, b in ipairs(D.buttons) do if b.kind == 2 and inBox(b, x, y, z, 48) then return true end end

@@ -36558,6 +36558,9 @@ B 3308 1069 -161 3522 1430 -7
 @usables
 @breakables
 @water
+@ambients
+411 112 175 4 100 1 storm/thunder-theme
+2667 4926 77 4 100 1 storm/thunder-theme
 @meta
 4436 5450 0.0422018
 @mode

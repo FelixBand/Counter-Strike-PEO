@@ -38999,6 +38999,10 @@
 182 150 4 0 13 255 0 0
 183 150 4 0 14 255 0 0
 @water
+@ambients
+1616 2720 -224 10 100 2 ambience/tankidle2
+1160 808 -248 10 100 8 ambience/wind2
+3732 3614 -224 10 100 2 ambience/tankidle2
 @meta
 5376 4232 0.0427827
 @mode

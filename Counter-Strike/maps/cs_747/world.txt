@@ -28748,6 +28748,16 @@
 37 10 2 0 9 255 0 0
 38 10 2 0 10 255 0 0
 @water
+@ambients
+3328 3424 -96 10 100 8 misc/plane_drone
+1472 3424 -96 10 100 8 misc/plane_drone
+1984 2688 576 10 100 1 ambience/jetflyby1
+2320 3472 -48 9 100 34 ambience/dog3
+1456 848 -160 5 100 2 ambience/mechwhine
+3200 1472 448 5 100 8 ambience/wind2
+1792 1504 448 5 100 8 ambience/wind2
+2400 3104 -64 7 100 2 ambience/computalk2
+2368 2048 256 7 100 2 ambience/computalk2
 @meta
 4160 5184 0.0443673
 @mode

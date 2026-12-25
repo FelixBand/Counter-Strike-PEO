@@ -30747,6 +30747,55 @@
 127 2 1 0 85 255 0 0
 128 2 1 0 86 255 0 0
 @water
+@ambients
+2184 1632 -96 6 100 34 buttons/latchlocked2
+2184 2000 -128 6 100 34 buttons/latchlocked2
+2072 1792 -96 6 100 34 buttons/latchlocked1
+2576 2024 -384 6 100 34 buttons/latchlocked2
+2128 2024 -384 6 100 34 buttons/latchlocked2
+2536 2432 -384 6 100 34 buttons/latchlocked1
+3000 736 -384 6 100 34 buttons/latchlocked1
+536 1392 -336 6 100 34 buttons/latchlocked1
+216 1904 -304 6 100 34 buttons/latchlocked1
+216 2544 -304 6 100 34 buttons/latchlocked2
+328 2352 -304 6 100 34 buttons/latchlocked1
+368 2600 -576 6 100 34 buttons/latchlocked2
+2320 2136 -384 6 100 34 buttons/latchlocked1
+496 544 0 3 100 4 ambience/wind2
+880 1248 0 3 100 4 ambience/wind2
+496 1040 -120 6 100 40 ambience/car1
+368 864 -168 4 100 40 ambience/car1
+496 928 -168 5 100 40 ambience/car2
+496 672 -120 5 100 40 ambience/car1
+496 800 -120 4 100 40 ambience/car2
+1280 928 -136 10 100 40 ambience/copter
+984 3312 -104 6 100 40 ambience/dog3
+744 3200 -344 3 100 40 ambience/dog2
+744 3040 -280 5 100 4 ambience/wind2
+840 2912 -304 10 100 40 ambience/copter
+840 2688 -280 6 100 40 ambience/dog1
+216 2544 -184 1 100 40 ambience/alarm1
+2912 952 -48 2 100 40 ambience/alarm1
+2720 744 -192 3 100 40 ambience/dog2
+2480 1112 192 5 100 8 ambience/wind2
+2384 1032 192 10 100 40 ambience/copter
+2320 760 128 6 100 40 ambience/dog3
+2128 1128 -48 8 100 40 ambience/dog1
+2872 2184 -232 3 100 40 ambience/dog3
+2712 1704 -392 4 100 40 ambience/cat1
+2952 1944 -80 5 100 4 ambience/wind2
+2952 1704 -72 5 100 40 ambience/dog2
+1552 2312 32 5 100 4 ambience/wind2
+1200 2208 -96 10 100 40 ambience/copter
+1456 2416 -72 3 100 40 ambience/dog2
+2144 2336 -280 2 100 40 ambience/dog4
+2416 2784 32 5 100 4 ambience/wind2
+2528 2672 -72 3 100 40 ambience/dog2
+752 2976 -216 5 100 40 ambience/car1
+752 3040 -216 4 100 40 ambience/car2
+752 3104 -216 3 100 40 ambience/car1
+752 3168 -216 8 100 40 ambience/car2
+752 3280 -216 6 100 40 ambience/car1
 @meta
 3024 3552 0.0647523
 @mode

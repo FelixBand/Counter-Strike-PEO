@@ -27643,6 +27643,17 @@ B 2168 2388 -480 2576 2564 -448
 26 1e+08 6 0 15 255 0 200
 27 1e+08 6 0 16 255 0 200
 @water
+@ambients
+4024 1252 -406 10 100 4 ambience/wind1
+4048 1616 -407 10 100 4 ambience/wind1
+2720 2764 -417 3 100 2 ambience/industrial4
+2523 2763 -417 3 100 2 ambience/industrial4
+2304 2763 -418 3 100 2 ambience/industrial4
+2136 2761 -419 3 100 2 ambience/industrial4
+1952 2761 -320 3 100 2 ambience/industrial4
+1746 2761 -319 3 100 2 ambience/industrial4
+1564 2761 -319 3 100 2 ambience/industrial4
+2872 2762 -418 3 100 2 ambience/industrial4
 @meta
 4296 2852 0.0535382
 @mode
