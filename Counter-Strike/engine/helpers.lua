@@ -100,7 +100,9 @@ local directionalSounds = {}
 local directionalSoundId = 0
 
 local function directionalAudioMix(x, y, maxDist, gain, angle)
-    local dx, dy = x - me.x, y - me.y
+    -- the ears are where the camera is: a dead player hears from the player he is watching, not from his own body
+    local ear = (camTarget and camTarget()) or me
+    local dx, dy = x - ear.x, y - ear.y
     local d = sqrt(dx * dx + dy * dy)
     if d >= maxDist then return 0, 0, false end
 
