@@ -1671,7 +1671,7 @@ function W.createView()
     addHaxeLibrary('NullBounds', 'away3d.bounds')
     addHaxeLibrary('BoundingSphere', 'away3d.bounds')
     runHaxeCode([==[
-        var W3 = { quads: new haxe.ds.StringMap(), doors: new haxe.ds.IntMap(), skyFaces: null };
+        var W3 = { quads: new haxe.ds.StringMap(), doors: new haxe.ds.IntMap() };
         game.variables.set('w3', W3);
 
         function subGeometry(v, idx) {
@@ -1960,6 +1960,14 @@ function W.createView()
             return true;
         });
         // ---- real 3D players (dev-tools/bake_meshes.py): one shared geometry per pose, swapped on the soldier's two meshes
+        // A pose is only turned into a mesh when somebody first needs it (geoAt). The file holds ~1000 poses per team (the pitch bank
+        // alone is 800 of them, 90 % of the numbers), but a soldier only ever shows a handful, so loading no longer parses them all.
+        function geoAt(team:Int, no:Int) {
+            var cache = W3.modelGeo[team];
+            var g = cache[no];
+            if (g == null) { g = W3.modelMake[team](no); cache[no] = g; }
+            return g;
+        }
         createCallback('w3ModelsLoad', function(team:Int, text:String, img:String) {
             try {
                 var lines = text.split('\n');
@@ -1968,11 +1976,20 @@ function W.createView()
                 var pitchCount = head.length > 3 ? Std.parseInt(head[3]) : 0;
                 var pitchStart = head.length > 4 ? Std.parseInt(head[4]) : 24;
                 var pitchPoseCount = head.length > 5 ? Std.parseInt(head[5]) : 0;
-                var cursor = 1;
-                var geos = [];
-                var idxs = [];
-                function readPose() {
-                    var f = lines[cursor + 1].split(' ');
+                var total = n + pitchCount * pitchPoseCount;      // pose number: the base poses, then the pitch bank sample by sample
+                var idxCache = [];
+                function getIdx(no:Int) {                         // a pose's index line; "=k" means the same triangles as pose k
+                    var c = idxCache[no];
+                    if (c != null) return c;
+                    var il = lines[3 + no * 3];
+                    var ii = [];
+                    if (il.charAt(0) == '=') ii = getIdx(Std.parseInt(il.substr(1)));
+                    else for (s in il.split(' ')) if (s != '') ii.push(Std.parseInt(s));
+                    idxCache[no] = ii;
+                    return ii;
+                }
+                function makePose(no:Int) {
+                    var f = lines[2 + no * 3].split(' ');
                     var nv = Std.int(f.length / 5);
                     var v = [];
                     for (k in 0...nv) {
@@ -1980,38 +1997,30 @@ function W.createView()
                         v.push(0); v.push(1); v.push(0); v.push(1); v.push(0); v.push(0);
                         v.push(Std.parseFloat(f[k * 5 + 3])); v.push(Std.parseFloat(f[k * 5 + 4])); v.push(0); v.push(0);
                     }
-                    var ii = [];
-                    var il = lines[cursor + 2];
-                    if (il.charAt(0) == '=') ii = idxs[Std.parseInt(il.substr(1))];
-                    else for (s in il.split(' ')) if (s != '') ii.push(Std.parseInt(s));
-                    idxs.push(ii);
-                    cursor += 3;
                     var g = new Geometry();
-                    g.addSubGeometry(subGeometry(v, ii));
+                    g.addSubGeometry(subGeometry(v, getIdx(no)));
                     return g;
-                }
-                for (i in 0...n) geos.push(readPose());
-                var pitchGeos = [];
-                for (p in 0...pitchCount) {
-                    var row = [];
-                    for (j in 0...pitchPoseCount) row.push(readPose());
-                    pitchGeos.push(row);
                 }
                 if (W3.modelGeo == null) {
                     W3.modelGeo = [null, null, null, null, null, null, null, null, null];           // 0 T, 1 CT, 2-3 hostages, 4-5 bomb, 6-8 grenades
                     W3.modelMat = [null, null, null, null, null, null, null, null, null];
-                    W3.modelPitchGeo = [null, null, null, null, null, null, null, null, null];
+                    W3.modelMake = [null, null, null, null, null, null, null, null, null];
+                    W3.modelBase = [0, 0, 0, 0, 0, 0, 0, 0, 0];
                     W3.modelPitchCount = [0, 0, 0, 0, 0, 0, 0, 0, 0];
                     W3.modelPitchStart = [24, 24, 24, 24, 24, 24, 24, 24, 24];
                     W3.modelPitchPoseCount = [0, 0, 0, 0, 0, 0, 0, 0, 0];
                     W3.bodies = new haxe.ds.StringMap();
                 }
-                W3.modelGeo[team] = geos;
+                var cache = [];
+                for (i in 0...total) cache.push(null);
+                W3.modelGeo[team] = cache;
+                W3.modelMake[team] = makePose;
+                W3.modelBase[team] = n;
                 W3.modelMat[team] = textured(img, true);
-                W3.modelPitchGeo[team] = pitchGeos;
                 W3.modelPitchCount[team] = pitchCount;
                 W3.modelPitchStart[team] = pitchStart;
                 W3.modelPitchPoseCount[team] = pitchPoseCount;
+                geoAt(team, 0);                                // (a bad file fails here, at load, not later)
                 return 'ok ' + n + ' poses, ' + pitchCount + ' pitch samples';
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
         });
@@ -2061,7 +2070,7 @@ function W.createView()
                 if (b != null) { W3.view.scene.removeChild(b.parts[0].m); W3.view.scene.removeChild(b.parts[1].m); }
                 b = { team: team, parts: [] };
                 for (k in 0...2) {
-                    var m = new Mesh(geos[0], W3.modelMat[team]);
+                    var m = new Mesh(geoAt(team, 0), W3.modelMat[team]);
                     m.bounds = new NullBounds(true);
                     W3.view.scene.addChild(m);
                     b.parts.push({ m: m, pose: 0, pitchIndex: -1 });
@@ -2074,7 +2083,7 @@ function W.createView()
                 var part = b.parts[k];
                 if (poses[k] < 0) { part.m.visible = false; continue; }
                 part.m.visible = true;
-                var selected:Dynamic = geos[poses[k]];
+                var selected:Dynamic = geoAt(team, poses[k]);
                 var pitchIndex = -1;
                 if (k == 1 && W3.modelPitchCount[team] > 0) {
                     var pitchPose = -1;
@@ -2083,7 +2092,7 @@ function W.createView()
                     if (pitchPose >= 0 && pitchPose < W3.modelPitchPoseCount[team]) {
                         var pitchDegrees = Math.max(-15.0, Math.min(15.0, -pitch * 57.29578));
                         pitchIndex = Std.int(Math.floor((pitchDegrees + 15.0) * (W3.modelPitchCount[team] - 1) / 30.0 + 0.5));
-                        selected = W3.modelPitchGeo[team][pitchIndex][pitchPose];
+                        selected = geoAt(team, W3.modelBase[team] + pitchIndex * W3.modelPitchPoseCount[team] + pitchPose);
                     }
                 }
                 if (part.pose != poses[k] || part.pitchIndex != pitchIndex) {
@@ -2305,38 +2314,6 @@ function W.createView()
             if (q != null) q.mesh.visible = false;
         });
 
-        // The sky box (what GoldSrc / Xash3D draw for the "sky" faces of a map): six faces of a cube around the camera. The cube moves
-        // with the camera and never turns, so the sky shows the view's rotation but no parallax. Its distance is larger than anything
-        // in the map, so it is only ever seen where nothing else was drawn: through the sky faces. `paths` are the six images in the
-        // order of the faces; `v` holds 6 faces x 4 corners x (x, y, z, u, v), relative to the camera, in the renderer's axes.
-        createCallback('w3SkyBox', function(paths:String, half:Float, v) {
-            try {
-                var names = paths.split(',');
-                if (W3.skyFaces != null) for (m in W3.skyFaces) W3.view.scene.removeChild(m);
-                W3.skyFaces = [];
-                for (f in 0...6) {
-                    var q = [];
-                    for (k in 0...4) {
-                        var o = (f * 4 + k) * 5;
-                        q.push(v[o]); q.push(v[o + 1]); q.push(v[o + 2]);
-                        q.push(0); q.push(1); q.push(0); q.push(1); q.push(0); q.push(0);
-                        q.push(v[o + 3]); q.push(v[o + 4]); q.push(0); q.push(0);
-                    }
-                    var made = mesh(q, [0, 1, 2, 0, 2, 3], textured(names[f], false));
-                    made.mesh.bounds = new NullBounds(true);
-                    W3.skyFaces.push(made.mesh);
-                }
-                if (W3.lens.far < half * 1.75) W3.lens.far = half * 1.75;     // the cube's corners must stay inside the far plane
-                return 'ok';
-            } catch (e:Dynamic) {
-                W3.skyFaces = null;
-                return 'error: ' + Std.string(e);
-            }
-        });
-        createCallback('w3SkyBoxShow', function(on:Bool) {
-            if (W3.skyFaces != null) for (m in W3.skyFaces) m.visible = on;
-        });
-
         createCallback('w3Camera', function(x:Float, y:Float, z:Float, tx:Float, ty:Float, tz:Float, fov:Float) {
             var view = W3.view;
             W3.lens.fieldOfView = fov;
@@ -2344,7 +2321,6 @@ function W.createView()
             view.camera.y = y;
             view.camera.z = z;
             view.camera.lookAt(new Vector3D(tx, ty, tz));
-            if (W3.skyFaces != null) for (m in W3.skyFaces) { m.x = x; m.y = y; m.z = z; }
         });
     ]==])
     local meshText = getTextFromFile('maps/' .. name .. '/mesh.txt')
@@ -2353,57 +2329,12 @@ function W.createView()
     local result = w3Init(name, meshText)
     debugPrint('3D view: ' .. tostring(result) .. took(t0, meshText))
     if type(result) == 'string' and string.sub(result, 1, 2) == 'ok' then
-        W.skyLoad(name)
         W.doors.drawAll()
         for _, b in ipairs(B.list) do W.gibs.load(b.material) end       -- now, not at the first break
         return '', result
     end
     return tostring(result)
 end
-
--- ===== sky box (Xash3D: ref/gl/gl_warp.c MakeSkyVec, ref/common/ref_skybox.c, engine/client/dll_int/ref_common.c) ============
--- maps/<name>/sky.txt (dev-tools/bake_skies.py) holds "<skyname> <half the edge of the cube>"; the faces are images/skybox/<skyname><suffix>.png.
--- The faces of the cube, in the engine's order (+x, -x, +y, -y, +z, -z) and the file each one shows (r_skyTexOrder over rt, bk, lf, ft, up, dn):
-function W.skyLoad(mapName)
-    if type(w3SkyBox) ~= 'function' then return end
-    -- (locals of the function: the chunk is near Lua's limit of 200)
-    local SKY_FILES = { 'rt', 'lf', 'bk', 'ft', 'up', 'dn' }
-    local SKY_ST = { { 3, -1, 2 }, { -3, 1, 2 }, { 1, 3, 2 }, { -1, -3, 2 }, { -2, -1, 3 }, { 2, -1, -3 } }      -- st_to_vec
-    local SKY_CORNERS = { { -1, -1 }, { -1, 1 }, { 1, 1 }, { 1, -1 } }
-    local file = 'maps/' .. mapName .. '/sky.txt'
-    if not checkFileExists(file) then return end                        -- converted before sky boxes: the flat sky colour stays
-    local sky, half = string.match(getTextFromFile(file), '(%S+)%s+(%S+)')
-    half = tonumber(half) or 4096
-    if not sky then return end
-    local paths = {}
-    for i, suffix in ipairs(SKY_FILES) do
-        if not checkFileExists('images/skybox/' .. sky .. suffix .. '.png') then
-            debugPrint('sky box "' .. sky .. '": images/skybox/' .. sky .. suffix .. '.png is missing')
-            return
-        end
-        paths[i] = 'skybox/' .. sky .. suffix
-    end
-    local v = {}
-    for f = 1, 6 do
-        for _, c in ipairs(SKY_CORNERS) do
-            local s, t = c[1], c[2]
-            local b = { s * half, t * half, half }
-            local p = {}
-            for j = 1, 3 do
-                local k = SKY_ST[f][j]
-                p[j] = k < 0 and -b[-k] or b[k]
-            end
-            local u = math.min(math.max((s + 1) * 0.5, 1 / 512), 511 / 512)        -- "avoid bilerp seam"
-            local w = 1 - math.min(math.max((t + 1) * 0.5, 1 / 512), 511 / 512)
-            -- GoldSrc (x, y, z up) -> renderer (x, up, y), the same as the map's own vertices
-            v[#v + 1] = p[1] v[#v + 1] = p[3] v[#v + 1] = p[2] v[#v + 1] = u v[#v + 1] = w
-        end
-    end
-    local r = w3SkyBox(table.concat(paths, ','), half, v)
-    debugPrint('sky box "' .. sky .. '": ' .. tostring(r))
-    W.hasSkyBox = type(r) == 'string' and string.sub(r, 1, 2) == 'ok'
-end
-function W.skyBox(on) if W.hasSkyBox then w3SkyBoxShow(on) end end         -- (hidden under water: the view is cleared to the fog colour)
 
 -- port (x, y, z) -> renderer (x, up, -y)
 function W.camera(x, y, z, yaw, pitch, zoomTan)
