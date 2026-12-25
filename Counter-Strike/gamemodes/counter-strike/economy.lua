@@ -134,6 +134,7 @@ function buyItem(s, id)
         if not teamAllows(w.team, s.team) then return false, 'Not for your team' end
         if s.inv[id] and w.kind ~= 'nade' then return false, 'You already have that' end
         if not giveWeapon(s, id) then return false, 'You cannot carry more' end
+        if s == me and w.buyReserve ~= nil then ammo[id].reserve = w.buyReserve end
     end
     s.money = s.money - price
     return true

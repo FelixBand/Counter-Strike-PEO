@@ -69,7 +69,7 @@ weapons = {
       pf = { 1.5, 0.25, 0.115, 0.13 },
       rec = { 0.4, 0.35, 0.55 }, bullet = '50ae', pen = 2 },
     { name = 'MP5', key = 'mp5', sound = 'cstrike/weapons/mp5-1', cycle = 0.075, damage = 26, rangeMod = 0.84, range = 8192,
-      speed = 250, armorMod = 1.0, deploy = 0.75, reload = 2.63, auto = true, mag = 30, reserve = 120, pellets = 1,
+      speed = 250, armorMod = 1.0, deploy = 0.75, reload = 2.63, auto = true, mag = 30, reserve = 120, buyReserve = 0, pellets = 1,
       accuracy = 0.45, cross = { 4, 4 }, flash = 150, slot = 1, cls = 1, price = 1500, sp = 'rifle',
       rf = { 0, 0.2, 0, 0.04, 0, 0.04 }, acc = { 2, 220.1, 0.45, 0.75 },
       kicks = KICKS.mp5, dry = 'dryfire_rifle',
