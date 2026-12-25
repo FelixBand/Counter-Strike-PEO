@@ -53,6 +53,11 @@ function updateHostages(dt)
     for _, h in ipairs(hosts) do
         if h.sndState ~= h.state then                        -- somebody starts or stops leading it (also on the clients that only watch)
             if h.sndState ~= nil and h.state ~= 2 then SFX.hostage(h) end
+            local l = ships[h.state == 1 and h.leader or h.lastLeader]
+            if h.state == 1 then
+                if l and not h.used then l.money = min(MAX_MONEY, l.money + 150) end                 -- the first to reach it
+                h.used, h.lastLeader = true, h.leader
+            elseif h.state == 2 and l then l.money = min(MAX_MONEY, l.money + 1000) end              -- and the one who brought it home
             h.sndState = h.state
         end
         if authority then
@@ -62,15 +67,17 @@ function updateHostages(dt)
                 else
                     local d = sqrt((l.x - h.x) ^ 2 + (l.y - h.y) ^ 2)
                     local wx, wy, speed = 0, 0, 0
+                    local jump, duck = false, false
                     if d > 100 then
-                        local dx, dy = BSP.steer(h, l.x, l.y, l.jumpZ, clock)
+                        local dx, dy
+                        dx, dy, jump, duck = BSP.steer(h, l.x, l.y, l.jumpZ, clock)
                         wx, wy, speed = dx, dy, 190
                         if dx ~= 0 or dy ~= 0 then
                             h.moveYaw = atan2(dy, dx)
                             h.ang = h.ang + max(-6 * dt, min(6 * dt, angDiff(h.ang, h.moveYaw)))
                         end
                     end
-                    BSP.move(h, dt, wx, wy, speed, false, false)
+                    BSP.move(h, dt, wx, wy, speed, duck, jump)
                     h.speed = sqrt(h.vx * h.vx + h.vy * h.vy)
                     h.cycle = h.cycle + h.speed * dt
                     if BSP.inRescue(h.x, h.y, h.jumpZ, 110) then h.state, h.leader = 2, '' sendHostages() end
@@ -100,31 +107,4 @@ function nearestHostage(x, y, z, maxD)
         if h.state ~= 2 and d < bd and abs(h.jumpZ - z) < 70 then best, bd = h, d end
     end
     return best
-end
-
-function botFire(b, target, dist)
-    if CHEATS.botNoShoot then return end                    -- bot_dont_shoot
-    local w = weapons[b.weapon]
-    if b.reloadUntil > clock then return end
-    if b.clip <= 0 then
-        b.reloadUntil, b.clip = clock + (w.shells and 3 or w.reload), w.mag
-        return
-    end
-    b.clip = b.clip - 1
-    b.shotAt = clock
-    local eyeZ = b.jumpZ + EYE_STAND
-    local aimZ = target.jumpZ + (target.duck and 30 or 42) + getRandomFloat(-8, 12)
-    local pitch = atan((aimZ - eyeZ) / max(dist, 1))
-    b.pitch = pitch
-    local seed = getRandomInt(1, 99999)
-    local spread = ({ pistol = 0.035, rifle = 0.06, shotgun = 0.0675, sniper = 0.02 })[w.sp] or 0.04
-    fireShot(b.sid, b.team, b.weapon, b.x, b.y, eyeZ, b.ang, pitch, spread, seed)
-    playAt(w.sound, b.x, b.y, 2400)
-    -- short bursts, then a pause to settle
-    b.burst = b.burst - 1
-    if b.burst > 0 and w.auto and w.sp == 'rifle' then b.fireT = w.cycle
-    else
-        b.burst = getRandomInt(2, 4)
-        b.fireT = w.cycle + getRandomFloat(0.25, 0.55)
-    end
 end

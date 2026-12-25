@@ -90,7 +90,11 @@ end
 -- the buy menu: n picks entry n of the open page (keys 1-9 and mouse clicks both end up here)
 function buyPress(n)
     if V.buy == 0 then
-        if BUY_TREE[n] then V.buy, V.buyMsg = n, '' end
+        local page = BUY_TREE[n]
+        if page and page.ammo then
+            local ok, why = buyAmmo(page.ammo, true)
+            if not ok then V.buyNote, V.buyNoteUntil = why, clock + 2 end
+        elseif page then V.buy, V.buyMsg = n, '' end
         return
     end
     local item = buyOptions(me, V.buy)[n]
@@ -115,11 +119,16 @@ function buyRowAt()
     return row
 end
 
+function onResume()                                      -- what the mouse did in the pause menu is not a look around
+    if type(_G.csLookX) == 'function' then pcall(csLookX) end
+end
+
 function updateMe(dt, live, frozen)
     local lx, ly = 0, 0
-    if V.lookOK and not CHEATS.typing and not CHEATS.freeMouse and type(_G.csLookX) == 'function' then
+    if V.lookOK and not CHEATS.freeMouse and type(_G.csLookX) == 'function' then
         local ok, dx = pcall(csLookX)
-        if ok and type(dx) == 'number' then lx, ly = dx, (csLookY() or 0) else V.lookOK = false end
+        if not ok or type(dx) ~= 'number' then V.lookOK = false
+        elseif not CHEATS.typing then lx, ly = dx, (csLookY() or 0) end        -- (read and dropped while typing, or it all comes at once afterwards)
     end
     if not me.alive or game.phase == PH_MATCH then
         GM.call('notAlive')
@@ -136,13 +145,14 @@ function updateMe(dt, live, frozen)
         return
     end
     local canMove = live or game.phase == PH_WAIT
-    local sens = 0.0022 * (V.zoom > 0 and ZOOM[V.zoom] * 1.2 or 1)
+    local sens = 0.0022 * (V.zoom > 0 and zoomTan(weapons[me.weapon], V.zoom) * 1.2 or 1)
     me.ang = me.ang + lx * sens + ((down('RIGHT') and 1 or 0) - (down('LEFT') and 1 or 0)) * 2.4 * dt
     me.ang = ((me.ang + PI) % (2 * PI)) - PI
     V.pitch = max(-1.55, min(1.55, V.pitch - ly * sens))
 
-    local menuWasOpen, menuOpen = GM.call('input', dt)       -- the gamemode's menus (a click that used one must not also shoot)
-    if not menuOpen then
+    -- the gamemode's menus (a click that used one must not also shoot); numbersTaken: the number keys belong to one you can shoot through
+    local menuWasOpen, menuOpen, numbersTaken = GM.call('input', dt)
+    if not menuOpen and not numbersTaken then
         for i, key in ipairs({ 'ONE', 'TWO', 'THREE', 'FOUR', 'FIVE' }) do
             if tapped(key) then cycleSlot(i) end
         end
@@ -155,7 +165,7 @@ function updateMe(dt, live, frozen)
     local w, a = weapons[me.weapon], ammo[me.weapon]
     if canMove then updateBurstFire() end
     if w.scope and not menuWasOpen and clicked('right') and not isReloading() and clock >= V.nextAttack - w.cycle + 0.3 then
-        V.zoom = (V.zoom + 1) % 3
+        V.zoom = (V.zoom + 1) % (#(w.zooms or ZOOM) + 1)
         V.resumeZoom = 0
         playCsSound('cstrike/weapons/zoom')
     elseif w.burst and not menuWasOpen and clicked('right') and not isReloading() and clock >= V.nextAttack then
@@ -215,7 +225,11 @@ function updateMe(dt, live, frozen)
     -- If a ceiling blocks standing, BSP.move leaves me.duck true and the view
     -- stays at duck height instead of clipping upward through the obstacle.
     local wantEye = me.duck and EYE_DUCK or EYE_STAND
-    me.eye = me.eye + max(-140 * dt, min(140 * dt, wantEye - me.eye))
+    if (me.duckT or 0) > 0 then                             -- going down (PM_Duck, PM_SplineFraction)
+        local t = min(1, me.duckT / BSP.DUCK_TIME)
+        me.eye = EYE_STAND + (EYE_DUCK - EYE_STAND) * t * t * (3 - 2 * t)
+    elseif not me.onGround then me.eye = wantEye            -- in the air at once, the feet moved with it
+    else me.eye = me.eye + max(-140 * dt, min(140 * dt, wantEye - me.eye)) end
 
     -- trigger
     local click = clicked('left')
@@ -291,17 +305,23 @@ function updateWorld(dt)
             s.cycle = s.cycle + d
         end
         -- footsteps: only running makes noise, like CS
-        if s.alive and s.onGround and s.speed > 150 then
-            s.stepDistance = s.stepDistance + d
-            if s.stepDistance >= 90 then
-                s.stepDistance = s.stepDistance - 90
-                if BSP.hasWater and BSP.pointContents(s.x, s.y, s.jumpZ + 14.4) == -3 then       -- PM_UpdateStepSound: knee deep (wade)
+        local climbing = s.ladder and abs(s.jumpZ - (s.pz or s.jumpZ)) > 150 * dt
+        s.pz = s.jumpZ
+        s.stepWait = max(0, s.stepWait - dt)
+        if s.alive and (climbing or (s.onGround and s.speed > 150)) then
+            if s.stepWait <= 0 then                         -- PM_UpdateStepSound: a time per surface, whatever the speed
+                s.stepWait, s.leftFoot = 0.3, not s.leftFoot
+                if climbing then
+                    s.stepWait = 0.45
+                    WTR.play('cstrike/player/pl_ladder' .. getRandomInt(1, 4), s, 0.35)
+                elseif BSP.hasWater and BSP.pointContents(s.x, s.y, s.jumpZ + 14.4) == -3 then       -- knee deep (wade)
+                    s.stepWait = 0.6
                     WTR.play('cstrike/player/pl_wade' .. getRandomInt(1, 4), s, 0.65)
                 elseif BSP.hasWater and BSP.pointContents(s.x, s.y, s.jumpZ + 1) == -3 then      -- feet in it (slosh)
                     local sl = { 1, 3, 2, 4 }
                     WTR.play('cstrike/player/pl_slosh' .. sl[getRandomInt(1, 4)], s, 0.5)
                 else
-                    playAt('cstrike/player/pl_step' .. getRandomInt(1, 4), s.x, s.y, 1100)
+                    playAt('cstrike/player/pl_step' .. (s.leftFoot and 2 or 1) + 2 * getRandomInt(0, 1), s.x, s.y, 1100)
                 end
                 aiNoise(s.x, s.y, s.jumpZ, 950, s.team, 'step')
             end
@@ -443,7 +463,8 @@ function V.drawMap()
     local zoom = mine and V.zoom or (ct.zoom or 0)
     local ez = ct.jumpZ + eye
     BSP.invalidate()                                        -- put the graphics state back after the 2D draws (HUD, chat), see w3Invalidate
-    BSP.camera(ct.x, ct.y, ez, yaw, pitch, ZOOM[zoom])
+    local fovTan = zoomTan(weapons[mine and me.weapon or ct.weapon], zoom)
+    BSP.camera(ct.x, ct.y, ez, yaw, pitch, fovTan)
 
     local slots = 0
     local blend = BSP.blends()                              -- in-between poses baked? then animations run at the full frame rate
@@ -502,7 +523,7 @@ function V.drawMap()
         end
     end
 
-    local showScopeOverlay = zoom > 0
+    local showScopeOverlay = zoom > 0 and fovTan < 0.4       -- the AUG and SG 552 zoom without the black scope picture
     for _, csBar in ipairs({'csScopeBarT', 'csScopeBarB', 'csScopeBarL', 'csScopeBarR'}) do
         setProperty(csBar .. '.visible', showScopeOverlay)
     end
@@ -526,8 +547,8 @@ function syncTeams()
                     local index = 1
                     for i, m in ipairs(teamMembers(want)) do if m == s then index = i end end
                     s.weapon = want == 1 and W_USP or W_GLOCK
-                    GM.call('kit', s)
                     resetLocalAmmo()
+                    GM.call('kit', s)
                     spawnShip(s, index)
                     s.alive = true
                 end
@@ -567,7 +588,10 @@ function updateNetwork(dt)
         for _, sid in ipairs(sortedSids()) do present[sid] = true end
         for i = #order, 1, -1 do
             local s = order[i]
-            if not s.isLocal and not s.isBot and not present[s.sid] and clock - s.lastSeen > 3 then removeShip(s) end
+            if not s.isLocal and not s.isBot and not present[s.sid] and clock - s.lastSeen > 3 then
+                GM.call('teamChanging', s)                      -- (leaves the bomb behind)
+                removeShip(s)
+            end
         end
     end
 end
@@ -633,7 +657,7 @@ end
 -- CHudAmmo::DrawCrosshair: the gap grows when moving, jumping and firing, and shrinks when crouched
 function updateCrosshair(dt)
     local w = weapons[me.weapon]
-    local show = me.alive and not w.scope and w.kind == nil
+    local show = me.alive and w.sp ~= 'sniper' and w.kind == nil
     local gap = w.cross[1]
     local speed = sqrt(me.vx * me.vx + me.vy * me.vy)
     if not me.onGround then gap = gap * 2
@@ -688,7 +712,7 @@ function updateHud(dt, t)
     local a, cw = ammo[me.weapon], weapons[me.weapon]
     local ammoText = string.format('%s   %d | %d', cw.name, a.clip, a.reserve)
     if cw.burst then ammoText = cw.name .. (a.burstMode and '  [BURST]' or (cw.auto and '  [AUTO]' or '  [SEMI]')) .. string.format('   %d | %d', a.clip, a.reserve) end
-    if cw.kind == 'knife' then ammoText = cw.name elseif cw.kind == 'nade' then ammoText = cw.name .. '   x' .. a.clip end
+    if cw.kind == 'knife' or cw.kind == 'c4' then ammoText = cw.name elseif cw.kind == 'nade' then ammoText = cw.name .. '   x' .. a.clip end
     setText('csAmmo', me.alive and ammoText or '')
     local specMode = not me.alive and game.phase ~= PH_MATCH and clock - me.deadAt >= 2.0
     local spec = specMode and V.specTarget or nil
@@ -716,8 +740,8 @@ function updateHud(dt, t)
         setText('csSpecHelp', '')
     end
     -- flashbang: a white screen that fades out
-    local blind = (V.blindUntil or 0) - clock
-    local white = blind > 0 and min(1, blind / max(0.5, (V.blindTotal or 1) * 0.55)) or 0
+    local blind = V.whiteUntil - clock
+    local white = blind > 0 and V.whiteAlpha * min(1, blind / V.whiteFade) or 0
     if white ~= V.whiteShown then
         V.whiteShown = white
         setProperty('csWhite.alpha', white)
@@ -791,13 +815,13 @@ function RP.dispatch(idx, body)
     local kind = string.sub(body, 1, 1)
     if kind == 'B' then                                     -- a complete list of the bots
         RP.bm, RP.bo = {}, {}
-        local _, recs = body:match('^B|(%d)|(.*)$')
+        local _, recs = body:match('^B|(%d:?%d*)|(.*)$')
         for rec in string.gmatch(recs or '', '[^;]+') do
             local bsid = rec:match('^([^,]+)')
             if bsid then RP.bo[#RP.bo + 1] = bsid RP.bm[bsid] = rec end
         end
     elseif kind == 'b' then                                 -- only the ones that changed: the rest stays as it was
-        local stopped, recs = body:match('^b|(%d)|(.*)$')
+        local stopped, recs = body:match('^b|(%d:?%d*)|(.*)$')
         if not stopped then return end
         for rec in string.gmatch(recs, '[^;]+') do
             local bsid = rec:match('^([^,]+)')

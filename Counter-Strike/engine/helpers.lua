@@ -241,7 +241,7 @@ function updateDirectionalAudio()
     local lx, ly, angle = audioListener()
     -- the map's ambient voices: asked a few times a second, and only the ones whose volume or pan moved (the host call is not free);
     -- a voice that is out of range is paused on the host side, so only the audible ones are decoded and mixed
-    local t = nowMs()
+    local t = clock * 1000                                  -- (not nowMs: that one jumps when the host's clock comes in)
     if t - ambientAskedAt > 1000 then ambientAskedAt = t ambientDirect = (tonumber(getVar('csAmbientStarted')) or 0) > 0 end
     if not ambientDirect then
         updateAmbientEmitters(lx, ly, angle)

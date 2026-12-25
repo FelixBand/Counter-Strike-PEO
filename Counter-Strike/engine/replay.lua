@@ -101,7 +101,7 @@ end
 RP = { VER = 1, rec = false, replay = false, stopped = false, saved = false, log = {}, n = 0, bytes = 0, lastT = 0,
     sids = {}, nsid = 0, lastS = {}, botRec = {}, botSig = '', botFullAt = -99999, names = {},
     KINDS = { S = true, F = true, N = true, K = true, X = true, Q = true, Y = true, B = true, P = true, D = true, I = true,
-        O = true, H = true, G = true, M = true },
+        O = true, H = true, G = true, M = true, W = true, R = true },
     MAXBYTES = 9000000, SDT = 100,
     -- playback
     cur = nil, evT = {}, evI = {}, evB = {}, cnt = 0, i = 1, t = 0, endT = 0, sidAt = {}, bm = {}, bo = {}, focus = nil, player = '',
@@ -125,7 +125,7 @@ end
 
 -- bots: only the records that changed since the last message, a complete list ('B', like the real message) now and then
 function RP.packBots(body, t)
-    local stopped, recs = body:match('^B|(%d)|(.*)$')
+    local stopped, recs = body:match('^B|(%d:?%d*)|(.*)$')
     if not stopped then return nil end
     local list, sig = {}, {}
     for rec in string.gmatch(recs, '[^;]+') do
@@ -154,7 +154,7 @@ end
 function RP.tap(sid, body)
     if not RP.rec or RP.stopped or type(body) ~= 'string' then return end
     local kind = string.sub(body, 1, 1)
-    if not RP.KINDS[kind] then return end
+    if not RP.KINDS[kind] or string.sub(body, 1, 3) == 'GM|' then return end
     local t = floor(clock * 1000)
     if kind == 'S' then                                    -- states come 25 times a second: 10 are plenty to watch
         local alive, weapon = body:match('^S|[^|]*|[^|]*|[^|]*|[^|]*|(%d)|(%d+)')

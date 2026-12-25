@@ -82,7 +82,7 @@ local function check(num, f1, f2, x1, y1, z1, x2, y2, z2)
     if t1 >= 0 then tr.nx, tr.ny, tr.nz = nx, ny, nz else tr.nx, tr.ny, tr.nz = -nx, -ny, -nz end
     while solidContents(contentsAt(T, head, mx, my, mz)) do          -- shouldn't happen, but back up if it does
         frac = frac - 0.1
-        if frac < 0 then break end
+        if not (frac >= 0) then break end                          -- (also when a coordinate is not a number)
         fm = f1 + (f2 - f1) * frac
         mx, my, mz = x1 + (x2 - x1) * frac, y1 + (y2 - y1) * frac, z1 + (z2 - z1) * frac
     end
@@ -403,14 +403,14 @@ function D.tick(dt, bodies, own)
             if d.vertical then
                 local x0, y0, z0, x1, y1, z1 = doorBox(d)
                 for _, s in ipairs(alive) do
-                    if own(s) and s.onGround and s.jumpZ > z1 - 26 and s.jumpZ < z1 + 6 and s.x > x0 - 8 and s.x < x1 + 8 and s.y > y0 - 8
+                    if (s.onGround or not own(s)) and s.jumpZ > z1 - 26 and s.jumpZ < z1 + 6 and s.x > x0 - 8 and s.x < x1 + 8 and s.y > y0 - 8
                             and s.y < y1 + 8 then riders[#riders + 1] = s end
                 end
             end
             d.p = d.state == 1 and min(1, d.p + step) or max(0, d.p - step)
             D.place(d)
             local lift = select(6, doorBox(d)) - oldTop
-            for _, s in ipairs(riders) do s.jumpZ = s.jumpZ + lift end
+            for _, s in ipairs(riders) do if own(s) then s.jumpZ = s.jumpZ + lift end end   -- (the others tell us where they are)
             local blocked = false
             for _, s in ipairs(alive) do
                 local rider = false
@@ -457,7 +457,7 @@ function D.apply(str)                                      -- the host's view of
         local d = D.list[tonumber(id or 0)]
         if d then
             st, p, sg = tonumber(st), tonumber(p), tonumber(sg)
-            if st ~= d.state or abs(p - d.p) > 0.12 then
+            if st ~= d.state or sg ~= d.sign or abs(p - d.p) > 0.12 then
                 d.state, d.p, d.sign = st, p, sg
                 d.phiOpen = -math.rad(d.turn) * sg
                 d.noTimer = false
@@ -510,7 +510,7 @@ function B.reset()
     if W.gibs then W.gibs.list = {} end
     for _, b in ipairs(B.list) do
         if b.m.broken then b.m.broken = false B.show(b, true) end
-        b.hp = b.hp0
+        b.hp, b.fall = b.hp0, nil
     end
 end
 
@@ -1044,11 +1044,24 @@ local function waterMove(s, dt, hull, x, y, z, dx, dy, dz, wishSpeed)
     return fx, fy, fz
 end
 
+local DUCK_TIME = 0.4
+W.DUCK_TIME = DUCK_TIME
+
 -- One tick. s: x, y, jumpZ (feet), vx, vy, jumpVZ, onGround, hullDuck
 function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump, duckScale, walking, walkScale)
-    if wantDuck and not s.hullDuck then
-        s.hullDuck = true
-        if not s.onGround then s.jumpZ = s.jumpZ + 18 end   -- ducking in the air pulls your feet up (crouch jump)
+    s.stamina = max(0, (s.stamina or 0) - dt)               -- fuser2: how long the last jump still slows you
+    if wishSpeed > 0 then s.topSpeed = wishSpeed end
+    if wantDuck and not s.hullDuck then                     -- PM_Duck: on the ground it takes a moment, in the air it is instant
+        s.duckT = (s.duckT or 0) + dt
+        if not s.onGround or s.duckT >= DUCK_TIME then
+            s.hullDuck, s.duckT = true, 0
+            if not s.onGround then s.jumpZ = s.jumpZ + 18 end   -- ducking in the air pulls your feet up (crouch jump)
+        end
+    elseif not wantDuck and (s.duckT or 0) > 0 then         -- let go too early: a hop of 18 units (the double duck), not for bots
+        s.duckT = 0
+        if s.isLocal and s.onGround and not trace(1, s.x, s.y, s.jumpZ + 54, s.x, s.y, s.jumpZ + 54).startsolid then
+            s.jumpZ, s.onGround = s.jumpZ + 18, false
+        end
     elseif not wantDuck and s.hullDuck then
         -- Half-Life-style PM_UnDuck: test the full standing hull before
         -- changing stance. If it overlaps a ceiling, stay ducked in place.
@@ -1061,7 +1074,7 @@ function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump, duckScale, walki
     end
     s.duck = s.hullDuck
     -- Apply movement speed from the stance the hull check actually accepted.
-    if s.hullDuck then
+    if s.hullDuck or (s.duckT or 0) > 0 then
         wishSpeed = wishSpeed * (duckScale or 1)
     elseif walking then
         wishSpeed = wishSpeed * (walkScale or 1)
@@ -1131,12 +1144,26 @@ function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump, duckScale, walki
         end
     end
 
-    if jump and s.onGround then s.jumpVZ, s.onGround = PHYS.jump, false end
+    local fall = s.onGround and 0 or -s.jumpVZ              -- flFallVelocity
+    if jump and s.onGround then
+        local speed, top = sqrt(s.vx * s.vx + s.vy * s.vy), 1.2 * (s.topSpeed or 250)
+        if speed > top then s.vx, s.vy = s.vx * 0.8 * top / speed, s.vy * 0.8 * top / speed end      -- PM_PreventMegaBunnyJumping
+        s.jumpVZ, s.onGround = PHYS.jump * (1 - 0.19 * s.stamina), false
+        s.stamina = 1.3158
+    end
 
     if s.onGround then
         local speed = sqrt(s.vx * s.vx + s.vy * s.vy)
         if speed > 0 then
-            local keep = max(0, speed - max(speed, PHYS.stopSpeed) * PHYS.friction * dt) / speed
+            local friction = PHYS.friction                  -- PM_Friction: twice as much when you are about to walk off an edge
+            local ex, ey, ez = x + s.vx / speed * 16, y + s.vy / speed * 16, z - half
+            local e = trace(hull, ex, ey, ez, ex, ey, ez - 34)
+            if e.fraction >= 1 and not e.startsolid then friction = friction * 2 end
+            local keep = max(0, speed - max(speed, PHYS.stopSpeed) * friction * dt) / speed
+            -- The original scales the speed once per frame, for a jump just made (PM_WalkMove) and a hit just taken
+            -- (m_flVelocityModifier); 100 frames a second here, whatever the real rate.
+            if s.stamina > 0 then keep = keep * (1 - 0.19 * s.stamina) ^ (dt * 100) end
+            if (s.slow or 1) < 1 then keep = keep * s.slow ^ (dt * 100) end
             s.vx, s.vy = s.vx * keep, s.vy * keep
         end
     end
@@ -1150,6 +1177,7 @@ function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump, duckScale, walki
     end
 
     if s.onGround then
+        if s.slow then s.slow = min(1, s.slow + dt) end
         s.jumpVZ = 0
         if s.vx ~= 0 or s.vy ~= 0 then
             -- PM_WalkMove: slide, and also try the same from one step (18) higher; keep whichever got further
@@ -1184,6 +1212,7 @@ function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump, duckScale, walki
     end
     if nl ~= oldLvl and (nl == 0 or oldLvl == 0) then sound(s, 'wade') end    -- PM_PlayWaterSounds: in or out of the water
     s.x, s.y, s.jumpZ = x, y, z - half
+    if s.onGround and fall >= 350 and nl == 0 and W.onLand then W.onLand(s, fall) end      -- PM_CheckFalling
 end
 
 -- ===== spawns and bomb sites ==================================================================================================
@@ -1379,6 +1408,10 @@ end
 W.mode = (sec.mode and sec.mode[1] and sec.mode[1][1]) or 'bomb'
 W.hostageSpawns = sec.hostages or {}
 local rescue = sec.rescue or {}
+if W.mode == 'hostage' and #rescue == 0 and spawns[1] and spawns[1][1] then   -- no func_hostage_rescue (cs_assault): the CT spawn, as in the original
+    local p = spawns[1][1]
+    rescue = { { p[1] - 256, p[2] - 256, p[3] - 72, p[1] + 256, p[2] + 256, p[3] + 72 } }
+end
 function W.inRescue(x, y, z, m)
     m = m or 0
     for _, b in ipairs(rescue) do
@@ -1493,7 +1526,7 @@ function W.steer(b, gx, gy, gz, clock)
         end
     end
     if not onPath and (b.onGround or not n.path) then
-        local p = findPath(here, goal)
+        local p = here and goal and findPath(here, goal)
         if p then n.path, n.at = p, 1 end
     end
     local tx, ty, jump, duck = gx, gy, false, false
@@ -1572,7 +1605,7 @@ function W.routes(x1, y1, z1, x2, y2, z2, n)
         shortest = shortest or len
         local shared = 0
         for _, a in ipairs(p) do if used[a.i] then shared = shared + 1 end end
-        if len <= shortest * 1.9 and (#out == 0 or shared / #p < 0.72) then
+        if #p > 1 and len <= shortest * 1.9 and (#out == 0 or shared / #p < 0.72) then
             local pts, acc = {}, 0
             for i = 2, #p do
                 acc = acc + sqrt((p[i].cx - p[i - 1].cx) ^ 2 + (p[i].cy - p[i - 1].cy) ^ 2 + (p[i].cz - p[i - 1].cz) ^ 2)
@@ -1597,6 +1630,8 @@ function W.routes(x1, y1, z1, x2, y2, z2, n)
     end
     return out
 end
+
+function W.clearBad() badAreas, paths = {}, {} end
 
 function W.markBad(b)                                      -- this bot is stuck: avoid the area it is in and the one it is heading for
     local here = areaAt(b.x, b.y, b.jumpZ)

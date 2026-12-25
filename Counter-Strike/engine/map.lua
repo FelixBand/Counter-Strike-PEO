@@ -94,8 +94,19 @@ function loadMap()
             if have[path] == nil then have[path] = checkFileExists('sounds/' .. path .. '.ogg') and true or false end
             if have[path] then playAt(path, x, y, dist, volume, pitch) end
         end
-        BSP.onBreak = function(x, y, z) aiNoise(x, y, z, 1100, -1, 'break') end    -- EVENT_BREAK_*: every bot within 1100 units hears it
+        BSP.onBreak = function(x, y, z)
+            aiNoise(x, y, z, 1100, -1, 'break')                        -- EVENT_BREAK_*: every bot within 1100 units hears it
+            local function loose(d)                                     -- what lay on it falls
+                if d and abs(d.x - x) < 200 and abs(d.y - y) < 200 and abs(d.z - z) < 200 then d.ground, d.age = false, 0 end
+            end
+            for _, d in ipairs(_G.droppedWeapons or {}) do loose(d) end
+            if _G.bomb then loose(bomb.dropped) end
+        end
         BSP.onExplode = worldExplosion
+        BSP.onLand = function(s, v)                                    -- PM_CheckFalling and CHalfLifeMultiplay::FlPlayerFallDamage
+            WTR.play(v > 580 and 'cstrike/player/pl_fallpain3' or 'cstrike/player/pl_step' .. getRandomInt(1, 4), s, v > 580 and 1 or 0.85)
+            if v > 500 and s.sid then hurt(s, (v - 500) * 100 / 600 * 1.25, 1, 'legs', s.sid, 0) end      -- 'legs': no armour
+        end
         BSP.onTouchHurt = function(s, amount) hurt(s, amount, 1, 'chest', s.sid, 0) end
     end
     if BSP and not BSP.mapMode then BSP.mapMode = BSP.mode end   -- (what the map file says; a gamemode may change BSP.mode)

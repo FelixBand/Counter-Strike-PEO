@@ -77,3 +77,21 @@ end
 
 -- buying armor
 function SFX.armor() if has('cstrike/items/kevlar') then playCsSound('cstrike/items/kevlar', 1) end end
+
+-- ===== radio (CBasePlayer::Radio; the menus are cstrike's radio1-3, here on X, C and V because Z is the scoreboard) ==================
+RADIO = {
+    { title = 'Radio Commands', { 'Cover Me!', 'ct_coverme' }, { 'You Take the Point.', 'takepoint' }, { 'Hold This Position.', 'position' },
+        { 'Regroup Team.', 'regroup' }, { 'Follow Me.', 'followme' }, { 'Taking Fire...Need Assistance!', 'fireassis' } },
+    { title = 'Group Radio Commands', { 'Go go go!', 'com_go' }, { 'Team, fall back!', 'fallback' }, { 'Stick together, team.', 'sticktog' },
+        { 'Get in position and wait for my go.', 'com_getinpos' }, { 'Storm the Front!', 'stormfront' }, { 'Report in, team.', 'com_reportin' } },
+    { title = 'Radio Responses/Reports', { 'Affirmative.', 'ct_affirm' }, { 'Enemy spotted.', 'ct_enemys' }, { 'Need backup.', 'ct_backup' },
+        { 'Sector clear.', 'clear' }, { "I'm in position.", 'ct_inpos' }, { 'Reporting in.', 'ct_reportingin' },
+        { "Get out of there, it's gonna blow!", 'blow' }, { 'Negative.', 'negative' }, { 'Enemy down.', 'enemydown' } },
+}
+
+function SFX.radio(s, page, n)                               -- player s says line n of a page; only his team hears it
+    local line = RADIO[page] and RADIO[page][n]
+    if not line or not s or not me or s.team ~= me.team then return end
+    SFX.announce(line[2])
+    say(s.name .. ' (RADIO): ' .. line[1], 190)
+end

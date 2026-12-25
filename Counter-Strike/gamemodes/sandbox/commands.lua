@@ -15,7 +15,7 @@ end
 local function availableWeaponNames()
     local names = {}
     for _, w in ipairs(weapons) do
-        if not w.hidden and w.kind ~= 'bomb' then names[#names + 1] = w.name end
+        if not w.hidden and w.kind ~= 'c4' then names[#names + 1] = w.name end
     end
     return table.concat(names, ', ')
 end
@@ -23,7 +23,7 @@ end
 local function weaponNamed(arg)                            -- 'ak47', 'AK-47', 'ak' (the first one that starts with it)
     local found
     for id, w in ipairs(weapons) do
-        if not w.hidden and w.kind ~= 'bomb' then
+        if not w.hidden and w.kind ~= 'c4' then
             local name = string.lower(w.name)
             if w.key == arg or name == arg then return id end
             if not found and (string.sub(w.key, 1, #arg) == arg or string.sub(name, 1, #arg) == arg) then found = id end
@@ -34,7 +34,7 @@ end
 
 local function giveAll()
     for id, w in ipairs(weapons) do
-        if not w.hidden and w.kind ~= 'bomb' then
+        if not w.hidden and w.kind ~= 'c4' then
             if w.kind == 'nade' then
                 for _ = 1, (w.max or 1) do giveWeapon(me, id) end
             else
@@ -69,7 +69,7 @@ local function sandboxCommand(cmd, arg, words, say, needCheats)
     if c then
         if not arg then say(string.format('%s = %.5g   (default %.5g)  %s', cmd, c.get(), c.def, c.help)) return true end
         local v = tonumber(arg)
-        if not v then say('Usage: /' .. cmd .. ' <number>') return true end
+        if not v or v ~= v then say('Usage: /' .. cmd .. ' <number>') return true end
         if c.server and hostOnly() then return true end
         c.set(v)
         say(string.format('%s set to %.5g', cmd, c.get()))
@@ -146,7 +146,7 @@ local function sandboxCommand(cmd, arg, words, say, needCheats)
     elseif cmd == 'setpos' or cmd == 'tp' then
         if needCheats() then return true end
         local x, y, z, yaw = tonumber(words[2]), tonumber(words[3]), tonumber(words[4]), tonumber(words[5])
-        if not (x and y and z) then say('Usage: /setpos X Y Z [YAW degrees]   (/pos shows where you are)') return true end
+        if not (x and y and z and abs(x) < 1e5 and abs(y) < 1e5 and abs(z) < 1e5) then say('Usage: /setpos X Y Z [YAW degrees]   (/pos shows where you are)') return true end
         me.x, me.y, me.jumpZ = x, y, z
         me.tx, me.ty, me.px, me.py = x, y, x, y
         me.vx, me.vy, me.jumpVZ, me.onGround = 0, 0, 0, false

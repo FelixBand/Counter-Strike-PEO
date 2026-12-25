@@ -33,7 +33,7 @@ field('sv_stopspeed', PHYS, 'stopSpeed', 75, 0, 1000, 'speed below which frictio
 field('sb_aircap', PHYS, 'airCap', 30, 0, 2000, 'air wish-speed cap (30)')
 field('sb_jump', PHYS, 'jump', 268.33, 0, 2000, 'jump speed (268.33)')
 add('sv_maxspeed', 320, true, 'top speed in units/s (320)', function() return PHYS.maxSpeed or 320 end,
-    function(v) PHYS.maxSpeed = max(1, min(20000, v)) end)
+    function(v) PHYS.maxSpeed = v ~= 320 and max(1, min(20000, v)) or nil end)      -- (the default is no extra limit)
 add('sb_speed', 1, true, 'walk speed multiplier (1)', function() return PHYS.speedMul or 1 end,
     function(v) PHYS.speedMul = max(0.05, min(50, v)) end)
 add('host_timescale', 1, true, 'game speed (1)', function() return V.timescale or 1 end,
@@ -93,6 +93,7 @@ function canHurt(team, owner, target, isNade)
 end
 
 -- what you have after spawning: the Counter-Strike kit, and armor if the setting says so
+CFG.buyAmmo = false
 local csKit = giveKit
 function giveKit(s)
     csKit(s)

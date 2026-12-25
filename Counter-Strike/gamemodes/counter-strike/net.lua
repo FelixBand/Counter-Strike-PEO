@@ -1,6 +1,13 @@
 -- (engine/gamemode split) shared-state module: its top-level names are real globals, loaded by scripts/counter-strike.lua.
 local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
 
+-- A message can hold anything: 'nan' and 'inf' are numbers to Lua, and one of them in a position breaks every frame after it.
+local rawnumber = tonumber
+local function tonumber(v)
+    local n = rawnumber(v)
+    if n and n > -1e13 and n < 1e13 then return n end
+end
+
 -- ===== networking ===========================================================================================================
 function applyBotSnapshot(sid, rest)
     if sid ~= authoritySid() then return end
@@ -83,13 +90,14 @@ function handleNet(sid, body)
             if killerSid == meSid and me then
                 me.kills = me.kills + 1
                 ST.kill(victim)
-                me.money = min(MAX_MONEY, me.money + ((weapons[wIdx] and weapons[wIdx].kind == 'knife') and 1500 or 300))
+                me.money = min(MAX_MONEY, me.money + 300)
                 if headshot then playCsSound('cstrike/weapons/headshot2') end
                 sendState()
             end
         end
     elseif kind == 'S' then
         local team = knownSide(sid) or tonumber(v[7])
+        if team ~= 0 and team ~= 1 then team = nil end
         local s = ensureRemote(sid, team)
         s.lastSeen = clock
         local theirRound = tonumber(v[20])
@@ -107,7 +115,8 @@ function handleNet(sid, body)
             if not s.gotAng then s.ang, s.gotAng = a, true end
             s.tAng = a
         end
-        s.hp, s.alive, s.weapon = tonumber(v[4]) or s.hp, alive, tonumber(v[6]) or s.weapon
+        local held = tonumber(v[6])
+        s.hp, s.alive, s.weapon = tonumber(v[4]) or s.hp, alive, weapons[held or 0] and held or s.weapon
         if team and s.team ~= team then s.team = team tint(s.dot, teamColor(team)) end
         s.kills, s.deaths = tonumber(v[8]) or s.kills, tonumber(v[9]) or s.deaths
         s.targetZ = z
@@ -130,7 +139,7 @@ function handleNet(sid, body)
         end
     elseif kind == 'T' then                               -- the shooter says he hit someone: if that is us (or a bot we run), apply it
         local victim, wIdx, amount = ships[v[1]], tonumber(v[2]), tonumber(v[3])
-        if victim and victim.alive and weapons[wIdx] and amount and amount > 0 and amount <= 600 and ships[sid]
+        if victim and victim.alive and weapons[wIdx] and amount and amount > 0 and amount <= 800 and ships[sid]
                 and canHurt(ships[sid].team, sid, victim) and game.phase == PH_LIVE
                 and (victim.isLocal or (victim.isBot and isBotAuthority())) then
             hurt(victim, amount, weapons[wIdx].armorMod, v[4] or 'chest', sid, wIdx)
@@ -191,9 +200,12 @@ function handleNet(sid, body)
         if killerSid == meSid and me then
             me.kills = me.kills + 1
             ST.kill(victim)
-            me.money = min(MAX_MONEY, me.money + ((weapons[wIdx] and weapons[wIdx].kind == 'knife') and 1500 or 300))
+            me.money = min(MAX_MONEY, me.money + 300)
             if headshot then playCsSound('cstrike/weapons/headshot2') end
             sendState()
+        elseif ships[killerSid] and ships[killerSid].isBot and isBotAuthority() then      -- one of our bots got a player
+            local bot = ships[killerSid]
+            bot.kills, bot.money = bot.kills + 1, min(MAX_MONEY, bot.money + 300)
         end
     elseif kind == 'P' then
         plantBomb(tonumber(v[1]) or 0, tonumber(v[2]) or 0, tonumber(v[4]))
@@ -233,13 +245,16 @@ function handleNet(sid, body)
     elseif kind == 'V' then                               -- a bot of the host says a line (bot radio, only its team hears it)
         local bot, idx, pitch = ships[v[1]], tonumber(v[2]), tonumber(v[3])
         if sid == authoritySid() and bot and bot.isBot and idx and CH and not isBotAuthority() then CH.hear(bot.team, idx, pitch, bot.sid) end
+    elseif kind == 'R' then                               -- a player used the radio
+        SFX.radio(ships[sid], tonumber(v[1]), tonumber(v[2]))
     elseif kind == 'D' then
         defuseBomb()
     elseif kind == 'C' then
         if sid == authoritySid() then
-            CHEATS.on = v[1] == '1'
+            local on = v[1] == '1'                          -- (repeated by the host for whoever joins later)
+            if on ~= (CHEATS.on == true) then pushFeed('The host set sv_cheats ' .. (on and 1 or 0)) end
+            CHEATS.on = on
             if not CHEATS.on then CHEATS.noclip, CHEATS.god = false, false end
-            pushFeed('The host set sv_cheats ' .. (CHEATS.on and 1 or 0))
         end
     elseif kind == 'G' then
         -- the authority's heartbeat / round change. Only the current authority is trusted.
@@ -259,6 +274,7 @@ function handleNet(sid, body)
             CFG.freeze, CFG.round, CFG.maxRounds, CFG.winLimit, CFG.timeLimit, CFG.startMoney =
                 tonumber(v[1]) or CFG.freeze, tonumber(v[2]) or CFG.round, tonumber(v[3]) or 0, tonumber(v[4]) or 0,
                 tonumber(v[5]) or 0, tonumber(v[6]) or CFG.startMoney
+            CFG.buyTime, CFG.c4timer = tonumber(v[7]) or CFG.buyTime, tonumber(v[8]) or CFG.c4timer
         end
     end
 end

@@ -5,10 +5,12 @@ local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, 
 function resetBody(s)
     s.hp, s.alive = MAX_HP, true
     s.vx, s.vy, s.jumpZ, s.jumpVZ, s.onGround, s.duck, s.eye = 0, 0, 0, 0, true, false, EYE_STAND
-    s.cycle, s.stepDistance, s.speed, s.moveYaw = 0, 0, 0, s.ang
+    s.slow, s.stamina, s.duckT = 1, 0, 0
+    s.cycle, s.stepWait, s.speed, s.moveYaw = 0, 0, 0, s.ang
     s.shotAt, s.reloadUntil, s.deadAt, s.headshot, s.walking = -10, 0, 0, false, false
     s.botPlant, s.botDefuse, s.thinkT, s.seenFor, s.burst, s.fireT, s.spotUntil = 0, 0, 0, 0, 0, 0, 0
     s.hullDuck, s.nav = false, nil
+    s.drownDmg, s.drownBack = 0, 0
     s.ladder, s.ladderWant, s.ladderCool = nil, 0, 0
     s.pitch, s.targetPitch, s.eye, s.targetEye, s.zoom = 0, 0, EYE_STAND, EYE_STAND, 0
     s.specAnim = nil
@@ -39,7 +41,7 @@ function createShip(sid, name, isLocal, isBot, team)
 end
 
 function removeShip(s)
-    setProperty(s.dot .. '.visible', false)
+    removeLuaSprite(s.dot, true)
     ships[s.sid] = nil
     for i, o in ipairs(order) do if o == s then table.remove(order, i) break end end
 end

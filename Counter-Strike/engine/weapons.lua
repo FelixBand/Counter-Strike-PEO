@@ -30,7 +30,7 @@ local DEFAULTS = {
 local SP_DEFAULTS = {
     pistol = { pf = { 1.2, 0.225, 0.08, 0.1 }, kick = 2, dry = 'dryfire_pistol' },
     rifle = { rf = { 0.04, 0.4, 0.04, 0.07, 0, 0.0275 }, acc = { 3, 200, 0.35, 1.25 }, dry = 'dryfire_rifle' },
-    sniper = { kick = 5, dry = 'dryfire_rifle' },
+    sniper = { sn = { 0.85, 140, 0.25, 0.001, 0, 0.08, 0.1 }, kick = 5, dry = 'dryfire_rifle' },
     shotgun = { dry = 'dryfire_rifle' },
     none = {},
 }
@@ -53,7 +53,7 @@ end
 
 function Weapons.adopt(list)
     for id, def in ipairs(list) do
-        if def.key then Weapons.byKey[def.key] = id end
+        if def.key and not def.hidden then Weapons.byKey[def.key] = id end
     end
     for id, def in ipairs(list) do
         def.viewId = def.viewId or id                          -- the gamemode's own weapons are used exactly as written

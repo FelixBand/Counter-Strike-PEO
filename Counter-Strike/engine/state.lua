@@ -24,5 +24,6 @@ V = {
     started = false,
 }
 ammo = {}
-NPL = 12
-game = { phase = PH_WAIT, round = 0, phaseMs = 0, scoreT = 0, scoreCT = 0, winner = -1, reason = '', t0 = 0, mode = 'bomb' }
+NPL = 20
+game = { phase = PH_WAIT, round = 0, phaseMs = 0, scoreT = 0, scoreCT = 0, winner = -1, reason = '', t0 = 0, mode = 'bomb',
+    streak = { [0] = 0, [1] = 0 }, loserBonus = 1400 }

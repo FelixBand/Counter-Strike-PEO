@@ -1,6 +1,9 @@
 -- Counter-Strike's hooks into the engine (see engine/gamemode.lua for the list and when each one is called).
 local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
 local H = GM.cur
+local AMMO_KEYS = { 'COMMA', 'PERIOD' }
+local RADIO_KEYS = { 'X', 'C', 'V' }
+local NUMBERS = { 'ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE' }
 local act = { planting = false, defusing = false }     -- this frame's hold-E results, read again after the movement
 
 function H.kit(s) giveKit(s) end
@@ -14,7 +17,15 @@ end
 function H.net(sid, body) return handleNet(sid, body) end
 function H.suicide(s) die(s, s.sid, 0, false) end
 function H.teamChanging(s) if bomb.carrier == s.sid then dropBomb(s, true) end end
-function H.notAlive() plantProg, defuseProg = 0, 0 end
+function H.notAlive()
+    plantProg, defuseProg = 0, 0
+    if V.buy ~= nil or V.buyFree then                       -- died with the buy menu open: it must not keep the mouse
+        V.buy, V.buyFree = nil, false
+        if not CHEATS.freeMouse then
+            runHaxeCode("game.variables.set('csFree', false); game.variables.remove('csLX'); game.variables.remove('csWait');")
+        end
+    end
+end
 
 -- a weapon that came with the map (see engine/weapons.lua) shows up on the buy page its `buy` field names
 function H.weaponAdded(def, id)
@@ -52,8 +63,14 @@ function H.input(dt)
         end
     end
     if V.buy ~= nil and not canBuyNow then V.buy = nil end
+    for slot, key in ipairs(AMMO_KEYS) do                    -- buyammo1 / buyammo2, one clip at a time
+        if canBuyNow and tapped(key) then
+            local ok, why = buyAmmo(slot)
+            if not ok then V.buyNote, V.buyNoteUntil = why, clock + 2 end
+        end
+    end
     if V.buy ~= nil then
-        for n, key in ipairs({ 'ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE' }) do
+        for n, key in ipairs(NUMBERS) do
             if tapped(key) then buyPress(n) end
         end
         -- Esc leaves the menu; Backspace (or the right mouse button) goes up one page. (0 is FNF's mute key, so it is not used.)
@@ -70,7 +87,25 @@ function H.input(dt)
             end
         end
     end
-    return menuWasOpen, V.buy ~= nil
+    -- the radio menus: a number says the line, the same key closes the menu
+    for page, key in ipairs(RADIO_KEYS) do
+        if tapped(key) then V.radio = V.radio ~= page and page or nil end
+    end
+    if V.buy ~= nil then V.radio = nil end
+    local radio = V.radio
+    if radio then
+        for n = 1, #RADIO[radio] do
+            if tapped(NUMBERS[n]) then
+                V.radio = nil
+                if clock >= (V.radioNext or 0) then
+                    V.radioNext = clock + 1.5
+                    SFX.radio(me, radio, n)
+                    net('R|' .. radio .. '|' .. n)
+                end
+            end
+        end
+    end
+    return menuWasOpen, V.buy ~= nil, radio ~= nil
 end
 
 -- the use key on a hostage (doors and buttons are the engine's)
@@ -165,6 +200,7 @@ function H.actionsPost(dt, len)
         aiNoise(bomb.x, bomb.y, bomb.z, 700, 1, 'defuse')
         if defuseProg >= defuseTime(me) then
             defuseBomb()
+            me.kills = me.kills + 3                          -- frags for the defuser
             ACH.defused()
             net('D|1')
             defuseProg = 0
@@ -244,7 +280,7 @@ function H.drawObjects(ct)
     end
     local ni, bi = 0, 0
     for _, n in ipairs(nades) do
-        if not n.dead and ni < 8 then if not n.rest then n.spin = clock * 9 end BSP.nade(ni, n.kind, n.x, n.y, n.z, ct.x, ct.y, n.spin or 0) ni = ni + 1
+        if not n.dead and ni < 8 then if not n.rest then n.spin = clock * 9 end BSP.nade(ni, n.kind, n.x, n.y, n.z + 2, ct.x, ct.y, n.spin or 0) ni = ni + 1
         elseif n.dead and n.boomUntil and clock < n.boomUntil and n.kind ~= W_SMOKE and bi < 4 then
             BSP.blast(bi, n.kind, n.x, n.y, n.z, n.kind == W_HE and 70 or 40, ct.x, ct.y, clock - (n.boomAt or clock)) bi = bi + 1
         end
@@ -336,10 +372,16 @@ function H.hud(dt, t)
     setText('csTimer', timerText)
     setText('csMoney', string.format('$ %d', floor(me.money)))
     -- the buy menu
-    local open = V.buy ~= nil
+    if not me.alive then V.radio = nil end
+    local open = V.buy ~= nil or V.radio ~= nil
     if open then
-        local title, rows, money = 'Buy', {}, floor(me.money)
-        if V.buy == 0 then
+        local title, rows, money = 'Buy', {}, '$' .. floor(me.money)
+        if V.radio then
+            title, money = RADIO[V.radio].title, ''
+            for i, line in ipairs(RADIO[V.radio]) do rows[i] = { i .. '. ' .. line[1], '', true } end
+            rows[#rows + 1] = { '', '', true }
+            rows[#rows + 1] = { 'Close  (' .. RADIO_KEYS[V.radio] .. ')', '', true }
+        elseif V.buy == 0 then
             for i, page in ipairs(BUY_TREE) do rows[#rows + 1] = { i .. '. ' .. page.label, '', true, true } end
             rows[#rows + 1] = { '', '', true }
             rows[#rows + 1] = { 'Exit  (Esc)', '', true, true }
@@ -351,7 +393,7 @@ function H.hud(dt, t)
             if V.buyMsg and V.buyMsg ~= '' then rows[#rows + 1] = { '', '', true } rows[#rows + 1] = { V.buyMsg, '', true } end
         end
         setText('csBuyT', title)
-        setText('csBuyM', '$' .. money)
+        setText('csBuyM', money)
         local hover = buyRowAt()
         for i = 1, BUY.rows do
             local r = rows[i]
@@ -434,17 +476,18 @@ function H.command(cmd, arg, words, ctx)
         game.scoreT, game.scoreCT = 0, 0
         setPhase(PH_FREEZE, game.round + 1)
     elseif cmd == 'mp_maxrounds' or cmd == 'mp_winlimit' or cmd == 'mp_timelimit' or cmd == 'mp_roundtime' or cmd == 'mp_freezetime'
-        or cmd == 'mp_startmoney' then
+        or cmd == 'mp_startmoney' or cmd == 'mp_buytime' or cmd == 'mp_c4timer' then
         if online and authoritySid() ~= meSid then say('Only the host can change match rules') return end
         local v = tonumber(arg)
         local key = ({ mp_maxrounds = 'maxRounds', mp_winlimit = 'winLimit', mp_timelimit = 'timeLimit', mp_roundtime = 'round',
-            mp_freezetime = 'freeze', mp_startmoney = 'startMoney' })[cmd]
+            mp_freezetime = 'freeze', mp_startmoney = 'startMoney', mp_buytime = 'buyTime', mp_c4timer = 'c4timer' })[cmd]
         if not v then say(cmd .. ' = ' .. CFG[key]) return end
         CFG[key] = max(0, floor(v))
         if CFG.round < 10 then CFG.round = 10 end
+        CFG.c4timer = max(10, CFG.c4timer)
         say(cmd .. ' set to ' .. CFG[key])
-        net(string.format('M|%d|%d|%d|%d|%d|%d', CFG.freeze, CFG.round, CFG.maxRounds, CFG.winLimit, CFG.timeLimit, CFG.startMoney))
-    elseif cmd == 'bot_chatter' then
+        broadcastRules()
+    elseif cmd == 'bot_chatter' and CH then
         if not needBotAuthority() then return end
         local v = (arg or ''):lower()
         if v == 'normal' or v == 'minimal' or v == 'off' then CH.setVerbosity(v) end
@@ -463,7 +506,7 @@ function H.command(cmd, arg, words, ctx)
 
     elseif cmd == 'endmatch' then
         if online and authoritySid() ~= meSid then say('Only the host can end the match') return end
-        setPhase(PH_MATCH, game.round, game.scoreT > game.scoreCT and 0 or 1, '')
+        setPhase(PH_MATCH, game.round, matchWinner(), '')
     elseif cmd == 'money' then
         if needCheats() then return end
         me.money = min(MAX_MONEY, tonumber(arg) or MAX_MONEY)
@@ -568,7 +611,7 @@ function updateBomb(t)
     if bomb.planted and not bomb.defused and not bomb.exploded and game.phase == PH_LIVE then
         if not bomb.freqInt then                             -- (a client that joins late starts where the fuse is now)
             local elapsed = max(0, (t - bomb.plantMs) / 1000)
-            bomb.wave, bomb.freqInt, bomb.nextFreq = 0, floor(BOMB_MS / 1000 / 4), clock - elapsed
+            bomb.wave, bomb.freqInt, bomb.nextFreq = 0, floor(CFG.c4timer / 4), clock - elapsed
             bomb.nextBeep, bomb.nextBlink, bomb.beep = clock + max(0, 0.5 - elapsed), clock + 2 - (elapsed % 2), nil
         end
         while clock >= bomb.nextFreq and bomb.wave < 60 do

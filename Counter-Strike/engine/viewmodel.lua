@@ -41,6 +41,7 @@ end
 function spawnMyNade()                          -- the moment the grenade leaves the hand
     V.nadeSpawned = true
     local id = me.weapon
+    ammo[id].clip = ammo[id].clip - 1                       -- gone now: dying before the arm is back must not drop it again
     local yaw = me.ang + math.rad(V.punchSide)
     local pitch = V.pitch
     local vx, vy, vz, fx, fy, fz = nadeVelocity(yaw, pitch, me.vx, me.vy, me.jumpVZ)
@@ -60,7 +61,6 @@ end
 function finishThrow()
     local id = me.weapon
     local a = ammo[id]
-    a.clip = a.clip - 1
     V.nade, V.nadeSpawned = nil, false
     if a.clip <= 0 then
         me.inv[id] = nil
@@ -74,6 +74,7 @@ end
 function updateWeaponAnimation(dt)
     local anim = V.anim
     local clip = VIEW_DATA[viewOf(me.weapon)].clips[anim.action]
+    if not clip then setAnimation('idle') return end         -- the weapon changed in the middle of an action the new one does not have
     local w = weapons[me.weapon]
     anim.elapsed = anim.elapsed + dt
     local events = clip.events                              -- sounds at the exact frames the MDL specifies
@@ -96,7 +97,7 @@ function updateWeaponAnimation(dt)
     elseif anim.action == 'reloadStart' then
         if anim.elapsed >= 0.55 then setAnimation('reloadInsert') end
     elseif anim.action == 'reloadInsert' then
-        if anim.elapsed >= 0.45 then
+        if anim.elapsed >= (w.shellTime or 0.45) then
             transferAmmo(1)
             local a = ammo[me.weapon]
             setAnimation((a.clip < w.mag and a.reserve > 0) and 'reloadInsert' or 'reloadEnd')
@@ -119,7 +120,7 @@ function updateViewModel(dt)
     local held = spec and spec.weapon or me.weapon
     local slot = viewOf(held == W_STAB and W_KNIFE or held)      -- a weapon of a map pack borrows the models of a stock weapon
     local zoom = spec and (spec.zoom or 0) or V.zoom
-    local show = (me.alive or spec ~= nil) and zoom == 0 and V.shader and not V.buyOpenHide
+    local show = (me.alive or spec ~= nil) and (zoom == 0 or zoomTan(weapons[held], zoom) > 0.4) and V.shader and not V.buyOpenHide
     -- the 3D view model (models/weapons3d, dev-tools/bake_weapons.py)
     if not (show and BSP.vmLoad(slot)) then
         BSP.vmHide()

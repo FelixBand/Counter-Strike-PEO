@@ -35,7 +35,8 @@ function startRound()               -- everyone back to their spawn, full health
     nades, smokes = {}, {}
     resetHostages()
     if BSP and BSP.doorReset then BSP.doorReset() end
-    V.blindUntil, V.nade, V.nadeSpawned, V.buy = 0, nil, false, nil
+    V.blindUntil, V.whiteUntil, V.nade, V.nadeSpawned, V.buy = 0, 0, nil, false, nil
+    for _, a in ipairs(ammo) do a.burstLeft = 0 end
     -- weapons: everybody starts a match with a pistol and the starting money; the dead lose their gear, survivors keep it
     for _, s in ipairs(order) do
         if game.round <= 1 or game.scoreT + game.scoreCT == 0 then
@@ -46,15 +47,15 @@ function startRound()               -- everyone back to their spawn, full health
         end
         s.blind = 0
     end
-    if game.round <= 1 or game.scoreT + game.scoreCT == 0 then game.streak = { [0] = 0, [1] = 0 } end
+    if game.round <= 1 or game.scoreT + game.scoreCT == 0 then game.streak, game.loserBonus = { [0] = 0, [1] = 0 }, 1400 end
     if RP.replay then V.specSid = RP.focus end             -- every round starts on the recorded player again
-    if me.alive then resetLocalAmmo(true) end
+    if me.alive and not CFG.buyAmmo then resetLocalAmmo(true) end
     V.pitch, V.punchUp, V.punchSide, V.zoom, V.resumeZoom = 0, 0, 0, 0, 0
     me.weapon = ownsWeapon(me, me.weapon) and me.weapon or bestWeapon(me)
     V.nextAttack = clock + weapons[me.weapon].deploy
     setAnimation('draw')
     CHEATS.noclip = false
-    bomb.planted, bomb.defused, bomb.exploded, bomb.freqInt = false, false, false, nil
+    bomb.planted, bomb.defused, bomb.exploded, bomb.freqInt, bomb.planter = false, false, false, nil, nil
     plantProg, defuseProg, C4.arming = 0, 0, false
     for team = 0, 1 do
         for i, s in ipairs(teamMembers(team)) do
@@ -73,6 +74,8 @@ function explodeBomb()
     if bomb.exploded then return end
     bomb.exploded = true
     playAt('cstrike/weapons/c4_explode1', bomb.x, bomb.y, 6000)
+    local s = ships[bomb.planter]
+    if s and (s.isLocal or (s.isBot and isBotAuthority())) then s.kills = s.kills + 3 end        -- frags for the planter
 end
 
 function applyG(phase, round, phaseMs, scoreT, scoreCT, winner, reason, planted, plantMs, bx, by, defused, bz)
@@ -80,6 +83,7 @@ function applyG(phase, round, phaseMs, scoreT, scoreCT, winner, reason, planted,
     local newRound = round ~= game.round
     game.scoreT, game.scoreCT, game.winner, game.reason = scoreT, scoreCT, winner, reason
     if planted and not bomb.planted then
+        bomb.planter = bomb.carrier
         bomb.planted, bomb.plantMs, bomb.x, bomb.y, bomb.z = true, plantMs, bx, by, bz or 0
     end
     if defused then bomb.defused = true end
@@ -98,8 +102,9 @@ function applyG(phase, round, phaseMs, scoreT, scoreCT, winner, reason, planted,
             setTextColor('csBanner', teamColor(winner))
             if reason == 'The bomb detonated' then explodeBomb() end
         elseif phase == PH_MATCH then
-            setText('csBanner', 'MATCH OVER\n' .. teamName(winner) .. ' WIN THE MATCH')
-            setTextColor('csBanner', teamColor(winner))
+            local drawn = winner ~= 0 and winner ~= 1
+            setText('csBanner', 'MATCH OVER\n' .. (drawn and 'THE MATCH IS A DRAW' or teamName(winner) .. ' WIN THE MATCH'))
+            setTextColor('csBanner', drawn and 'FFFFFF' or teamColor(winner))
             positionCounterStrikeBanner()
             matchOverClock = clock
         elseif phase == PH_WAIT then
@@ -185,12 +190,17 @@ function kickBots(team)
     for i = #order, 1, -1 do
         local s = order[i]
         if s.isBot and (team == nil or s.team == team) then
-            if bomb.carrier == s.sid then bomb.carrier = nil end
+            if bomb.carrier == s.sid then dropBomb(s, true) end
             removeShip(s)
             removed = removed + 1
         end
     end
     return removed
+end
+
+function broadcastRules()
+    net(string.format('M|%d|%d|%d|%d|%d|%d|%d|%d', CFG.freeze, CFG.round, CFG.maxRounds, CFG.winLimit, CFG.timeLimit, CFG.startMoney,
+        CFG.buyTime, CFG.c4timer))
 end
 
 function broadcastG()
@@ -203,7 +213,13 @@ function broadcastG()
     net('G|' .. msg)
     local d = bomb.dropped
     net('I|C|' .. (bomb.carrier or '-') .. (d and string.format('|%d|%d|%d|%d', floor(d.x), floor(d.y), floor(d.z), d.ground and 1 or 0) or ''))
-    net(string.format('M|%d|%d|%d|%d|%d|%d', CFG.freeze, CFG.round, CFG.maxRounds, CFG.winLimit, CFG.timeLimit, CFG.startMoney))
+    broadcastRules()
+    net('C|' .. (CHEATS.on and 1 or 0))
+end
+
+function matchWinner()                              -- -1: a draw
+    if game.scoreT == game.scoreCT then return -1 end
+    return game.scoreT > game.scoreCT and 0 or 1
 end
 
 function setPhase(phase, round, winner, reason)    -- authority only
@@ -249,27 +265,27 @@ function authorityTick()
                 setPhase(PH_OVER, g.round, 1, 'All hostages have been rescued')
             elseif bomb.defused then
                 setPhase(PH_OVER, g.round, 1, 'Bomb has been defused')
-            elseif bomb.planted and t >= bomb.plantMs + BOMB_MS then
+            elseif bomb.planted and t >= bomb.plantMs + CFG.c4timer * 1000 then
                 setPhase(PH_OVER, g.round, 0, 'The bomb detonated')
             elseif alive == 0 or (nT + nCT >= 2 and alive <= 1 and mode == 'sandbox') then
                 setPhase(PH_OVER, g.round, aliveCT > 0 and 1 or 0, 'Round over')
             end
         elseif mode == 'hostage' and #hosts > 0 and rescuedCount() == #hosts then
             setPhase(PH_OVER, g.round, 1, 'All hostages have been rescued')
-        elseif mode ~= 'bomb' and aliveT == 0 then
+        elseif mode ~= 'bomb' and aliveT == 0 and nT > 0 then        -- (an empty team has not been eliminated)
             setPhase(PH_OVER, g.round, 1, 'All Terrorists eliminated')
-        elseif mode ~= 'bomb' and aliveCT == 0 then
+        elseif mode ~= 'bomb' and aliveCT == 0 and nCT > 0 then
             setPhase(PH_OVER, g.round, 0, 'All Counter-Terrorists eliminated')
         elseif mode ~= 'bomb' and t >= g.phaseMs + (CFG.round * 1000) then
             setPhase(PH_OVER, g.round, (mode == 'hostage' or mode == 'vip') and 0 or 1,
                 mode == 'hostage' and 'The hostages were not rescued' or 'Time ran out')
         elseif bomb.defused then
             setPhase(PH_OVER, g.round, 1, 'Bomb has been defused')
-        elseif bomb.planted and t >= bomb.plantMs + BOMB_MS then
+        elseif bomb.planted and t >= bomb.plantMs + CFG.c4timer * 1000 then
             setPhase(PH_OVER, g.round, 0, 'The bomb detonated')
-        elseif aliveCT == 0 then
+        elseif aliveCT == 0 and nCT > 0 then
             setPhase(PH_OVER, g.round, 0, 'All Counter-Terrorists eliminated')
-        elseif aliveT == 0 and not bomb.planted then
+        elseif aliveT == 0 and nT > 0 and not bomb.planted then
             setPhase(PH_OVER, g.round, 1, 'All Terrorists eliminated')
         elseif not bomb.planted and t >= g.phaseMs + (CFG.round * 1000) then
             setPhase(PH_OVER, g.round, 1, 'Time ran out')
@@ -281,7 +297,7 @@ function authorityTick()
                 or (CFG.maxRounds > 0 and played >= CFG.maxRounds)
                 or (CFG.timeLimit > 0 and t >= game.t0 + CFG.timeLimit * 60000)
             if over then
-                setPhase(PH_MATCH, g.round, g.scoreT > g.scoreCT and 0 or 1, '')
+                setPhase(PH_MATCH, g.round, matchWinner(), '')
             else
                 setPhase(PH_FREEZE, g.round + 1)
             end

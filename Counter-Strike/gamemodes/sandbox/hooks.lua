@@ -54,13 +54,14 @@ end
 function sbCleanup()
     for _, b in ipairs(tracers) do b.active = false end
     nades, smokes = {}, {}
+    clearDroppedWeapons()
     if BSP and BSP.doorReset then BSP.doorReset() end
 end
 
 -- ===== the host's tick: the game is always on =====
 function H.authority(dt)
     if authoritySid() ~= meSid then return end
-    if V.started and game.phase ~= PH_LIVE then
+    if V.started and game.phase ~= PH_LIVE and game.phase ~= PH_MATCH then
         if game.phase == PH_FREEZE then setPhase(PH_LIVE, game.round)
         else setPhase(PH_FREEZE, game.round + 1) end       -- (that is what puts everybody on a spawn point, once)
     end

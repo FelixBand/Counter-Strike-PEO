@@ -5,7 +5,7 @@ local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, 
 function feedLine(killer, victim, wIdx, headshot)
     ACH.death(killer, victim, wIdx, headshot)
     if CH then CH.onKill(killer, victim, wIdx) end
-    local head = (killer and killer.name or '?') .. '  [' .. (weapons[wIdx] and weapons[wIdx].name or 'C4') ..
+    local head = (killer and killer.name or '?') .. '  [' .. (weapons[wIdx] and weapons[wIdx].name or (bomb.exploded and 'C4' or 'world')) ..
         (headshot and ' HS' or '') .. ']  '
     local spans = { { #head + 1, #head + #victim.name, teamColor(victim.team) } }          -- the names in their team's colour
     if killer then table.insert(spans, 1, { 1, #(killer.name or '?'), teamColor(killer.team) }) end
@@ -111,10 +111,10 @@ function updateBombItem(dt)                       -- flight of the dropped bomb 
 end
 
 -- Dropped primary/pistol weapons. Like CBasePlayer::DropPlayerItem, G drops the active
--- droppable item; PackDeadPlayerItems also drops the active gun when a player dies.
+-- droppable item; PackDeadPlayerItems drops the best gun of a player who dies, whatever he had in his hands.
 droppedWeapons = droppedWeapons or {}
 droppedWeaponIds = droppedWeaponIds or {}
-local droppedWeaponSerial = droppedWeaponSerial or 0
+droppedWeaponSerial = droppedWeaponSerial or 0
 
 function canDropWeapon(id)
     local w = weapons[id]
@@ -160,11 +160,12 @@ function applyWeaponDrop(uid, ownerSid, id, nextWeapon, clip, x, y, z, vx, vy, v
     if droppedWeaponIds[uid] then return true end
     local owner, w = ships[ownerSid], weapons[id]
     if not owner or not w or not canDropWeapon(id) then return false end
-    if owner == me and (not owner.inv[id] or owner.weapon ~= id) then return false end
+    if owner == me and (not owner.inv[id] or (owner.weapon ~= id and not death)) then return false end
 
     owner.inv[id] = nil
     local selected = weapons[nextWeapon] and nextWeapon or bestWeaponExcept(owner, id)
     if selected == id then selected = bestWeaponExcept(owner, id) end
+    if death then owner.diedWith = owner.weapon end        -- (the achievements ask what the victim was holding)
     owner.weapon = selected
     if owner == me then
         if owner.alive and not death then deploy(selected) end
@@ -188,11 +189,12 @@ end
 -- as in the default CSSDK weapon-box path (ammodrop is disabled by default).
 function dropCurrentWeapon(s, death)
     if not s or not s.alive then return false end
-    local id, w = s.weapon, weapons[s.weapon]
+    local id = death and (botHasSlot(s, 1) or botHasSlot(s, 2)) or s.weapon
+    local w = weapons[id]
     if not canDropWeapon(id) or not s.inv[id] then return false end
 
     local a = s == me and ammo[id] or nil
-    local clip = floor(max(0, min(w.mag or 0, (a and a.clip) or s.clip or w.mag or 0)))
+    local clip = floor(max(0, min(w.mag or 0, (a and a.clip) or (id == s.weapon and s.clip) or w.mag or 0)))
     local selected = bestWeaponExcept(s, id)
     local ang = s.ang or 0
     local fx, fy = cos(ang), sin(ang)
@@ -262,6 +264,8 @@ local function pickupDroppedWeapon(s, d)
 end
 
 function updateDroppedWeapons(dt)
+    -- shortcut: 24 guns on the floor, the oldest goes first; only sandbox needs it, its round never ends
+    if game.mode == 'sandbox' and #droppedWeapons > 24 then removeDroppedWeapon(droppedWeapons[1].uid) end
     for i = #droppedWeapons, 1, -1 do
         local d = droppedWeapons[i]
         if not d.ground then
@@ -289,11 +293,11 @@ function clearDroppedWeapons()
         local d = droppedWeapons[i]
         if BSP and BSP.hideDropWeapon then BSP.hideDropWeapon(d.uid) end
     end
-    droppedWeapons = {}
+    droppedWeapons, droppedWeaponIds = {}, {}
 end
 
 function die(victim, killerSid, wIdx, headshot)
-    -- Pack the active primary/pistol before death removes C4 (which has its own drop path).
+    -- Pack the best gun before death removes C4 (which has its own drop path).
     dropCurrentWeapon(victim, true)
     markDead(victim, headshot)
     victim.deaths = victim.deaths + 1
@@ -305,10 +309,12 @@ function die(victim, killerSid, wIdx, headshot)
     if killer and killer ~= victim and (killer.isLocal or (killer.isBot and isBotAuthority()) or not online) then
         killer.kills = killer.kills + 1
         if killer == me then ST.kill(victim) end
-        killer.money = min(MAX_MONEY, killer.money + ((weapons[wIdx] and weapons[wIdx].kind == 'knife') and 1500 or 300))
+        killer.money = min(MAX_MONEY, killer.money + 300)
     end
     if victim == me then
-        V.zoom = 0
+        V.zoom, V.resumeZoom, V.nade, V.nadeSpawned = 0, 0, nil, false
+        for _, a in ipairs(ammo) do a.burstLeft = 0 end
+        setAnimation('idle')                                 -- a reload or throw ends here: the gun is on the floor now
         if headshot then playCsSound('cstrike/weapons/headshot2') end
         net('K|' .. tostring(killerSid) .. '|' .. wIdx .. '|' .. (headshot and 1 or 0))
         sendState()

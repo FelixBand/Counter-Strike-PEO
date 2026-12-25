@@ -165,7 +165,8 @@ function ACH.snap(s)
     end
     local leading = false
     for _, h in ipairs(hosts) do if h.state == 1 and h.leader == s.sid then leading = true break end end
-    s.snap = { air = air, blind = blind, reload = reload, zoom = s.zoom or 0, weapon = s.weapon, hp = s.hp, leading = leading, at = clock }
+    s.snap = { air = air, blind = blind, reload = reload, zoom = s.zoom or 0, weapon = s.diedWith or s.weapon, hp = s.hp, leading = leading, at = clock }
+    s.diedWith = nil
     ACH.r.bombFromDeath = ACH.r.bombFromDeath or (bomb.carrier == s.sid and s.team == (me and me.team))
 end
 
@@ -204,7 +205,7 @@ function ACH.planted()
     if me.team == 0 and ACH.r.liveAt and clock - ACH.r.liveAt <= 25 then ACH.unlock('short_fuse') end
 end
 
-local function bombLeft() return (BOMB_MS - (nowMs() - bomb.plantMs)) / 1000 end
+local function bombLeft() return (CFG.c4timer * 1000 - (nowMs() - bomb.plantMs)) / 1000 end
 
 function ACH.defuseStart() ACH.defLeft = bombLeft() end
 function ACH.defuseStop()

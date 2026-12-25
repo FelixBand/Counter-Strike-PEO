@@ -83,12 +83,13 @@ function onCreate()
         var csLookDX:Float = 0;
         var csLookDY:Float = 0;
         var csLookLocked:Bool = false;
-        csLookWindow.onMouseMoveRelative.add(function(dx:Float, dy:Float) {
+        var csLookMove = function(dx:Float, dy:Float) {
             if (game.variables.get('csFree') != true) {
                 csLookDX += dx;
                 csLookDY += dy;
             }
-        });
+        };
+        csLookWindow.onMouseMoveRelative.add(csLookMove);
         createCallback('csLookX', function() {
             var free:Bool = game.variables.get('csFree') == true;
             try {
@@ -125,7 +126,7 @@ function onCreate()
             return v == null ? 0 : v;
         });
         createCallback('csMouseBack', function() {
-            try { csLookWindow.mouseLock = false; } catch (e:Dynamic) {}
+            try { csLookWindow.mouseLock = false; csLookWindow.onMouseMoveRelative.remove(csLookMove); } catch (e:Dynamic) {}
             csLookLocked = false;
             csLookDX = 0;
             csLookDY = 0;
@@ -531,7 +532,7 @@ function onCreatePost()
     me.alive = true
     V.nextAttack = weapons[me.weapon].deploy
     V.anim = { action = 'draw', elapsed = 0, weapon = me.weapon, sound = 1 }
-    V.blindUntil, V.blindTotal = 0, 1
+    V.blindUntil, V.whiteUntil = 0, 0
     if RP.replay then
         RP.begin()
     elseif spawnDefaultBots then
@@ -551,7 +552,7 @@ function onCreatePost()
     mkRect('csWhite', OVERLAY_X, OVERLAY_Y, OVERLAY_W, OVERLAY_H, 'FFFFFF', 0)
     setProperty('csWhite.visible', false)
     mkText('csTarget', '', 0, VIEW_H / 2 + 60, VIEW_W, 16, 'FFFFFF', 'center')
-    mkText('csHint', RP.hintText or 'WASD move  SPACE jump  CTRL crouch  SHIFT walk  B buy  R reload  E plant/defuse/use  1-4 or wheel: weapons  Q last  RMB scope/stab/fire-mode  Z scores  TAB chat',
+    mkText('csHint', RP.hintText or 'WASD move  SPACE jump  CTRL crouch  SHIFT walk  B buy  , . ammo  X C V radio  R reload  E plant/defuse/use  1-4 or wheel: weapons  Q last  RMB scope/stab/fire-mode  Z scores  TAB chat',
         0, VIEW_H - 20, VIEW_W, 13, 'DDDDDD', 'center')
     GM.call('createHud')
     if not V.shader then

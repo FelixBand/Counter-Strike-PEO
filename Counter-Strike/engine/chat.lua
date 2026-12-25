@@ -2,7 +2,12 @@
 local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
 
 -- The in-game chat: make it exist (also offline), keep it above the game view, and catch our own /commands.
-COMMANDS = 'help noclip god pos kill restart bot_add bot_kick bot_stop bot_status endround lobby leave sv_cheats sky mouse lightmap exposure ambients bot_difficulty bot_info bot_chatter mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney money give endmatch'
+COMMANDS = 'help noclip god pos kill restart bot_add bot_kick bot_stop bot_status endround lobby leave sv_cheats sky mouse lightmap exposure ambients bot_difficulty bot_info bot_chatter mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney mp_buytime mp_c4timer money give endmatch'
+    -- the sandbox gamemode's own
+    .. ' gamemode gm cvarlist sb_defaults echo impulse ammo armor helmet health sethealth heal respawn setpos tp savepos loadpos notarget'
+    .. ' status cleanup bot_kill sv_gravity sv_friction sv_accelerate sv_airaccelerate sv_stopspeed sb_aircap sb_jump sv_maxspeed'
+    .. ' sb_speed host_timescale mp_friendlyfire sv_infinite_ammo sb_money sb_buyanywhere sb_respawn mp_forcerespawn sb_armor'
+    .. ' bot_dont_shoot bot_knives_only bot_pistols_only fov cl_showpos'
 function setupChat()
     addHaxeLibrary('ChatBox', 'online.objects')
     addHaxeLibrary('SideUI', 'online.gui.sidebar')
@@ -65,7 +70,7 @@ function runCommand(text)
     if cmd == 'help' then
         say('BOTS  (host): /bot_add [count] [ct|t]  /bot_kick [ct|t|all]  /bot_stop [0|1]  /bot_status  /bot_difficulty 0-3  /bot_info  /bot_chatter normal|minimal|off', 190)
         say('PLAYER: /noclip  /god  /kill  /pos  /restart  /sv_cheats 0|1  /money N  /give <weapon>', 205)
-        say('MATCH  (host): /mp_maxrounds N  /mp_winlimit N  /mp_timelimit MIN  /mp_roundtime SEC  /mp_freezetime SEC  /mp_startmoney N  /endmatch  (0 = no limit)', 42)
+        say('MATCH  (host): /mp_maxrounds N  /mp_winlimit N  /mp_timelimit MIN  /mp_roundtime SEC  /mp_freezetime SEC  /mp_startmoney N  /mp_buytime SEC  /mp_c4timer SEC  /endmatch  (0 = no limit)', 42)
         say('GAMEMODE: /gamemode [id]   switch while playing (host): counter-strike, sandbox', 145)
         say('GRAPHICS: /lightmap 0|1  /exposure TEXTURE_GAIN LIGHTMAP_GAIN (default 1.00 1.75)', 145)
         GM.call('help', say)

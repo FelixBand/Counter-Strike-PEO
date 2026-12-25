@@ -58,6 +58,10 @@ function giveKit(s)                              -- what you have at the start o
     if s == me then
         for id, w in ipairs(weapons) do if w.kind == 'nade' then ammo[id].clip = 0 end end
         resetLocalAmmo(true)
+        if CFG.buyAmmo then                      -- CBasePlayer::GiveDefaultItems
+            for _, a in ipairs(ammo) do a.reserve = 0 end
+            ammo[W_USP].reserve, ammo[W_GLOCK].reserve = 24, 40
+        end
     end
     s.weapon = bestWeapon(s)
 end
@@ -69,6 +73,8 @@ BUY_TREE = {
     { label = 'Rifles', items = { W_AK, W_M4, W_GALIL, W_FAMAS, W_SG552, W_AUG } },
     { label = 'Sniper Rifles', items = { W_AWP, W_SCOUT, W_SG550, W_G3SG1 } },
     { label = 'Machine Guns', items = { W_M249 } },
+    { label = 'Primary Ammo', ammo = 1, items = {} },
+    { label = 'Secondary Ammo', ammo = 2, items = {} },
     { label = 'Equipment', items = { 'kevlar', 'helmet', 'defuser', W_HE, W_FLASH, W_SMOKE } },
 }
 EQUIP = { kevlar = { name = 'Kevlar Vest', price = 650 }, helmet = { name = 'Kevlar + Helmet', price = 1000 },
@@ -85,13 +91,23 @@ function buyAllowed()
 end
 
 -- may `attacker` (team, sid) hurt `target` with a bullet or a grenade? Teammates are safe in Counter-Strike (no friendly fire here)
-function canHurt(team, owner, target, isNade) return target.team ~= team and target.sid ~= owner end
+-- (your own grenade does hurt you)
+function canHurt(team, owner, target, isNade)
+    if target.sid == owner then return isNade == true end
+    return target.team ~= team
+end
+
+local function equipPrice(s, id)
+    if id == 'helmet' and s.armor >= 100 then return 350 end                  -- the helmet alone
+    if id == 'helmet' and s.helmet then return 650 end                        -- the vest alone
+    return EQUIP[id].price
+end
 
 function buyOptions(s, page)                    -- the entries shown for a menu page, for this player's team
     local out = {}
     for _, it in ipairs(BUY_TREE[page].items) do
         local w, e = weapons[it], EQUIP[it]
-        if e then if teamAllows(e.team, s.team) then out[#out + 1] = { id = it, name = e.name, price = e.price } end
+        if e then if teamAllows(e.team, s.team) then out[#out + 1] = { id = it, name = e.name, price = equipPrice(s, it) } end
         elseif w and teamAllows(w.team, s.team) then out[#out + 1] = { id = it, name = w.name, price = w.price } end
     end
     return out
@@ -99,8 +115,7 @@ end
 
 -- returns true on success, or false and the reason
 function buyItem(s, id)
-    local price
-    if EQUIP[id] then price = EQUIP[id].price else price = weapons[id].price end
+    local price = EQUIP[id] and equipPrice(s, id) or weapons[id].price
     if s.money < price then return false, 'Not enough money' end
     if id == 'defuser' then
         if not teamAllows(EQUIP.defuser.team, s.team) then return false, 'Not for your team' end
@@ -111,8 +126,6 @@ function buyItem(s, id)
     if EQUIP[id] then
         local wantHelmet = id == 'helmet'
         if s.armor >= 100 and (s.helmet or not wantHelmet) then return false, 'You already have that' end
-        if s.armor >= 100 and wantHelmet then price = 350 end                 -- the helmet alone
-        if s.money < price then return false, 'Not enough money' end
         s.armor, s.helmet = 100, s.helmet or wantHelmet
         if s == me then SFX.armor() end
     else
@@ -120,8 +133,29 @@ function buyItem(s, id)
         if not teamAllows(w.team, s.team) then return false, 'Not for your team' end
         if s.inv[id] and w.kind ~= 'nade' then return false, 'You already have that' end
         if not giveWeapon(s, id) then return false, 'You cannot carry more' end
+        if s == me and CFG.buyAmmo and w.kind ~= 'nade' then ammo[id].reserve = 0 end
     end
     s.money = s.money - price
+    return true
+end
+
+-- BuyGunAmmo: rounds in one clip and its price, per calibre
+local AMMO_CLIP = { ['338'] = { 10, 125 }, ['357sig'] = { 13, 50 }, ['45acp'] = { 12, 25 }, ['50ae'] = { 7, 40 }, ['556'] = { 30, 60 },
+    ['57mm'] = { 50, 50 }, ['762'] = { 30, 80 }, ['9mm'] = { 30, 20 }, buckshot = { 8, 65 } }
+
+-- ammo for your gun in this slot (1 primary, 2 pistol): one clip, or as much as you can pay for and carry
+-- shortcut: the spare rounds belong to a gun, not to a calibre, change it when two guns should share their ammo
+function buyAmmo(slot, all)
+    local id = botHasSlot(me, slot)
+    if not id then return false, 'You have no such weapon' end
+    local w, a = weapons[id], ammo[id]
+    local clip = AMMO_CLIP[w.bullet or (w.sp == 'shotgun' and 'buckshot')] or AMMO_CLIP['556']
+    if a.reserve >= w.reserve then return false, 'You cannot carry more' end
+    if me.money < clip[2] then return false, 'Not enough money' end
+    repeat
+        a.reserve, me.money = min(w.reserve, a.reserve + clip[1]), me.money - clip[2]
+    until not all or a.reserve >= w.reserve or me.money < clip[2]
+    playCsSound('cstrike/items/9mmclip1')
     return true
 end
 
@@ -259,13 +293,9 @@ function botBuy(b) -- CS-style: preferences first for harder bots, otherwise cho
     -- the bot may replace it with its preferred affordable weapon this round.
     local currentPrimary = botHasSlot(b, 1)
     if currentPrimary then
-        if prefs[1] ~= currentPrimary then
-            for _, preferred in ipairs(prefs) do
-                if preferred ~= currentPrimary and #botAffordableCandidates(b, { preferred }, 0) > 0 then
-                    try(preferred)
-                    break
-                end
-            end
+        for _, preferred in ipairs(prefs) do
+            if preferred == currentPrimary then break end               -- everything further down the list is a step back
+            if #botAffordableCandidates(b, { preferred }, 0) > 0 then try(preferred) break end
         end
     else
         local candidates = botAffordableCandidates(b, prefs, 0)
@@ -285,7 +315,7 @@ function botBuy(b) -- CS-style: preferences first for harder bots, otherwise cho
     if (b.armor or 0) < 100 then
         if b.money >= 1000 then try('helmet')
         elseif b.money >= 650 then try('kevlar') end
-    elseif not b.helmet and b.money >= 1000 then
+    elseif not b.helmet and b.money >= 350 then
         try('helmet')
     end
 
@@ -322,26 +352,36 @@ function botBuy(b) -- CS-style: preferences first for harder bots, otherwise cho
 end
 
 
+-- CHalfLifeMultiplay: what the winners get, by the way the round ended
+local function winMoney(reason)
+    if reason == 'The bomb detonated' then return 3500 end
+    if reason == 'All hostages have been rescued' then return 2500 + 750 * rescuedCount() end
+    if game.mode ~= 'bomb' and reason:find('eliminated') then return 3000 end
+    return 3250
+end
+
 -- round results, applied to everybody on every client (each client only trusts its own money)
 function awardRound(winner, reason)
-    game.streak = game.streak or { [0] = 0, [1] = 0 }
     if AI then AI.hist.tLost = (winner ~= 0) end
-    for team = 0, 1 do
-        if team == winner then
-            game.streak[team] = 0
-        else
-            game.streak[team] = min(4, game.streak[team] + 1)
-        end
-    end
+    if winner ~= 0 and winner ~= 1 then return end
+    local lost, loser = game.streak, 1 - winner
+    -- the losers' bonus: 1400, then 500 more for every lost round in a row up to 3400; ending a losing streak brings it back to 1500
+    if lost[winner] > 1 then game.loserBonus = 1500 end
+    lost[winner], lost[loser] = 0, lost[loser] + 1
+    if lost[loser] > 1 and game.loserBonus < 3000 then game.loserBonus = game.loserBonus + 500 end
+    local touched = 0
+    for _, h in ipairs(hosts) do if h.used then touched = touched + 1 end end
     for _, s in ipairs(order) do
         local gain
         if s.team == winner then
-            gain = (winner == 0 and reason == 'The bomb detonated') and 3500 or 3250
-            if game.mode == 'hostage' and winner == 1 then gain = 3600 end
+            gain = winMoney(reason)
+        elseif s.alive and ((reason == 'Time ran out' and s.team == 0) or reason == 'The hostages were not rescued') then
+            gain = 0                                         -- sat the round out without going for the objective
         else
-            gain = 1400 + 500 * (game.streak[s.team] - 1)
-            if s.team == 0 and bomb.planted then gain = gain + 800 end
+            gain = game.loserBonus
+            if s.team == 0 and reason == 'Bomb has been defused' then gain = gain + 800 end      -- at least it was planted
         end
+        if s.team == 1 then gain = gain + 100 * touched end
         s.money = min(MAX_MONEY, s.money + gain)
     end
 end

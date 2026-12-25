@@ -11,7 +11,8 @@ EYE_STAND, EYE_DUCK = 53, 30
 -- hit zones measured from the GIGN hitboxes: { low, high, radius, damage multiplier, name }
 ZONES_STAND = { { 50, 63, 6, 4.0, 'head' }, { 36, 50, 12, 1.0, 'chest' }, { 27, 36, 11, 1.25, 'stomach' }, { 0, 27, 10, 0.75, 'legs' } }
 ZONES_DUCK = { { 36, 49, 6, 4.0, 'head' }, { 25, 36, 12, 1.0, 'chest' }, { 19, 25, 12, 1.25, 'stomach' }, { 0, 19, 12, 0.75, 'legs' } }
-ZOOM = { [0] = 1.0, [1] = 0.36397, [2] = 0.08749 }      -- tan(fov / 2) for fov 90 / 40 / 10
+ZOOM = { [0] = 1.0, [1] = 0.36397, [2] = 0.08749 }      -- tan(fov / 2) for fov 90 / 40 / 10; a weapon's own steps: zooms = { ... }
+function zoomTan(w, level) return level > 0 and (w and w.zooms or ZOOM)[level] or ZOOM[0] end
 atan2 = math.atan2 or function(y, x) return math.atan(y, x) end
 sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs = math.sqrt, math.cos, math.sin, math.tan, math.atan, math.floor,
     math.ceil, math.max, math.min, math.abs

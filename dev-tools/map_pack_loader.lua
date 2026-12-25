@@ -45,7 +45,7 @@ if not checkFileExists('maps/' .. songPath .. '/world.txt') then
 end
 
 if game ~= pack then                                       -- (Counter-Strike's own scripts/ folder only loads for its own songs)
-    addLuaScript('scripts/forceShaders')
+    addLuaScript('scripts/forceSettings')
     addLuaScript('scripts/counter-strike')
 end
 
