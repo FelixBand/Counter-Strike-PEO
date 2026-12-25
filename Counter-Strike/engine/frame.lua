@@ -8,6 +8,11 @@ function livingTeammates()
     for _, s in ipairs(order) do
         if s ~= me and (RP.replay or s.team == me.team) and s.alive and s.x > -400 then list[#list + 1] = s end
     end
+    if #list == 0 then                                      -- the whole team is dead: watch the opponents instead
+        for _, s in ipairs(order) do
+            if s ~= me and s.team ~= me.team and s.alive and s.x > -400 then list[#list + 1] = s end
+        end
+    end
     return list
 end
 
