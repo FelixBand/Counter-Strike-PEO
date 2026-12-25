@@ -4,6 +4,7 @@ local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, 
 -- ===== combat ===============================================================================================================
 function feedLine(killer, victim, wIdx, headshot)
     ACH.death(killer, victim, wIdx, headshot)
+    if CH then CH.onKill(killer, victim, wIdx) end
     pushFeed((killer and killer.name or '?') .. '  [' .. (weapons[wIdx] and weapons[wIdx].name or 'C4') ..
         (headshot and ' HS' or '') .. ']  ' .. victim.name)
 end
@@ -61,6 +62,7 @@ function pickupBomb(s)
     ACH.bombPicked(s)
     setBombCarrier(s.sid)
     bomb.dropped = nil
+    if CH then CH.bombPickedUp(s) end
     if me and me.team == 0 then pushFeed(s == me and 'YOU HAVE THE BOMB' or ('THE BOMB IS CARRIED BY ' .. string.upper(s.name or '?'))) end
     if s.isLocal then playCsSound('cstrike/weapons/clipin1') end
 end

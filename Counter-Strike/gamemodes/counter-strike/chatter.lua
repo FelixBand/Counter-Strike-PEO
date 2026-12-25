@@ -83,7 +83,7 @@ function CH.hear(team, fileIdx, pitch, sid)
     local path = 'cstrike/radio/bot/' .. f[1]
     if not hasFile(path) then return end
     if sid then talking[sid] = { untilT = clock + f[2] / ((pitch or 100) / 100) + 0.15, team = team, t = clock } end
-    if type(_G.csSound) == 'function' then csSound(path, 1, 0, (pitch or 100) / 100) else playCsSound(path, 1) end
+    playFlat(path, 1, (pitch or 100) / 100)
 end
 
 local function emit(b, fileIdx)

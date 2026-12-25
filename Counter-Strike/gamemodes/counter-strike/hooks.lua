@@ -178,6 +178,7 @@ function H.authority(dt)
     -- round state machine (only the authority drives it; everybody else follows its G messages)
     if authoritySid() == meSid then
         authorityTick()
+        if CH then CH.tick(dt) end
         timers.hb = timers.hb + dt
         if timers.hb >= 2 then timers.hb = 0 broadcastG() end
         GM.beat(dt)
@@ -283,6 +284,12 @@ end
 function H.createHud()
     mkText('csScore', '', 0, 10, VIEW_W, 22, 'FFFFFF', 'center')
     mkText('csTimer', '', 0, VIEW_H - 62, VIEW_W, 34, HUD_COLOR, 'center')
+    for i = 1, 4 do                                           -- who is talking on the radio (bots), bottom right
+        local y = VIEW_H - 150 - i * 30
+        mkRect('csVoiceBG' .. i, VIEW_W - 250, y, 220, 26, '000000', 0)
+        mkRect('csVoiceBar' .. i, VIEW_W - 250, y, 5, 26, 'FFFFFF', 0)
+        mkText('csVoice' .. i, '', VIEW_W - 238, y + 3, 200, 17, 'FFFFFF', 'left')
+    end
     mkText('csBanner', '', 0, 200, VIEW_W, 32, 'FFFFFF', 'center')
     mkText('csMoney', '', VIEW_W - 428, VIEW_H - 100, 400, 30, 'FFD060', 'right')
     -- the buy menu, in the style of the CS 1.6 text menu: a translucent panel on the left, orange entries, grey when unaffordable
@@ -304,6 +311,7 @@ function H.createHud()
 
 end
 function H.hud(dt, t)
+    if CH then CH.hud() end
     local timerText = ''
     if game.phase == PH_FREEZE then
         timerText = string.format('0:%02d', ceil(max(0, (game.phaseMs + (CFG.freeze * 1000) - t) / 1000)))
@@ -428,6 +436,11 @@ function H.command(cmd, arg, words, ctx)
         if CFG.round < 10 then CFG.round = 10 end
         say(cmd .. ' set to ' .. CFG[key])
         net(string.format('M|%d|%d|%d|%d|%d|%d', CFG.freeze, CFG.round, CFG.maxRounds, CFG.winLimit, CFG.timeLimit, CFG.startMoney))
+    elseif cmd == 'bot_chatter' then
+        if not needBotAuthority() then return end
+        local v = (arg or ''):lower()
+        if v == 'normal' or v == 'minimal' or v == 'off' then CH.setVerbosity(v) end
+        say('bot_chatter = ' .. CH.verbosity .. '  (normal, minimal, off)')
     elseif cmd == 'endround' then
         if online and authoritySid() ~= meSid then
             say('Only the host can end the round')

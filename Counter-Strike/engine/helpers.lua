@@ -131,13 +131,24 @@ function playAt(path, x, y, maxDist, gain, pitch)
     end
 end
 
+-- a sound with no place (a radio line): full volume, centred, any pitch. It goes through the same csSound / csSoundFrame pair, so the
+-- host callback also forgets it when it ends.
+function playFlat(path, volume, pitch)
+    if type(_G.csSound) ~= 'function' then playCsSound(path, volume or 1) return end
+    directionalSoundId = directionalSoundId + 1
+    local id = directionalSoundId
+    csSound(id, path, volume or 1, 0, pitch or 1)
+    directionalSounds[#directionalSounds + 1] = { id = id, flat = volume or 1 }
+end
+
 function updateDirectionalAudio()
     if #directionalSounds == 0 or not me or type(_G.csSoundFrame) ~= 'function' then return end
     local angle = camTargetAng and camTargetAng() or me.ang
     local updates = {}
     for i = 1, #directionalSounds do
         local s = directionalSounds[i]
-        local volume, pan = directionalAudioMix(s.x, s.y, s.maxDist, s.gain, angle)
+        local volume, pan = s.flat or 0, 0
+        if not s.flat then volume, pan = directionalAudioMix(s.x, s.y, s.maxDist, s.gain, angle) end
         updates[#updates + 1] = tostring(s.id) .. ',' .. tostring(volume) .. ',' .. tostring(pan)
     end
 

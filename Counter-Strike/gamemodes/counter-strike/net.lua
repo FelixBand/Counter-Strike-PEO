@@ -209,6 +209,9 @@ function handleNet(sid, body)
                 BSP.useById(v[2], v[3], ships[v[4] or sid] or ships[sid])
             end
         end
+    elseif kind == 'V' then                               -- a bot of the host says a line (bot radio, only its team hears it)
+        local bot, idx, pitch = ships[v[1]], tonumber(v[2]), tonumber(v[3])
+        if sid == authoritySid() and bot and bot.isBot and idx and CH and not isBotAuthority() then CH.hear(bot.team, idx, pitch, bot.sid) end
     elseif kind == 'D' then
         defuseBomb()
     elseif kind == 'C' then
