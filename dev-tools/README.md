@@ -84,6 +84,18 @@ The `convert-folder` task converts every BSP below a folder. The game mode is re
 the map's entities: bomb sites (de_), hostages + rescue zones (cs_), otherwise elimination (as_oilrig) or, for a map that is not a CS map at all, sandbox.
 The `.nav` is optional: without it the map converts without bots and the radar is drawn from the floor geometry. Spawns: `info_player_deathmatch` = T, `info_player_start` = CT; maps without a proper set of both have their spawn points split between the teams (see `MAP_PACKS.md`).
 
+## Sky boxes
+
+A map's sky is the six images `gfx/env/<skyname>{rt,bk,lf,ft,up,dn}.tga` of your Counter-Strike install, named by the worldspawn's
+`skyname` (a map without one gets `desert`, like the engine; a sky with a missing face falls back to `desert` too). `bsp2port.py`
+bakes it while converting a map. For maps that are already converted:
+
+    python dev-tools/bake_skies.py --folder <folder with the .bsp files> --game-dir <your cstrike folder>
+
+(or the "Bake sky boxes" task in GoldSrc Studio). It writes `images/skybox/<sky><suffix>.png` and `maps/<name>/sky.txt`
+(`<sky> <half edge of the sky cube>`); a map without `sky.txt` keeps the flat sky colour. The game draws the six faces as a cube that
+follows the camera and never turns (xash3d-fwgs `gl_warp.c` / `ref_skybox.c`), so it shows only through the map's `sky` faces and has no parallax.
+
 ## Weapons and players
 
 `bake_assets.py` rebakes view-model and player atlases (resumable: finished weapons are cached as `v_*.json`, `--force` redoes them).
