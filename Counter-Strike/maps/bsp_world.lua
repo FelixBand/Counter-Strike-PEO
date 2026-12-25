@@ -19,9 +19,10 @@ local sec = {}
 do
     local cur
     for line in string.gmatch(text, '[^\n]+') do
+        line = string.gsub(line, '\r$', '')
         if string.sub(line, 1, 1) == '@' then
             cur = {}
-            sec[string.sub(line, 2)] = cur
+            sec[string.gsub(string.sub(line, 2), '^%s*(.-)%s*$', '%1')] = cur
         else
             local row = {}
             for word in string.gmatch(line, '%S+') do row[#row + 1] = tonumber(word) or word end

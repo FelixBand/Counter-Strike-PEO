@@ -65,12 +65,12 @@ function AMB.start()
             local a = ambientPaths[i]
             local path = tostring(a.path):gsub('\\', '\\\\'):gsub('"', '\\\"')
             haxeLines[#haxeLines + 1] = string.format(
-                'var csAmbient%d = FlxG.sound.play(Paths.sound("%s"), 0.0, true); if (csAmbient%d != null) { csAmbient%d.autoDestroy = false; csAmbient%d.pitch = %.4f; csAmbientVoices.push({ id: %d, sound: csAmbient%d }); }',
-                i, path, i, i, i, a.pitch, i, i
+                'var csAmbient%d = FlxG.sound.play(Paths.sound("%s"), 0.0, true); if (csAmbient%d != null) { csAmbient%d.autoDestroy = false; csAmbient%d.pitch = %.4f; csAmbient%d.pause(); csAmbientVoices.push({ id: %d, sound: csAmbient%d }); }',
+                i, path, i, i, i, a.pitch, i, i, i
             )
         end
         haxeLines[#haxeLines + 1] = "createCallback('csLoopStopAll', function() { for (record in csAmbientVoices.copy()) try { record.sound.stop(); } catch (e:Dynamic) {} csAmbientVoices = []; });"
-        haxeLines[#haxeLines + 1] = "createCallback('csAmbientFrame', function(updates:String) { for (entry in updates.split(';')) { var fields = entry.split(','); if (fields.length < 3) continue; var id = Std.parseInt(fields[0]); var record = csAmbientVoices[id - 1]; if (record != null && record.sound != null) { record.sound.volume = Std.parseFloat(fields[1]); record.sound.pan = Std.parseFloat(fields[2]); } } });"
+        haxeLines[#haxeLines + 1] = "createCallback('csAmbientFrame', function(updates:String) { for (entry in updates.split(';')) { var fields = entry.split(','); if (fields.length < 3) continue; var id = Std.parseInt(fields[0]); var record = csAmbientVoices[id - 1]; if (record != null && record.sound != null) { var v = Std.parseFloat(fields[1]); if (v <= 0.001) { if (record.sound.playing) record.sound.pause(); } else { if (!record.sound.playing) record.sound.resume(); record.sound.volume = v; record.sound.pan = Std.parseFloat(fields[2]); } } } });"
         haxeLines[#haxeLines + 1] = "game.variables.set('csAmbientStarted', csAmbientVoices.length);"
         runHaxeCode(table.concat(haxeLines, '\n'))
     end

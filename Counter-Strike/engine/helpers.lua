@@ -99,6 +99,7 @@ end
 local directionalSounds = {}
 local directionalSoundId = 0
 local ambientEmitters = {}
+local ambientAskedAt, ambientFrameAt, ambientDirect = -1e9, -1e9, false
 local audioUpdateParts = {}
 
 local function audioListener()
@@ -206,6 +207,7 @@ end
 
 function resetAmbientEmitters()
     ambientEmitters = {}
+    ambientAskedAt, ambientDirect = -1e9, false
     directionalSoundId = 0
 end
 
@@ -237,8 +239,14 @@ end
 function updateDirectionalAudio()
     if not me then return end
     local lx, ly, angle = audioListener()
-    updateAmbientEmitters(lx, ly, angle)
-    if (tonumber(getVar('csAmbientStarted')) or 0) > 0 and type(_G.csAmbientFrame) == 'function' then
+    -- the map's ambient voices: asked a few times a second, and only the ones whose volume or pan moved (the host call is not free);
+    -- a voice that is out of range is paused on the host side, so only the audible ones are decoded and mixed
+    local t = nowMs()
+    if t - ambientAskedAt > 1000 then ambientAskedAt = t ambientDirect = (tonumber(getVar('csAmbientStarted')) or 0) > 0 end
+    if not ambientDirect then
+        updateAmbientEmitters(lx, ly, angle)
+    elseif t - ambientFrameAt >= 50 and type(_G.csAmbientFrame) == 'function' then
+        ambientFrameAt = t
         local count = 0
         for i = 1, #ambientEmitters do
             local e = ambientEmitters[i]
@@ -248,10 +256,17 @@ function updateDirectionalAudio()
                 volume, pan, inRange = directionalAudioMix(e.x, e.y, e.maxDist, e.gain, lx, ly, angle)
                 if not inRange then volume, pan = 0, 0 end
             end
-            count = count + 1
-            audioUpdateParts[count] = tostring(i) .. ',' .. tostring(volume) .. ',' .. tostring(pan)
+            volume, pan = math.floor(volume * 50 + 0.5) / 50, math.floor(pan * 20 + 0.5) / 20
+            if volume ~= e.sentVolume or (volume > 0 and pan ~= e.sentPan) then
+                e.sentVolume, e.sentPan = volume, pan
+                count = count + 1
+                audioUpdateParts[count] = i .. ',' .. volume .. ',' .. pan
+            end
         end
-        csAmbientFrame(table.concat(audioUpdateParts, ';', 1, count))
+        if count > 0 then
+            csAmbientFrame(table.concat(audioUpdateParts, ';', 1, count))
+            for i = count + 1, #audioUpdateParts do audioUpdateParts[i] = nil end
+        end
     end
     if #directionalSounds == 0 or type(_G.csSoundFrame) ~= 'function' then return end
 

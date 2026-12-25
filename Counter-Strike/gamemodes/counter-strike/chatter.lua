@@ -654,6 +654,11 @@ function CH.hud()
         if e.untilT < clock then talking[sid] = nil else list[#list + 1] = { sid = sid, e = e } end
     end
     table.sort(list, function(a, b) return a.e.t < b.e.t end)
+    local sig = {}
+    for i = 1, min(4, #list) do sig[i] = list[i].sid end
+    sig = table.concat(sig, ',')
+    if sig == CH.hudSig then return end                       -- nothing changed: no call to the host (this runs every frame)
+    CH.hudSig = sig
     for i = 1, 4 do
         local it = list[i]
         local s = it and ships[it.sid]
@@ -672,7 +677,7 @@ function CH.tick(dt)
         if b.isBot and b.alive and b.ai and b.team then
             local c = chat(b)
             if clock >= c.nextSense then
-                c.nextSense = clock + 0.2
+                c.nextSense = clock + 0.3
                 sense(b)
                 planted(b)
                 local a = b.ai
@@ -743,7 +748,7 @@ function CH.newRound()
             b.ch.list = {}
             reset(b)
             b.ch.watch, b.ch.nearbyEnemy, b.ch.nearbyFriend, b.ch.attacking = {}, 0, 0, false
-            b.ch.nextSense = clock + rnd(0, 0.2)
+            b.ch.nextSense = clock + rnd(0, 0.3)               -- (spread over the interval: the line-of-sight checks do not all land in one frame)
             b.chRole = nil
         end
     end
