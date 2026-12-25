@@ -81,6 +81,7 @@ function handleNet(sid, body)
             feedLine(ships[killerSid], victim, wIdx, headshot)
             if killerSid == meSid and me then
                 me.kills = me.kills + 1
+                ST.kill(victim)
                 me.money = min(MAX_MONEY, me.money + ((weapons[wIdx] and weapons[wIdx].kind == 'knife') and 1500 or 300))
                 if headshot then playCsSound('cstrike/weapons/headshot2') end
                 sendState()
@@ -168,6 +169,7 @@ function handleNet(sid, body)
         end
         if killerSid == meSid and me then
             me.kills = me.kills + 1
+            ST.kill(victim)
             me.money = min(MAX_MONEY, me.money + ((weapons[wIdx] and weapons[wIdx].kind == 'knife') and 1500 or 300))
             if headshot then playCsSound('cstrike/weapons/headshot2') end
             sendState()
@@ -207,9 +209,6 @@ function handleNet(sid, body)
                 BSP.useById(v[2], v[3], ships[v[4] or sid] or ships[sid])
             end
         end
-    elseif kind == 'V' then                               -- a bot of the host says a line (bot radio, only its team hears it)
-        local bot, idx, pitch = ships[v[1]], tonumber(v[2]), tonumber(v[3])
-        if sid == authoritySid() and bot and bot.isBot and idx and CH and not isBotAuthority() then CH.hear(bot.team, idx, pitch, bot.sid) end
     elseif kind == 'D' then
         defuseBomb()
     elseif kind == 'C' then

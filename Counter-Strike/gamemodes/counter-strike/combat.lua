@@ -3,12 +3,13 @@ local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, 
 
 -- ===== combat ===============================================================================================================
 function feedLine(killer, victim, wIdx, headshot)
-    if CH then CH.onKill(killer, victim, wIdx) end
+    ACH.death(killer, victim, wIdx, headshot)
     pushFeed((killer and killer.name or '?') .. '  [' .. (weapons[wIdx] and weapons[wIdx].name or 'C4') ..
         (headshot and ' HS' or '') .. ']  ' .. victim.name)
 end
 
 function markDead(s, headshot)
+    ACH.snap(s)
     if s.alive then SFX.death(s) end
     s.alive, s.hp = false, 0
     s.deadAt, s.headshot = clock, headshot
@@ -57,9 +58,9 @@ function dropBomb(s, silent)
 end
 
 function pickupBomb(s)
+    ACH.bombPicked(s)
     setBombCarrier(s.sid)
     bomb.dropped = nil
-    if CH then CH.bombPickedUp(s) end
     if me and me.team == 0 then pushFeed(s == me and 'YOU HAVE THE BOMB' or ('THE BOMB IS CARRIED BY ' .. string.upper(s.name or '?'))) end
     if s.isLocal then playCsSound('cstrike/weapons/clipin1') end
 end
@@ -114,6 +115,7 @@ function die(victim, killerSid, wIdx, headshot)
     end
     if killer and killer ~= victim and (killer.isLocal or (killer.isBot and isBotAuthority()) or not online) then
         killer.kills = killer.kills + 1
+        if killer == me then ST.kill(victim) end
         killer.money = min(MAX_MONEY, killer.money + ((weapons[wIdx] and weapons[wIdx].kind == 'knife') and 1500 or 300))
     end
     if victim == me then

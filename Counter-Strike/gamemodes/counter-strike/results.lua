@@ -3,14 +3,14 @@ local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, 
 
 -- ===== results screen ======================================================================================================
 -- Psych Online's results screen shows score, misses, accuracy, max combo and the judgements, so we feed it with the match:
---   score        = rounds your side has won
+--   score        = your kills (an enemy; a teammate does not count)
 --   judgements   = where your bullets landed:  Sick = head, Good = chest, Bad = stomach, Shit = legs
 --   misses       = bullets that hit nothing (knives and grenades do not count; every shotgun pellet is a bullet)
 --   accuracy     = worked out by Psych from those (head 100%, chest 67%, stomach 34%, legs and misses 0%, like Sick/Good/Bad/Shit)
 --   max combo    = most bullets in a row that hit somebody
 -- It is done the way the game itself does it for a note: the same fields, plus the same messages ("addHitJudge", "addMiss",
 -- "addScore") that tell the other players in the room. (A global table, not a local: the script is out of local variables.)
-ST = { hits = 0, shots = 0, wins = 0, counted = -1, dirty = false, nextSync = 0, prints = 0, combo = 0, maxCombo = 0,
+ST = { hits = 0, shots = 0, wins = 0, kills = 0, counted = -1, dirty = false, nextSync = 0, prints = 0, combo = 0, maxCombo = 0,
     pend = { 0, 0, 0, 0 }, pendMiss = 0, pendScore = 0,
     zone = { head = 0, chest = 0, stomach = 0, legs = 0 }, index = { head = 1, chest = 2, stomach = 3, legs = 4 } }
 
@@ -32,16 +32,22 @@ function ST.bullet(zoneName)
     ST.dirty = true
 end
 
+-- I killed somebody (called wherever my kill count goes up)
+function ST.kill(victim)
+    if RP.replay or not me then return end
+    if victim and victim.team == me.team then return end     -- friendly fire is not a point
+    ST.kills = ST.kills + 1
+    ST.pendScore = ST.pendScore + 1
+    ST.dirty = true
+    ST.flush()
+end
+
 -- a round ended (every client sees this exactly once per round)
 function ST.round(round, winner)
     if RP.replay then return end
     if ST.counted == round then return end
     ST.counted = round
-    if me and winner == me.team then
-        ST.wins = ST.wins + 1
-        ST.pendScore = ST.pendScore + 1
-        ST.dirty = true
-    end
+    if me and winner == me.team then ST.wins = ST.wins + 1 end
     ST.flush(true)
 end
 

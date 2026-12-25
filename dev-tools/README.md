@@ -136,12 +136,6 @@ A new gamemode can start the same way: copy `gamemodes/sandbox/`, keep the modul
   builds tables every frame shows up as a stutter every few seconds. `BSP.trace` (movement, bots' line of sight, shots: ~2,400 calls a
   second) used to build two tables per call (about 2 MB of garbage a second, a collection every ~6-9 s); it now hands out the result from a
   ring of 32 tables. **A trace result is only valid until 32 more traces: read what you need from it straight away, do not store it.**
-- **Calls into the host engine.** `setProperty`, `updateHitbox` and the like go through the host's script engine (a name lookup, boxed values), and
-  the HUD used to make ~100 such calls a frame, 95 % of them setting a value that was already set. `engine/helpers.lua` now sends a `setProperty`
-  only when the value changed (for the script's own `cs...` / `bl...` objects), skips an `updateHitbox` when nothing moved or resized the object,
-  and remembers `getColorFromHex`. **If something changes one of those objects outside `setProperty`** (the host's resize handler does that to
-  `csWater`, `csShade`, `csWhite`, `csScope` and its bars, which is why their position and size are never cached), call `propCacheForget(tag)`,
-  or `propCacheClear()` for everything.
 - **Loading.** Maps and models are text that the game's script engine parses: `models/players3d/t.txt` and `ct.txt` are about 19-20 MB each
   and are parsed on every map load; a map's `mesh.txt` is 1-7 MB; each first-person weapon model (1-3 MB) is parsed the first time that
   weapon is used. The console log shows how long each step took (`3D models t: ok 18 [12.3 s, 19.5 MB]`).
@@ -337,3 +331,12 @@ Not done: the waving of the water texture, moving water (func_water that rises o
 Converts the WAVs of the game to `sounds/cstrike/<folder>/*.ogg` (mono): `weapons`, `player` (steps of every surface, ladder, pain, death, hits), `radio`
 (the announcer), `hostage`, `items`. What the game plays and when is in `gamemodes/counter-strike/sounds.lua`; a missing file is skipped. The folder
 `radio/bot` (the bots' voice lines, 1100 files) is only converted with `--bots`. The Studio does the same with "Convert game sounds".
+
+## Achievements
+
+`make_achievements.py` builds the Counter-Strike: Source achievements for Psych Online's achievement system from one catalog
+(the `CATALOG` calls at the top of the script): `Counter-Strike/data/achievements.json`, the icons in
+`Counter-Strike/images/achievements/` and `Counter-Strike/ACHIEVEMENTS.md` (what is done, what is TODO and why, what could not be
+verified). The tracking code is `gamemodes/counter-strike/achievements.lua`. To add one: add a line to the catalog, run the script, and
+call `ACH.unlock('<id>')` (or `ACH.add('<id>', n)` for a counter with `max=`) where it happens. Icons that exist are never overwritten, so
+you can drop your own 150x150 PNGs in; `--force-icons` redraws the placeholders.

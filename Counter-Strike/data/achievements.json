@@ -1,0 +1,668 @@
+[
+  {
+    "name": "Newb World Order",
+    "description": "Win 10 rounds",
+    "save": "newb_world_order",
+    "maxScore": 10,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Piece Initiative",
+    "description": "Win 5 Pistol Rounds",
+    "save": "piece_initiative",
+    "maxScore": 5,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Win 25 Pistol Rounds",
+    "description": "Win 25 Pistol Rounds",
+    "save": "pistol_rounds_25",
+    "maxScore": 25,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Piece Treaty",
+    "description": "Win 250 Pistol Rounds",
+    "save": "piece_treaty",
+    "maxScore": 250,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Win 200 rounds",
+    "description": "Win 200 rounds",
+    "save": "rounds_200",
+    "maxScore": 200,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Win 5000 rounds",
+    "description": "Win 5000 rounds",
+    "save": "rounds_5000",
+    "maxScore": 5000,
+    "maxDecimals": 0
+  },
+  {
+    "name": "The Frugal Beret",
+    "description": "Win 10 rounds without dying and not spending any cash",
+    "save": "the_frugal_beret",
+    "maxScore": 10,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Blitzkrieg",
+    "description": "Win a round in less than 30 seconds (against at least 5 enemy players)",
+    "save": "blitzkrieg"
+  },
+  {
+    "name": "Cold War",
+    "description": "Win a round in which no enemy players die",
+    "save": "cold_war"
+  },
+  {
+    "name": "Mercy Rule",
+    "description": "Kill the entire opposing team without any members of your team dying",
+    "save": "mercy_rule"
+  },
+  {
+    "name": "Black Bag Operation",
+    "description": "Win a round while making no footstep noise and killing at least one enemy",
+    "save": "black_bag_operation"
+  },
+  {
+    "name": "Target-Hardened",
+    "description": "Survive damage from 5 different players within a round",
+    "save": "target_hardened"
+  },
+  {
+    "name": "Dust2 Map Veteran",
+    "description": "Win 100 rounds on the DE_DUST2 map",
+    "save": "map_de_dust2",
+    "maxScore": 100,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Dust Map Veteran",
+    "description": "Win 100 rounds on the DE_DUST map",
+    "save": "map_de_dust",
+    "maxScore": 100,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Aztec Map Veteran",
+    "description": "Win 100 rounds on the DE_AZTEC map",
+    "save": "map_de_aztec",
+    "maxScore": 100,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Cobblestone Map Veteran",
+    "description": "Win 100 rounds on the DE_CBBLE map",
+    "save": "map_de_cbble",
+    "maxScore": 100,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Chateau Map Veteran",
+    "description": "Win 100 rounds on the DE_CHATEAU map",
+    "save": "map_de_chateau",
+    "maxScore": 100,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Inferno Map Veteran",
+    "description": "Win 100 rounds on the DE_INFERNO map",
+    "save": "map_de_inferno",
+    "maxScore": 100,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Nuke Map Veteran",
+    "description": "Win 100 rounds on the DE_NUKE map",
+    "save": "map_de_nuke",
+    "maxScore": 100,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Piranesi Map Veteran",
+    "description": "Win 100 rounds on the DE_PIRANESI map",
+    "save": "map_de_piranesi",
+    "maxScore": 100,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Prodigy Map Veteran",
+    "description": "Win 100 rounds on the DE_PRODIGY map",
+    "save": "map_de_prodigy",
+    "maxScore": 100,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Train Map Veteran",
+    "description": "Win 100 rounds on the DE_TRAIN map",
+    "save": "map_de_train",
+    "maxScore": 100,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Assault Map Veteran",
+    "description": "Win 100 rounds on the CS_ASSAULT map",
+    "save": "map_cs_assault",
+    "maxScore": 100,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Havana Map Veteran",
+    "description": "Win 100 rounds on the CS_HAVANA map",
+    "save": "map_cs_havana",
+    "maxScore": 100,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Italy Map Veteran",
+    "description": "Win 100 rounds on the CS_ITALY map",
+    "save": "map_cs_italy",
+    "maxScore": 100,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Militia Map Veteran",
+    "description": "Win 100 rounds on the CS_MILITIA map",
+    "save": "map_cs_militia",
+    "maxScore": 100,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Office Map Veteran",
+    "description": "Win 100 rounds on the CS_OFFICE map",
+    "save": "map_cs_office",
+    "maxScore": 100,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Body Bagger",
+    "description": "Kill 25 enemies",
+    "save": "body_bagger",
+    "maxScore": 25,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Corpseman",
+    "description": "Kill 500 enemies",
+    "save": "corpseman",
+    "maxScore": 500,
+    "maxDecimals": 0
+  },
+  {
+    "name": "God of War",
+    "description": "Kill 10,000 enemies",
+    "save": "god_of_war",
+    "maxScore": 10000,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Battle Sight Zero",
+    "description": "Kill 250 enemy players with headshots",
+    "save": "battle_sight_zero",
+    "maxScore": 250,
+    "maxDecimals": 0
+  },
+  {
+    "name": "The Unstoppable Force",
+    "description": "Kill 10 enemy players in a single round",
+    "save": "unstoppable_force"
+  },
+  {
+    "name": "The Cleaner",
+    "description": "Kill the entire enemy team (with at least 5 players) in a single round",
+    "save": "cleaner"
+  },
+  {
+    "name": "Head Shred Redemption",
+    "description": "Kill 5 enemy players with headshots in a single round",
+    "save": "head_shred_redemption"
+  },
+  {
+    "name": "Ballistic",
+    "description": "Kill 5 enemy players within 15 seconds",
+    "save": "ballistic"
+  },
+  {
+    "name": "Bunny Hunt",
+    "description": "Kill an airborne enemy",
+    "save": "bunny_hunt"
+  },
+  {
+    "name": "Aerial Necrobatics",
+    "description": "Kill an airborne enemy while you are also airborne",
+    "save": "aerial_necrobatics"
+  },
+  {
+    "name": "Akimbo King",
+    "description": "Use Dual Elites to kill an enemy who also has Dual Elites",
+    "save": "akimbo_king"
+  },
+  {
+    "name": "Blind Fury",
+    "description": "Kill an enemy player while you are blinded from a flashbang",
+    "save": "blind_fury"
+  },
+  {
+    "name": "Dead Man Stalking",
+    "description": "Kill an enemy while at 1 health",
+    "save": "dead_man_stalking"
+  },
+  {
+    "name": "Shot With Their Pants Down",
+    "description": "Kill an enemy player while they are reloading",
+    "save": "shot_with_their_pants_down"
+  },
+  {
+    "name": "Magic Bullet",
+    "description": "Kill an enemy with the last bullet in your magazine (excluding sniper rifles)",
+    "save": "magic_bullet"
+  },
+  {
+    "name": "Hip Shot",
+    "description": "Kill an enemy with an un-zoomed sniper rifle",
+    "save": "hip_shot"
+  },
+  {
+    "name": "Eye to Eye",
+    "description": "Kill a zoomed-in enemy sniper with a sniper rifle of your own",
+    "save": "eye_to_eye"
+  },
+  {
+    "name": "Happy Camper",
+    "description": "Get two kills standing in the same spot with a zoomed sniper rifle",
+    "save": "happy_camper"
+  },
+  {
+    "name": "Street Fighter",
+    "description": "Kill an enemy player with a knife during the pistol round",
+    "save": "street_fighter"
+  },
+  {
+    "name": "Premature Burial",
+    "description": "Kill an enemy with a grenade after you've died",
+    "save": "premature_burial"
+  },
+  {
+    "name": "Primer",
+    "description": "Do at least 95% damage to an enemy who is then killed by a another player",
+    "save": "primer"
+  },
+  {
+    "name": "Finishing Schooled",
+    "description": "Kill an enemy player who has been reduced to less than 5% health by other players",
+    "save": "finishing_schooled"
+  },
+  {
+    "name": "Safety First",
+    "description": "Survive a shot to the head because you had the good sense to wear a helmet",
+    "save": "safety_first"
+  },
+  {
+    "name": "The Immovable Object",
+    "description": "Kill an enemy player who has just killed 10 of your teammates in a single round",
+    "save": "immovable_object"
+  },
+  {
+    "name": "Kill One, Get One Spree",
+    "description": "Kill an enemy player who is on a killing spree",
+    "save": "kill_one_get_one"
+  },
+  {
+    "name": "Repeat Offender",
+    "description": "Dominate an enemy player",
+    "save": "repeat_offender"
+  },
+  {
+    "name": "Decimator",
+    "description": "Dominate a total of 10 enemy players",
+    "save": "decimator",
+    "maxScore": 10,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Insurgent",
+    "description": "Kill an enemy player that is dominating you",
+    "save": "insurgent"
+  },
+  {
+    "name": "Overkill",
+    "description": "Kill an opponent you are already dominating",
+    "save": "overkill"
+  },
+  {
+    "name": "Excessive Brutality",
+    "description": "Kill an enemy player 4 additional times while you are dominating them",
+    "save": "excessive_brutality"
+  },
+  {
+    "name": "Can't Keep a Good Man Down",
+    "description": "Kill a total of 20 enemy players that are dominating you",
+    "save": "cant_keep_a_good_man_down",
+    "maxScore": 20,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Points in Your Favor",
+    "description": "Inflict 2,500 total points of damage to enemy players",
+    "save": "points_in_your_favor",
+    "maxScore": 2500,
+    "maxDecimals": 0
+  },
+  {
+    "name": "You've Made Your Points",
+    "description": "Inflict 50,000 total points of damage to enemy players",
+    "save": "youve_made_your_points",
+    "maxScore": 50000,
+    "maxDecimals": 0
+  },
+  {
+    "name": "A Million Points of Blight",
+    "description": "Inflict 1,000,000 total points of damage to enemy players",
+    "save": "a_million_points_of_blight",
+    "maxScore": 1000000,
+    "maxDecimals": 0
+  },
+  {
+    "name": "War Bonds",
+    "description": "Earn $125,000 total cash",
+    "save": "war_bonds",
+    "maxScore": 125000,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Spoils of War",
+    "description": "Earn $2,500,000 total cash",
+    "save": "spoils_of_war",
+    "maxScore": 2500000,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Blood Money",
+    "description": "Earn $50,000,000 total cash",
+    "save": "blood_money",
+    "maxScore": 50000000,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Someone Set Up Us The Bomb",
+    "description": "Win a round by planting a bomb",
+    "save": "someone_set_up_us_the_bomb"
+  },
+  {
+    "name": "Boomala Boomala",
+    "description": "Plant 100 bombs",
+    "save": "boomala_boomala",
+    "maxScore": 100,
+    "maxDecimals": 0
+  },
+  {
+    "name": "The Hurt Blocker",
+    "description": "Defuse 100 bombs",
+    "save": "the_hurt_blocker",
+    "maxScore": 100,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Short Fuse",
+    "description": "As a Terrorist, plant the bomb within 25 seconds of the round starting",
+    "save": "short_fuse"
+  },
+  {
+    "name": "Second to None",
+    "description": "Defuse the bomb with less than 1 second remaining",
+    "save": "second_to_none"
+  },
+  {
+    "name": "Combat Ready",
+    "description": "As a Counter-Terrorist, defuse the bomb with a kit when it would have failed without one",
+    "save": "combat_ready"
+  },
+  {
+    "name": "Defusus Interruptus",
+    "description": "Stop defusing the bomb to kill a Terrorist, then finish defusing it",
+    "save": "defusus_interruptus"
+  },
+  {
+    "name": "Participation Award",
+    "description": "Kill an enemy player within 3 seconds of them recovering a dropped bomb",
+    "save": "participation_award"
+  },
+  {
+    "name": "Blast Will and Testament",
+    "description": "As a Terrorist, win a round after picking up a dead teammate's C4 and planting it",
+    "save": "blast_will_and_testament"
+  },
+  {
+    "name": "Good Shepherd",
+    "description": "Rescue all hostages in a single round",
+    "save": "good_shepherd"
+  },
+  {
+    "name": "Freed With Speed",
+    "description": "Rescue all hostages within 90 seconds",
+    "save": "freed_with_speed"
+  },
+  {
+    "name": "Cowboy Diplomacy",
+    "description": "Rescue 100 hostages",
+    "save": "cowboy_diplomacy",
+    "maxScore": 100,
+    "maxDecimals": 0
+  },
+  {
+    "name": "SAR Czar",
+    "description": "Rescue 500 hostages",
+    "save": "sar_czar",
+    "maxScore": 500,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Dead Shepherd",
+    "description": "Kill an enemy player who is leading the hostages without injuring any hostages",
+    "save": "dead_shepherd"
+  },
+  {
+    "name": "Night Hawk .50c Expert",
+    "description": "Kill 200 enemies with the Night Hawk .50c",
+    "save": "expert_deagle",
+    "maxScore": 200,
+    "maxDecimals": 0
+  },
+  {
+    "name": "KM .45 Tactical Expert",
+    "description": "Kill 200 enemies with the KM .45 Tactical",
+    "save": "expert_usp",
+    "maxScore": 200,
+    "maxDecimals": 0
+  },
+  {
+    "name": "9x19mm Sidearm Expert",
+    "description": "Kill 200 enemies with the 9x19mm Sidearm",
+    "save": "expert_glock18",
+    "maxScore": 200,
+    "maxDecimals": 0
+  },
+  {
+    "name": "228 Compact Expert",
+    "description": "Kill 200 enemies with the 228 Compact",
+    "save": "expert_p228",
+    "maxScore": 200,
+    "maxDecimals": 0
+  },
+  {
+    "name": "ES Five-Seven Expert",
+    "description": "Kill 200 enemies with the ES Five-Seven",
+    "save": "expert_fiveseven",
+    "maxScore": 200,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Dual Elites Expert",
+    "description": "Kill 200 enemies with the Dual Elites",
+    "save": "expert_elite",
+    "maxScore": 200,
+    "maxDecimals": 0
+  },
+  {
+    "name": "KM Sub-Machine Gun Expert",
+    "description": "Kill 500 enemies with the KM Sub-Machine Gun",
+    "save": "expert_mp5",
+    "maxScore": 500,
+    "maxDecimals": 0
+  },
+  {
+    "name": "KM UMP45 Expert",
+    "description": "Kill 1,000 enemies with the KM UMP45",
+    "save": "expert_ump45",
+    "maxScore": 1000,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Schmidt Machine Pistol Expert",
+    "description": "Kill 500 enemies with the Schmidt Machine Pistol",
+    "save": "expert_tmp",
+    "maxScore": 500,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Ingram MAC-10 Expert",
+    "description": "Kill 500 enemies with the Ingram MAC-10",
+    "save": "expert_mac10",
+    "maxScore": 500,
+    "maxDecimals": 0
+  },
+  {
+    "name": "ES C90 Expert",
+    "description": "Kill 500 enemies with the ES C90",
+    "save": "expert_p90",
+    "maxScore": 500,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Leone 12 Gauge Super Expert",
+    "description": "Kill 500 enemies with the Leone 12 Gauge Super",
+    "save": "expert_m3",
+    "maxScore": 500,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Leone YG1265 Auto Shotgun Expert",
+    "description": "Kill 500 enemies with the Leone YG1265 Auto Shotgun",
+    "save": "expert_xm1014",
+    "maxScore": 500,
+    "maxDecimals": 0
+  },
+  {
+    "name": "CV-47 Expert",
+    "description": "Kill 1,000 enemies with the CV-47",
+    "save": "expert_ak47",
+    "maxScore": 1000,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Maverick M4A1 Carbine Expert",
+    "description": "Kill 1,000 enemies with the Maverick M4A1 Carbine",
+    "save": "expert_m4a1",
+    "maxScore": 1000,
+    "maxDecimals": 0
+  },
+  {
+    "name": "IDF Defender Expert",
+    "description": "Kill 1,000 enemies with the IDF Defender",
+    "save": "expert_galil",
+    "maxScore": 1000,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Clarion 5.56 Expert",
+    "description": "Kill 1,000 enemies with the Clarion 5.56",
+    "save": "expert_famas",
+    "maxScore": 1000,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Krieg 552 Expert",
+    "description": "Kill 500 enemies with the Krieg 552",
+    "save": "expert_sg552",
+    "maxScore": 500,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Bullpup Expert",
+    "description": "Kill 1,000 enemies with the Bullpup",
+    "save": "expert_aug",
+    "maxScore": 1000,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Schmidt Scout Expert",
+    "description": "Kill 1,000 enemies with the Schmidt Scout",
+    "save": "expert_scout",
+    "maxScore": 1000,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Magnum Sniper Rifle Expert",
+    "description": "Kill 1,000 enemies with the Magnum Sniper Rifle",
+    "save": "expert_awp",
+    "maxScore": 1000,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Krieg 550 Commando Expert",
+    "description": "Kill 1,000 enemies with the Krieg 550 Commando",
+    "save": "expert_sg550",
+    "maxScore": 1000,
+    "maxDecimals": 0
+  },
+  {
+    "name": "D3/AU-1 Expert",
+    "description": "Kill 1,000 enemies with the D3/AU-1",
+    "save": "expert_g3sg1",
+    "maxScore": 1000,
+    "maxDecimals": 0
+  },
+  {
+    "name": "M249 Expert",
+    "description": "Kill 1,000 enemies with the M249",
+    "save": "expert_m249",
+    "maxScore": 1000,
+    "maxDecimals": 0
+  },
+  {
+    "name": "HE Grenade Expert",
+    "description": "Kill 500 enemies with the HE Grenade",
+    "save": "expert_hegrenade",
+    "maxScore": 500,
+    "maxDecimals": 0
+  },
+  {
+    "name": "Pistol Master",
+    "description": "Unlock all 6 Pistol kill achievements",
+    "save": "pistol_master"
+  },
+  {
+    "name": "Sub-Machine Gun Master",
+    "description": "Unlock all Sub-Machine Gun kill achievements",
+    "save": "smg_master"
+  },
+  {
+    "name": "Shotgun Master",
+    "description": "Unlock both shotgun kill achievements",
+    "save": "shotgun_master"
+  },
+  {
+    "name": "Rifle Master",
+    "description": "Unlock all Rifle kill achievements",
+    "save": "rifle_master"
+  },
+  {
+    "name": "Master At Arms",
+    "description": "Unlock every weapon kill achievement",
+    "save": "master_at_arms"
+  }
+]

@@ -2,13 +2,13 @@
 local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
 
 function hurt(s, amount, armorMod, zone, killerSid, wIdx)
-    -- warm-up is free-roam: hits cannot damage players before the round starts. The C4 goes off when the round is already over
-    -- (PH_OVER, "The bomb detonated"), so its blast is let through.
-    if game.phase ~= PH_LIVE and not (game.phase == PH_OVER and bomb.exploded and bomb.blasted and wIdx == 0) then return end
+    if game.phase ~= PH_LIVE then return end -- warm-up is free-roam: hits cannot damage players before the round starts.
     if s == me and CHEATS.god then return end
     local headshot = zone == 'head'
+    local helmetSaved = false
     -- CBasePlayer::TakeDamage / IsArmored: the vest covers chest, stomach and arms, the head only with a helmet, the legs never
     if s.armor > 0 and zone ~= 'legs' and (zone ~= 'head' or s.helmet) then
+        helmetSaved = headshot
         local through = amount * 0.5 * armorMod
         local cost = (amount - through) * 0.5
         if cost > s.armor then through, s.armor = amount - s.armor * 2, 0
@@ -17,7 +17,7 @@ function hurt(s, amount, armorMod, zone, killerSid, wIdx)
     end
     s.hp = s.hp - max(1, floor(amount))
     s.vx, s.vy = s.vx * 0.5, s.vy * 0.5                  -- getting hit slows you down
-    if s == me then V.dmg = 1 end
+    if s == me then V.dmg = 1 ACH.hurt(s, killerSid, helmetSaved) end
     if s.hp <= 0 then die(s, killerSid, wIdx, headshot) elseif s == me then sendState() end
 end
 
@@ -75,6 +75,7 @@ function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage, damage
             hitZone = { 0, 0, 0, 1.0, 'chest' }
         end
         amount = amount * hitZone[4]
+        if mine then ACH.hit(hit, amount) end
         if claim and not (hit.isLocal or (hit.isBot and isBotAuthority())) then
             net(string.format('T|%s|%d|%.2f|%s', hit.sid, wIdx, amount, hitZone[5]))   -- T: "I hit you" (the target applies it)
         else
@@ -165,6 +166,7 @@ function firePrimaryRound(w, a, burstContinuation)
     me.shotAt = clock
 
     local shotDamage = (w.burst and a.burstMode and w.burstDamage) or w.damage
+    ACH.fired(me.weapon)
     fireShot(me.sid, me.team, me.weapon, me.x, me.y, eyeZ, yaw, pitch, spread, seed, shotDamage)
     playCsSound(w.sound)
     net(string.format('F|%d|%d|%d|%.4f|%d|%d|%.4f|%.4f|%d|%d', me.weapon, floor(me.x), floor(me.y), yaw, floor(nowMs()), seed,
@@ -271,7 +273,6 @@ end
 function defuseBomb()
     if not bomb.planted or bomb.defused then return end
     bomb.defused = true
-    if CH then CH.bombDefused(AI.bombLeft()) end
     pushFeed('THE BOMB HAS BEEN DEFUSED')
     playCsSound('cstrike/weapons/c4_disarmed')
     SFX.bombDefused()
