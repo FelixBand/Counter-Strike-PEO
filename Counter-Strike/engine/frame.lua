@@ -491,12 +491,14 @@ function V.drawMap()
                 V.waterHex = hex
                 setProperty('csWater.color', getColorFromHex(hex))
                 BSP.clearColor(fr * 65536 + fg * 256 + fb)
+                BSP.skyBox(false)                                 -- (the engine fogs everything with the water's colour; the sky is not seen)
             end
             setProperty('csWater.alpha', min(0.7, 1 - math.exp(-dens * 400)))
         elseif V.waterHex then
             V.waterHex = nil
             setProperty('csWater.alpha', 0)
             BSP.clearColor(0x96B0CD)                         -- the sky colour of the map (bsp2port.py SKY_COLOR)
+            BSP.skyBox(true)
         end
     end
 

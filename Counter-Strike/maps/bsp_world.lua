@@ -1671,7 +1671,7 @@ function W.createView()
     addHaxeLibrary('NullBounds', 'away3d.bounds')
     addHaxeLibrary('BoundingSphere', 'away3d.bounds')
     runHaxeCode([==[
-        var W3 = { quads: new haxe.ds.StringMap(), doors: new haxe.ds.IntMap() };
+        var W3 = { quads: new haxe.ds.StringMap(), doors: new haxe.ds.IntMap(), skyFaces: null };
         game.variables.set('w3', W3);
 
         function subGeometry(v, idx) {
@@ -2305,6 +2305,38 @@ function W.createView()
             if (q != null) q.mesh.visible = false;
         });
 
+        // The sky box (what GoldSrc / Xash3D draw for the "sky" faces of a map): six faces of a cube around the camera. The cube moves
+        // with the camera and never turns, so the sky shows the view's rotation but no parallax. Its distance is larger than anything
+        // in the map, so it is only ever seen where nothing else was drawn: through the sky faces. `paths` are the six images in the
+        // order of the faces; `v` holds 6 faces x 4 corners x (x, y, z, u, v), relative to the camera, in the renderer's axes.
+        createCallback('w3SkyBox', function(paths:String, half:Float, v) {
+            try {
+                var names = paths.split(',');
+                if (W3.skyFaces != null) for (m in W3.skyFaces) W3.view.scene.removeChild(m);
+                W3.skyFaces = [];
+                for (f in 0...6) {
+                    var q = [];
+                    for (k in 0...4) {
+                        var o = (f * 4 + k) * 5;
+                        q.push(v[o]); q.push(v[o + 1]); q.push(v[o + 2]);
+                        q.push(0); q.push(1); q.push(0); q.push(1); q.push(0); q.push(0);
+                        q.push(v[o + 3]); q.push(v[o + 4]); q.push(0); q.push(0);
+                    }
+                    var made = mesh(q, [0, 1, 2, 0, 2, 3], textured(names[f], false));
+                    made.mesh.bounds = new NullBounds(true);
+                    W3.skyFaces.push(made.mesh);
+                }
+                if (W3.lens.far < half * 1.75) W3.lens.far = half * 1.75;     // the cube's corners must stay inside the far plane
+                return 'ok';
+            } catch (e:Dynamic) {
+                W3.skyFaces = null;
+                return 'error: ' + Std.string(e);
+            }
+        });
+        createCallback('w3SkyBoxShow', function(on:Bool) {
+            if (W3.skyFaces != null) for (m in W3.skyFaces) m.visible = on;
+        });
+
         createCallback('w3Camera', function(x:Float, y:Float, z:Float, tx:Float, ty:Float, tz:Float, fov:Float) {
             var view = W3.view;
             W3.lens.fieldOfView = fov;
@@ -2312,6 +2344,7 @@ function W.createView()
             view.camera.y = y;
             view.camera.z = z;
             view.camera.lookAt(new Vector3D(tx, ty, tz));
+            if (W3.skyFaces != null) for (m in W3.skyFaces) { m.x = x; m.y = y; m.z = z; }
         });
     ]==])
     local meshText = getTextFromFile('maps/' .. name .. '/mesh.txt')
@@ -2320,12 +2353,57 @@ function W.createView()
     local result = w3Init(name, meshText)
     debugPrint('3D view: ' .. tostring(result) .. took(t0, meshText))
     if type(result) == 'string' and string.sub(result, 1, 2) == 'ok' then
+        W.skyLoad(name)
         W.doors.drawAll()
         for _, b in ipairs(B.list) do W.gibs.load(b.material) end       -- now, not at the first break
         return '', result
     end
     return tostring(result)
 end
+
+-- ===== sky box (Xash3D: ref/gl/gl_warp.c MakeSkyVec, ref/common/ref_skybox.c, engine/client/dll_int/ref_common.c) ============
+-- maps/<name>/sky.txt (dev-tools/bake_skies.py) holds "<skyname> <half the edge of the cube>"; the faces are images/skybox/<skyname><suffix>.png.
+-- The faces of the cube, in the engine's order (+x, -x, +y, -y, +z, -z) and the file each one shows (r_skyTexOrder over rt, bk, lf, ft, up, dn):
+function W.skyLoad(mapName)
+    if type(w3SkyBox) ~= 'function' then return end
+    -- (locals of the function: the chunk is near Lua's limit of 200)
+    local SKY_FILES = { 'rt', 'lf', 'bk', 'ft', 'up', 'dn' }
+    local SKY_ST = { { 3, -1, 2 }, { -3, 1, 2 }, { 1, 3, 2 }, { -1, -3, 2 }, { -2, -1, 3 }, { 2, -1, -3 } }      -- st_to_vec
+    local SKY_CORNERS = { { -1, -1 }, { -1, 1 }, { 1, 1 }, { 1, -1 } }
+    local file = 'maps/' .. mapName .. '/sky.txt'
+    if not checkFileExists(file) then return end                        -- converted before sky boxes: the flat sky colour stays
+    local sky, half = string.match(getTextFromFile(file), '(%S+)%s+(%S+)')
+    half = tonumber(half) or 4096
+    if not sky then return end
+    local paths = {}
+    for i, suffix in ipairs(SKY_FILES) do
+        if not checkFileExists('images/skybox/' .. sky .. suffix .. '.png') then
+            debugPrint('sky box "' .. sky .. '": images/skybox/' .. sky .. suffix .. '.png is missing')
+            return
+        end
+        paths[i] = 'skybox/' .. sky .. suffix
+    end
+    local v = {}
+    for f = 1, 6 do
+        for _, c in ipairs(SKY_CORNERS) do
+            local s, t = c[1], c[2]
+            local b = { s * half, t * half, half }
+            local p = {}
+            for j = 1, 3 do
+                local k = SKY_ST[f][j]
+                p[j] = k < 0 and -b[-k] or b[k]
+            end
+            local u = math.min(math.max((s + 1) * 0.5, 1 / 512), 511 / 512)        -- "avoid bilerp seam"
+            local w = 1 - math.min(math.max((t + 1) * 0.5, 1 / 512), 511 / 512)
+            -- GoldSrc (x, y, z up) -> renderer (x, up, y), the same as the map's own vertices
+            v[#v + 1] = p[1] v[#v + 1] = p[3] v[#v + 1] = p[2] v[#v + 1] = u v[#v + 1] = w
+        end
+    end
+    local r = w3SkyBox(table.concat(paths, ','), half, v)
+    debugPrint('sky box "' .. sky .. '": ' .. tostring(r))
+    W.hasSkyBox = type(r) == 'string' and string.sub(r, 1, 2) == 'ok'
+end
+function W.skyBox(on) if W.hasSkyBox then w3SkyBoxShow(on) end end         -- (hidden under water: the view is cleared to the fog colour)
 
 -- port (x, y, z) -> renderer (x, up, -y)
 function W.camera(x, y, z, yaw, pitch, zoomTan)

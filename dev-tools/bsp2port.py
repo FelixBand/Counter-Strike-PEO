@@ -1357,6 +1357,11 @@ def _convert(bsp_path, name, wads, nav, title, pages, world_only, graphics_only,
     for m in meshes:                                           # kind 0: plain, 1: lit (texture x overbright, then the lightmap layer), 2: translucent water, 3: glass (alpha 0-255 in the 6th number)
         out += [f"{m['tex']} {len(m['v']) // 7} {len(m['i'])} {m['door']} {m['kind']} {m['alpha']}", ' '.join(num(x) for x in m['v']), ' '.join(map(str, m['i']))]
     (OUT / 'maps' / name / 'mesh.txt').write_text('\n'.join(out) + '\n')
+    try:                                                       # the sky box (worldspawn's skyname -> gfx/env/<sky>{rt,bk,lf,ft,up,dn}.tga); optional
+        import bake_skies
+        bake_skies.bake_sky(bsp, name, OUT, game_dir=bsp_path.resolve().parent.parent, log=LOG)
+    except Exception as e:
+        LOG(f'sky skipped: {e}')
 
     if graphics_only:
         LOG(f'{name}: textures, lightmap and mesh.txt rewritten; {patch_breakables(bsp, ox, oy, OUT / "maps" / name / "world.txt")}; '

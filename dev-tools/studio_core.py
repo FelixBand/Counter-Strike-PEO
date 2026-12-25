@@ -410,6 +410,12 @@ def import_assets(cstrike, log=log_print):
             (dst / to).mkdir(parents=True, exist_ok=True)
             shutil.copyfile(f, dst / to / f.name)
             n += 1
+    for sub in (cstrike / 'gfx' / 'env', cstrike.parent / 'valve' / 'gfx' / 'env'):          # the sky boxes (bake_skies.py)
+        for f in sub.glob('*') if sub.is_dir() else []:
+            if f.suffix.lower() in ('.tga', '.bmp'):
+                (dst / 'gfx' / 'env').mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(f, dst / 'gfx' / 'env' / f.name)
+                n += 1
     log(f'copied {n} files into {dst}')
     return dst
 
@@ -466,6 +472,18 @@ def _task_bake_all(ctx, **_):
         TASKS[step]['run'](ctx)
 
 
+def _task_bake_skies(ctx, folder='', mod='', **_):
+    """Bake the sky box of every map in a folder of .bsp files (the maps must be converted already)."""
+    if not folder:
+        raise ConvertError('Pick the folder with the .bsp files.')
+    mods = find_mods()
+    target = Path(mod) if mod else game_mod(mods)
+    args = ['--folder', folder, '--game-dir', str(assets_dir())]
+    if target:
+        args += ['--pack', str(target)]
+    run_script('bake_skies', args, None, ctx.log)
+
+
 def _task_make_radars(ctx, **_):
     run_script('make_radars', [], None, ctx.log)
 
@@ -490,6 +508,10 @@ TASKS = {
     'bake-weapons': dict(title='Bake weapon models', group='Models', run=_task_bake('bake_weapons'), help='First and third person weapon meshes.', params=[]),
     'bake-assets': dict(title='Bake animation data', group='Models', run=_task_bake('bake_assets'),
                         help='View model clips, leg heights, muzzle flash, sounds; rewrites the generated block in the game script.', params=[]),
+    'bake-skies': dict(title='Bake sky boxes', group='Maps', run=_task_bake_skies,
+                       help='The sky of every converted map (worldspawn skyname -> gfx/env/<sky>rt/bk/lf/ft/up/dn.tga). Run "Import game files" first, or use the cstrike folder beside the maps.',
+                       params=[dict(key='folder', label='Folder with the .bsp files', kind='dir', required=True),
+                               dict(key='mod', label='Mod folder the maps are in (blank: the Counter-Strike mod)', kind='dir')]),
     'make-radars': dict(title='Redraw the radars', group='Maps', run=_task_make_radars, help='radar_hi.png for every map of the Counter-Strike mod.', params=[]),
     'bake-all': dict(title='Bake everything', group='Models', run=_task_bake_all, help='All of the model bakers, in order.', params=[]),
 }
