@@ -1688,6 +1688,7 @@ function W.createView()
     addHaxeLibrary('Mesh', 'away3d.entities')
     addHaxeLibrary('Geometry', 'away3d.core.base')
     addHaxeLibrary('CompactSubGeometry', 'away3d.core.base')
+    addHaxeLibrary('SubGeometry', 'away3d.core.base')
     addHaxeLibrary('TextureMaterial', 'away3d.materials')
     addHaxeLibrary('ColorMaterial', 'away3d.materials')
     addHaxeLibrary('RectangleBitmapTexture', 'away3d.textfield')
@@ -1701,17 +1702,19 @@ function W.createView()
     addHaxeLibrary('NullBounds', 'away3d.bounds')
     addHaxeLibrary('BoundingSphere', 'away3d.bounds')
     runHaxeCode([==[
-        var W3 = { quads: new haxe.ds.StringMap(), doors: new haxe.ds.IntMap(), skyFaces: null };
+        var W3 = { quads: new haxe.ds.StringMap(), doors: new haxe.ds.IntMap(), skyFaces: null, posesBuilt: 0 };
         game.variables.set('w3', W3);
 
         function subGeometry(v, idx) {
             var sub = new CompactSubGeometry();
             sub.updateData(new FloatVector(0, false, v, true));
-            var iv = new IntVector();
-            for (i in idx) iv.push(Std.int(i));
-            sub.updateIndexData(iv);
+            sub.updateIndexData(new IntVector(0, false, idx, true));
             return sub;
         }
+        // This script is interpreted: a loop over every vertex takes milliseconds, which is a stutter when it happens in play.
+        // split and map are compiled code, so the baked model files are read with those.
+        function floats(line) { return StringTools.trim(line).split(' ').map(Std.parseFloat); }
+        function ints(line) { return StringTools.trim(line).split(' ').map(Std.parseInt); }
         function mesh(v, idx, material) {
             var geom = new Geometry();
             var sub = subGeometry(v, idx);
@@ -2012,23 +2015,13 @@ function W.createView()
                     var c = idxCache[no];
                     if (c != null) return c;
                     var il = lines[3 + no * 3];
-                    var ii = [];
-                    if (il.charAt(0) == '=') ii = getIdx(Std.parseInt(il.substr(1)));
-                    else for (s in il.split(' ')) if (s != '') ii.push(Std.parseInt(s));
+                    var ii = il.charAt(0) == '=' ? getIdx(Std.parseInt(il.substr(1))) : ints(il);
                     idxCache[no] = ii;
                     return ii;
                 }
                 function makePose(no:Int) {
-                    var f = lines[2 + no * 3].split(' ');
-                    var nv = Std.int(f.length / 5);
-                    var v = [];
-                    for (k in 0...nv) {
-                        v.push(Std.parseFloat(f[k * 5])); v.push(Std.parseFloat(f[k * 5 + 1])); v.push(Std.parseFloat(f[k * 5 + 2]));
-                        v.push(0); v.push(1); v.push(0); v.push(1); v.push(0); v.push(0);
-                        v.push(Std.parseFloat(f[k * 5 + 3])); v.push(Std.parseFloat(f[k * 5 + 4])); v.push(0); v.push(0);
-                    }
                     var g = new Geometry();
-                    g.addSubGeometry(subGeometry(v, getIdx(no)));
+                    g.addSubGeometry(subGeometry(floats(lines[2 + no * 3]), getIdx(no)));
                     return g;
                 }
                 if (W3.modelGeo == null) {
@@ -2072,18 +2065,8 @@ function W.createView()
                 var n = Std.parseInt(lines[0]);
                 var geos = [];
                 for (w in 0...n) {
-                    var f = lines[2 + w * 3].split(' ');
-                    var nv = Std.int(f.length / 5);
-                    var v = [];
-                    for (k in 0...nv) {
-                        v.push(Std.parseFloat(f[k * 5])); v.push(Std.parseFloat(f[k * 5 + 1])); v.push(Std.parseFloat(f[k * 5 + 2]));
-                        v.push(0); v.push(1); v.push(0); v.push(1); v.push(0); v.push(0);
-                        v.push(Std.parseFloat(f[k * 5 + 3])); v.push(Std.parseFloat(f[k * 5 + 4])); v.push(0); v.push(0);
-                    }
-                    var ii = [];
-                    for (s in lines[3 + w * 3].split(' ')) if (s != '') ii.push(Std.parseInt(s));
                     var g = new Geometry();
-                    g.addSubGeometry(subGeometry(v, ii));
+                    g.addSubGeometry(subGeometry(floats(lines[2 + w * 3]), ints(lines[3 + w * 3])));
                     geos.push(g);
                 }
                 W3.weaponGeo = geos;
@@ -2113,7 +2096,7 @@ function W.createView()
                 var part = b.parts[k];
                 if (poses[k] < 0) { part.m.visible = false; continue; }
                 part.m.visible = true;
-                var selected:Dynamic = geoAt(team, poses[k]);
+                var no = poses[k];                                // the pose in the file: only the one that is shown gets built
                 var pitchIndex = -1;
                 if (k == 1 && W3.modelPitchCount[team] > 0) {
                     var pitchPose = -1;
@@ -2122,11 +2105,13 @@ function W.createView()
                     if (pitchPose >= 0 && pitchPose < W3.modelPitchPoseCount[team]) {
                         var pitchDegrees = Math.max(-15.0, Math.min(15.0, -pitch * 57.29578));
                         pitchIndex = Std.int(Math.floor((pitchDegrees + 15.0) * (W3.modelPitchCount[team] - 1) / 30.0 + 0.5));
-                        selected = geoAt(team, W3.modelBase[team] + pitchIndex * W3.modelPitchPoseCount[team] + pitchPose);
+                        no = W3.modelBase[team] + pitchIndex * W3.modelPitchPoseCount[team] + pitchPose;
                     }
                 }
-                if (part.pose != poses[k] || part.pitchIndex != pitchIndex) {
-                    part.m.geometry = selected;
+                // building a pose takes a few ms: two per frame at most, the others keep the pose they have one frame longer
+                if ((part.pose != poses[k] || part.pitchIndex != pitchIndex) && (geos[no] != null || W3.posesBuilt < 2)) {
+                    if (geos[no] == null) W3.posesBuilt++;
+                    part.m.geometry = geoAt(team, no);
                     part.pose = poses[k];
                     part.pitchIndex = pitchIndex;
                 }
@@ -2184,28 +2169,14 @@ function W.createView()
             }
         });
         // ---- first-person weapon (dev-tools/bake_viewmodels.py): one mesh per weapon whose vertex positions are copied from the baked frame
-        function vmParse(e, f) {
-            var a = [];
-            for (t in e.rows[f].split(' ')) a.push(Std.parseInt(t) * 0.01);
-            e.cache[f] = a;
-        }
-        createCallback('w3VMLoad', function(i:Int, text:String, img:String) {
+        // (W.vm works the vertices out; here they are only turned into numbers and uploaded)
+        // A plain SubGeometry keeps the positions apart, so a new pose is 3 numbers per vertex instead of 13.
+        createCallback('w3VMLoad', function(i:Int, pose:Array<Float>, uv:Array<Float>, idx:String, img:String) {
             try {
-                var lines = text.split('\n');
-                var head = lines[0].split(' ');
-                var nv = Std.parseInt(head[1]);
-                var nf = Std.parseInt(head[3]);
-                var f = lines[1].split(' ');
-                var map = [];
-                var v = [];
-                for (k in 0...nv) {
-                    map.push(Std.parseInt(f[k * 3]));
-                    v.push(0); v.push(0); v.push(0); v.push(0); v.push(1); v.push(0); v.push(1); v.push(0); v.push(0);
-                    v.push(Std.parseFloat(f[k * 3 + 1])); v.push(Std.parseFloat(f[k * 3 + 2])); v.push(0); v.push(0);
-                }
-                var ii = [];
-                for (s in lines[2].split(' ')) if (s != '') ii.push(Std.parseInt(s));
-                var sub = subGeometry(v, ii);
+                var sub = new SubGeometry();
+                sub.updateVertexData(new FloatVector(0, false, pose, true));
+                sub.updateUVData(new FloatVector(0, false, uv, true));
+                sub.updateIndexData(new IntVector(0, false, ints(idx), true));
                 var geom = new Geometry();
                 geom.addSubGeometry(sub);
                 var mat = textured(img, true);
@@ -2214,54 +2185,23 @@ function W.createView()
                 vm.bounds = new NullBounds(true);
                 vm.visible = false;
                 W3.view.scene.addChild(vm);
-                var rows = [];
-                for (r in 0...nf) rows.push(lines[3 + r]);
                 if (W3.vm == null) W3.vm = [];
-                W3.vm[i] = { mesh: vm, sub: sub, v: v, map: map, nv: nv, rows: rows, cache: [], blend: [], nf: nf, frame: -1, parsed: 0 };
-                return 'ok ' + nv + ' vertices, ' + nf + ' frames';
+                W3.vm[i] = { mesh: vm, sub: sub, poses: [], key: -1 };
+                return 'ok';
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
         });
-        // frame: baked animation frame, s: the sprite scale (bob), shift: downward shift as a fraction of the focal length, scale: world scale about the eye
-        createCallback('w3VM', function(i:Int, frame:Float, s:Float, shift:Float, scale:Float) {
-            if (W3.vm == null || i >= W3.vm.length) return false;
+        // key: which pose, vertices: its positions the first time it is shown (kept here afterwards), s: the sprite scale (bob), shift: downward
+        // shift as a fraction of the focal length, scale: world scale about the eye
+        createCallback('w3VM', function(i:Int, key:Int, vertices:Array<Float>, s:Float, shift:Float, scale:Float) {
             var e = W3.vm[i];
-            if (e == null) return false;
-            for (o in W3.vm) if (o != null && o != e) o.mesh.visible = false;
-            // Poses between baked frames are blended in VM_STEPS sub-steps. This script is interpreted, so looping over every
-            // vertex is slow: each blended pose is built once, kept, and only uploaded again afterwards. Bob is not baked into
-            // the vertices (it is applied to the mesh below), so moving does not rebuild anything.
-            var VM_STEPS = 3;
-            var key = Std.int(Math.floor(Math.max(0.0, Math.min(e.nf - 1.0, frame)) * VM_STEPS + 0.5));
-            if (e.frame != key) {
-                var buf = e.blend[key];
-                if (buf == null) {
-                    var frameA = Std.int(key / VM_STEPS);
-                    var frameB = Std.int(Math.min(e.nf - 1, frameA + 1));
-                    var frameT = key / VM_STEPS - frameA;
-                    if (e.cache[frameA] == null) vmParse(e, frameA);
-                    if (e.cache[frameB] == null) vmParse(e, frameB);
-                    var pa = e.cache[frameA];
-                    var pb = e.cache[frameB];
-                    var v = e.v;
-                    var map = e.map;
-                    for (k in 0...e.nv) {
-                        var o = map[k] * 3;
-                        var b = k * 13;
-                        v[b] = pa[o] + (pb[o] - pa[o]) * frameT;
-                        v[b + 1] = pa[o + 1] + (pb[o + 1] - pa[o + 1]) * frameT;
-                        v[b + 2] = pa[o + 2] + (pb[o + 2] - pa[o + 2]) * frameT;
-                    }
-                    buf = new FloatVector(0, false, v, true);
-                    e.blend[key] = buf;
-                }
-                e.sub.updateData(buf);
-                e.frame = key;
+            if (W3.vmShown != e) {
+                if (W3.vmShown != null) W3.vmShown.mesh.visible = false;
+                W3.vmShown = e;
             }
-            var n = 0;                                                  // parse the other frames one per update so playing them later does not stutter
-            while (e.parsed < e.nf && n < 1) {
-                if (e.cache[e.parsed] == null) vmParse(e, e.parsed);
-                e.parsed++;
-                n++;
+            if (vertices != null) e.poses[key] = new FloatVector(0, false, vertices, true);
+            if (e.key != key) {
+                e.sub.updateVertexData(e.poses[key]);
+                e.key = key;
             }
             var cam = W3.view.camera;
             var m = e.mesh;
@@ -2270,10 +2210,9 @@ function W.createView()
             m.rotationX = cam.rotationX + Math.atan(shift) * 57.29578; m.rotationY = cam.rotationY; m.rotationZ = cam.rotationZ;
             m.scaleX = scale * s; m.scaleY = scale * s; m.scaleZ = scale;
             m.visible = true;
-            return true;
         });
         createCallback('w3VMHide', function() {
-            if (W3.vm != null) for (o in W3.vm) if (o != null) o.mesh.visible = false;
+            if (W3.vmShown != null) W3.vmShown.mesh.visible = false;
         });
         createCallback('w3Near', function(n:Float) { W3.lens.near = n; });
         createCallback('w3BodyHide', function(id:String) {
@@ -2402,6 +2341,7 @@ function W.createView()
         });
 
         createCallback('w3Camera', function(x:Float, y:Float, z:Float, tx:Float, ty:Float, tz:Float, fov:Float) {
+            W3.posesBuilt = 0;                                    // (once per frame, see w3Body)
             var view = W3.view;
             W3.lens.fieldOfView = fov;
             view.camera.x = x;
@@ -2477,6 +2417,30 @@ function W.camera(x, y, z, yaw, pitch, zoomTan)
 end
 
 -- ===== first-person weapons as 3D models: the mesh sits at the eye, scaled down so that it fits between the lens' near plane and the walls
+-- Poses between baked frames are blended in VM_STEPS sub-steps. The files hold whole hundredths of a unit, so a blend is a whole number of
+-- 1/(100 * VM_STEPS) units, and the scale of the mesh turns it back into units.
+local VM_STEPS = 3
+local vmModels = {}
+local function vmRow(e, f)                                  -- the vertices of a baked frame, turned into numbers when it is first needed
+    local row = e.rows[f]
+    if type(row) == 'string' then
+        local text = row
+        row = {}
+        for n in string.gmatch(text, '%S+') do row[#row + 1] = tonumber(n) end
+        e.rows[f] = row
+    end
+    return row
+end
+local function vmPose(e, key)                               -- the vertex positions of pose `key`
+    local f, t = floor(key / VM_STEPS), key % VM_STEPS
+    local a, b, map, s = vmRow(e, f), vmRow(e, min(e.nf - 1, f + 1)), e.map, VM_STEPS - t
+    local out = {}
+    for k = 1, #map do
+        local o, i = map[k], k * 3
+        out[i - 2], out[i - 1], out[i] = a[o + 1] * s + b[o + 1] * t, a[o + 2] * s + b[o + 2] * t, a[o + 3] * s + b[o + 3] * t
+    end
+    return out
+end
 local VM_SCALE, VM_KEYS, vmLoaded, vmNear = 0.5, { 'usp', 'ak47', 'm3', 'awp', 'glock18', 'deagle', 'mp5', 'm4a1', 'knife', 'hegrenade', 'flashbang', 'smokegrenade', 'p228', 'fiveseven', 'elite', 'xm1014', 'tmp', 'mac10', 'ump45', 'p90', 'galil', 'famas', 'sg552', 'aug', 'scout', 'sg550', 'g3sg1', 'm249', 'c4' }, {}, false
 function W.vmLoad(slot)                                     -- false when this weapon has no baked 3D view model
     if vmLoaded[slot] ~= nil then return vmLoaded[slot] end
@@ -2487,7 +2451,18 @@ function W.vmLoad(slot)                                     -- false when this w
         return false
     end
     local text, t0 = getTextFromFile(file), osClock()
-    local r = w3VMLoad(slot, text, 'cstrike/generated/models/v3d_' .. key)
+    local lines = {}
+    for ln in string.gmatch(text, '[^\r\n]+') do lines[#lines + 1] = ln end
+    local e = { nf = tonumber(string.match(lines[1], '(%d+)%s*$')), rows = {}, map = {}, sent = {} }
+    local uv = {}
+    for at, tu, tv in string.gmatch(lines[2], '(%S+) (%S+) (%S+)') do          -- per mesh vertex: its vertex in the frames, and its texture spot
+        e.map[#e.map + 1] = tonumber(at) * 3
+        uv[#uv + 1] = tonumber(tu)
+        uv[#uv + 1] = tonumber(tv)
+    end
+    for f = 0, e.nf - 1 do e.rows[f] = lines[4 + f] end
+    vmModels[slot] = e
+    local r = w3VMLoad(slot, vmPose(e, 0), uv, lines[3], 'cstrike/generated/models/v3d_' .. key)
     debugPrint('3D view model ' .. key .. ': ' .. tostring(r) .. took(t0, text))
     vmLoaded[slot] = type(r) == 'string' and string.sub(r, 1, 2) == 'ok'
     return vmLoaded[slot]
@@ -2495,7 +2470,11 @@ end
 -- shiftPx: the sprites were drawn that many pixels lower (bob); the mesh is sheared by the same amount, which is what a screen offset is
 function W.vm(slot, frame, scale, shiftPx)
     if not vmNear then vmNear = true w3Near(VM_SCALE * 2) end   -- the sprite renderer dropped everything closer than 2 units
-    return w3VM(slot, frame, scale, shiftPx / FOCAL, VM_SCALE)
+    local e = vmModels[slot]
+    local key = floor(max(0, min(e.nf - 1, frame)) * VM_STEPS + 0.5)
+    local vertices = not e.sent[key] and vmPose(e, key) or nil
+    e.sent[key] = true
+    w3VM(slot, key, vertices, scale, shiftPx / FOCAL, VM_SCALE / (100 * VM_STEPS))
 end
 function W.vmHide()
     if not vmNear then return end
@@ -2525,6 +2504,15 @@ local PLAYER_POSES, HOSTAGE_POSES = 66, 18            -- keyframes; dev-tools/ba
 local playerBlends, hostageBlends = true, true
 -- loads the 3D players, hostages, bomb and weapons once; returns an error text when the player models are missing
 local modelsError = nil
+-- a model file (three lines per pose: info, vertices "x y z u v", triangles) with the 13 numbers Away3D keeps per vertex written out
+local function modelText(file)
+    local out = {}
+    for line in string.gmatch(getTextFromFile(file) .. '\n', '([^\n]*)\n') do
+        if #out > 1 and #out % 3 == 2 then line = string.gsub(line, '(%S+ %S+ %S+) (%S+ %S+)', '%1 0 1 0 1 0 0 %2 0 0') end
+        out[#out + 1] = line
+    end
+    return table.concat(out, '\n')
+end
 local function loadModels()
     if modelsLoaded then return modelsError end
     modelsLoaded = true
@@ -2535,7 +2523,7 @@ local function loadModels()
     end
     do
         for team, key in pairs({ [0] = 't', [1] = 'ct' }) do
-            local text, t0 = getTextFromFile('models/players3d/' .. key .. '.txt'), osClock()
+            local text, t0 = modelText('models/players3d/' .. key .. '.txt'), osClock()
             local r = w3ModelsLoad(team, text, 'cstrike/generated/models/' .. key)
             debugPrint('3D models ' .. key .. ': ' .. tostring(r) .. took(t0, text))
             if type(r) ~= 'string' or string.sub(r, 1, 2) ~= 'ok' then modelsError = 'could not load 3D models: ' .. tostring(r) return modelsError end
@@ -2543,7 +2531,7 @@ local function loadModels()
         end
         if checkFileExists('models/weapons3d/p_weapons.txt') and checkFileExists('models/weapons3d/hands_t.txt') and checkFileExists('models/weapons3d/hands_ct.txt') then
             local t0 = osClock()
-            local r = w3WeaponsLoad(getTextFromFile('models/weapons3d/p_weapons.txt'), 'cstrike/generated/models/p_weapons',
+            local r = w3WeaponsLoad(modelText('models/weapons3d/p_weapons.txt'), 'cstrike/generated/models/p_weapons',
                                     getTextFromFile('models/weapons3d/hands_t.txt'), getTextFromFile('models/weapons3d/hands_ct.txt'))
             debugPrint('3D weapons: ' .. tostring(r) .. took(t0))
             weaponsOk = type(r) == 'string' and string.sub(r, 1, 2) == 'ok'
@@ -2554,7 +2542,7 @@ local function loadModels()
         for skin = 0, 1 do
             local key = 'h' .. skin
             if checkFileExists('models/players3d/' .. key .. '.txt') then
-                local text, t0 = getTextFromFile('models/players3d/' .. key .. '.txt'), osClock()
+                local text, t0 = modelText('models/players3d/' .. key .. '.txt'), osClock()
                 local r = w3ModelsLoad(2 + skin, text, 'cstrike/generated/models/' .. key)
                 debugPrint('3D models ' .. key .. ': ' .. tostring(r) .. took(t0, text))
                 if type(r) == 'string' and string.sub(r, 1, 2) == 'ok' then
@@ -2568,7 +2556,7 @@ local function loadModels()
         bombLoaded = true
         for slot, key in pairs({ [4] = 'c4', [5] = 'pack' }) do
             if checkFileExists('models/players3d/' .. key .. '.txt') then
-                local text, t0 = getTextFromFile('models/players3d/' .. key .. '.txt'), osClock()
+                local text, t0 = modelText('models/players3d/' .. key .. '.txt'), osClock()
                 local r = w3ModelsLoad(slot, text, 'cstrike/generated/models/' .. key)
                 debugPrint('3D models ' .. key .. ': ' .. tostring(r) .. took(t0, text))
                 if type(r) == 'string' and string.sub(r, 1, 2) == 'ok' then bombModels = (bombModels or 0) + 1 end
@@ -2579,7 +2567,7 @@ local function loadModels()
         nadeLoaded = true
         for slot, key in pairs({ [6] = 'he', [7] = 'flash', [8] = 'smoke' }) do
             if checkFileExists('models/players3d/' .. key .. '.txt') then
-                local text, t0 = getTextFromFile('models/players3d/' .. key .. '.txt'), osClock()
+                local text, t0 = modelText('models/players3d/' .. key .. '.txt'), osClock()
                 local r = w3ModelsLoad(slot, text, 'cstrike/generated/models/' .. key)
                 debugPrint('3D models ' .. key .. ': ' .. tostring(r) .. took(t0, text))
                 if type(r) == 'string' and string.sub(r, 1, 2) == 'ok' then nadeModels[slot] = true end
@@ -2783,5 +2771,12 @@ function W.smoke(slot, x, y, z, r, camX, camY, t, fade)
     for i, p in ipairs(spots) do puff('S' .. slot .. '_' .. i, 2, x + p[1], y + p[2], z + p[3], r * 0.62, camX, camY) end
 end
 function W.hideSmoke(slot) for i = 1, #SMOKE_PUFFS do hide('S' .. slot .. '_' .. i) end end
+
+-- everything that is read from disk, while the match is loading: the first time a weapon is drawn or something explodes is no time to do it
+function W.preload()
+    loadModels()
+    loadFx()
+    for slot = 1, #VM_KEYS do W.vmLoad(slot) end
+end
 
 return W

@@ -567,5 +567,6 @@ function onCreatePost()
         tonumber(getVar('csOverlayX')) or 0,
         tonumber(getVar('csOverlayY')) or 0
     )
+    if V.shader then BSP.preload() end
     runHaxeCode("game.variables.set('csHudReady', true);")
 end
