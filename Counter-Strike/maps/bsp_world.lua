@@ -214,7 +214,8 @@ for i, r in ipairs(sec.doors or {}) do
     local d = { id = i, kind = r[1], h = { r[2], r[3], r[4], r[5] }, px = r[6], py = r[7], pz = r[8], tx = r[9], ty = r[10],
         mx = r[11], my = r[12], mz = r[13], turn = r[14], speed = max(1, r[15]), wait = r[16], flags = r[17],
         bx0 = r[18], by0 = r[19], bz0 = r[20], bx1 = r[21], by1 = r[22], bz1 = r[23],
-        rx0 = r[24], ry0 = r[25], rz0 = r[26], rx1 = r[27], ry1 = r[28], rz1 = r[29], name = r[30], target = r[31] }
+        rx0 = r[24], ry0 = r[25], rz0 = r[26], rx1 = r[27], ry1 = r[28], rz1 = r[29], name = r[30], target = r[31],
+        moveSnd = tonumber(r[32]) or 0, stopSnd = tonumber(r[33]) or 0 }
     d.passable = bit(d.flags, 8)                                                     -- curtains: you walk straight through
     d.len = d.kind == 1 and abs(d.turn) or sqrt(d.mx * d.mx + d.my * d.my + d.mz * d.mz)
     d.radius = (d.bx1 - d.bx0) / 2
@@ -226,7 +227,7 @@ for i, r in ipairs(sec.doors or {}) do
 end
 for i, r in ipairs(sec.usables or {}) do
     local b = { id = i, kind = r[1], x0 = r[2], y0 = r[3], z0 = r[4], x1 = r[5], y1 = r[6], z1 = r[7], flags = r[8], wait = r[9],
-        delay = r[10], name = r[11], target = r[12], cd = 0, fired = false }
+        delay = r[10], name = r[11], target = r[12], sounds = tonumber(r[13]) or 0, cd = 0, fired = false }
     b.touch = b.kind == 2 or bit(b.flags, 256)
     D.buttons[i] = b
 end
@@ -249,6 +250,21 @@ local function near(d, x, y, z, margin)                    -- is a body (feet at
     return x > x0 - margin and x < x1 + margin and y > y0 - margin and y < y1 + margin
 end
 
+-- the sounds of doors and buttons (CBaseDoor::Spawn, ButtonSound): the files are the Half-Life ones (valve/sound), baked by bake_sounds.py
+local have = {}
+local function sound(path, x, y)
+    if have[path] == nil then have[path] = checkFileExists('sounds/' .. path .. '.ogg') and true or false end
+    if have[path] then playAt(path, x, y, 1500, 1) end
+end
+local BUTTON_SOUND = { 'button1', 'button2', 'button3', 'button4', 'button5', 'button6', 'button7', 'button8', 'button9', 'button10', 'button11',
+    'latchlocked1', 'latchunlocked1', 'lightswitch2', [21] = 'lever1', [22] = 'lever2', [23] = 'lever3', [24] = 'lever4', [25] = 'lever5' }
+local function doorSound(d, name, n)
+    if n and n > 0 and n <= (name == 'doormove' and 10 or 8) then
+        local x0, y0, _, x1, y1 = doorBox(d)
+        sound('cstrike/doors/' .. name .. n, (x0 + x1) / 2, (y0 + y1) / 2)
+    end
+end
+
 local function inBox(b, x, y, z, margin)
     return x > b.x0 - margin and x < b.x1 + margin and y > b.y0 - margin and y < b.y1 + margin and z + 72 > b.z0 and z < b.z1 + 2
 end
@@ -257,7 +273,7 @@ function D.open(d, who)                                    -- DoorActivate: open
     if d.kind == 2 then return end
     if d.state == 1 then return end
     if d.state == 2 then
-        if d.noTimer or bit(d.flags, 32) then d.state, d.noTimer = 3, false
+        if d.noTimer or bit(d.flags, 32) then d.state, d.noTimer = 3, false doorSound(d, 'doormove', d.moveSnd)
         elseif d.wait >= 0 then d.timer = d.wait end
         return
     end
@@ -271,6 +287,7 @@ function D.open(d, who)                                    -- DoorActivate: open
         d.phiOpen = -math.rad(d.turn) * d.sign
     end
     d.state = 1                                            -- closed or closing: (re)open
+    doorSound(d, 'doormove', d.moveSnd)
 end
 
 function D.fire(name, who)
@@ -285,6 +302,10 @@ end
 function D.press(b, who)                                   -- a button or trigger goes off
     if b.cd > 0 or b.fired then return false end
     if b.wait < 0 then b.fired = true else b.cd = max(b.wait, 0.05) end
+    if b.kind == 1 then
+        local n = b.sounds
+        sound('cstrike/buttons/' .. (BUTTON_SOUND[n] or 'button9'), (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2)      -- (an unknown number: button9)
+    end
     push(b, who, b.delay)
     return true
 end
@@ -352,7 +373,7 @@ function D.tick(dt, bodies, own)
         if b.cd > 0 then b.cd = b.cd - dt end
         if b.touch and b.cd <= 0 and not b.fired then
             for _, s in ipairs(alive) do
-                if inBox(b, s.x, s.y, s.jumpZ, b.kind == 1 and 20 or 0) then D.press(b, s) break end
+                if inBox(b, s.x, s.y, s.jumpZ, b.kind == 1 and 20 or 16) then D.press(b, s) break end      -- (a volume is touched by the body: 16 = half its width)
             end
         end
     end
@@ -372,7 +393,7 @@ function D.tick(dt, bodies, own)
         if d.state == 2 then
             if d.timer and not d.noTimer then
                 d.timer = d.timer - dt
-                if d.timer <= 0 then d.state, d.timer = 3, nil end
+                if d.timer <= 0 then d.state, d.timer = 3, nil doorSound(d, 'doormove', d.moveSnd) end
             end
         elseif d.state == 1 or d.state == 3 then
             local step = d.len > 0 and d.speed * dt / d.len or 1
@@ -402,10 +423,12 @@ function D.tick(dt, bodies, own)
             elseif d.p >= 1 then
                 d.p, d.state = 1, 2
                 d.timer = (d.wait >= 0) and d.wait or nil
+                doorSound(d, 'doorstop', d.stopSnd)
                 D.place(d)
             elseif d.p <= 0 then
                 d.p, d.state = 0, 0
                 D.place(d)
+                doorSound(d, 'doorstop', d.stopSnd)
             end
         end
     end
@@ -450,6 +473,11 @@ function D.draw()                                          -- put every door mes
 end
 
 W.doors = D
+W.ambients = sec.ambients or {}                            -- ambient_generic: x y z volume pitch flags wav (engine/map.lua AMB)
+function W.nearTrigger(x, y, z)                              -- a trigger volume that works a door is within reach (a keypad)
+    for _, b in ipairs(D.buttons) do if b.kind == 2 and inBox(b, x, y, z, 48) then return true end end
+    return false
+end
 D.drawAll = D.draw
 W.doorTick, W.use, W.doorReset, W.doorSnapshot, W.doorApply = D.tick, D.use, D.reset, D.snapshot, D.apply
 W.useById = D.useById

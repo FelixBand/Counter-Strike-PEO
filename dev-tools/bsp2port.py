@@ -860,7 +860,8 @@ def door_rows(bsp, ox, oy):
                      *(round(v, 3) for v in mv), round(turn, 3), speed, wait, flags,
                      round(bx0, 2), round(by0, 2), round(bz0, 2), round(bx1, 2), round(by1, 2), round(bz1, 2),
                      *(round(v, 2) for v in rest),
-                     'n_' + re.sub(r'\s+', '_', name) if name else '-', 'n_' + re.sub(r'\s+', '_', target) if target else '-'))
+                     'n_' + re.sub(r'\s+', '_', name) if name else '-', 'n_' + re.sub(r'\s+', '_', target) if target else '-',
+                     int(float(e.get('movesnd', 0) or 0)), int(float(e.get('stopsnd', 0) or 0))))     # doors/doormove<n>, doors/doorstop<n>
     return rows
 
 
@@ -884,7 +885,26 @@ def use_rows(bsp, ox, oy, door_names):
         name = e.get('targetname')
         rows.append((1 if cls == 'func_button' else 2, round(x0 + ox, 2), round(oy - y1, 2), round(z0, 2),
                      round(x1 + ox, 2), round(oy - y0, 2), round(z1, 2), flags, wait, delay,
-                     'n_' + re.sub(r'\s+', '_', name) if name else '-', 'n_' + re.sub(r'\s+', '_', tgt)))
+                     'n_' + re.sub(r'\s+', '_', name) if name else '-', 'n_' + re.sub(r'\s+', '_', tgt),
+                     int(float(e.get('sounds', 0) or 0)) if cls == 'func_button' else 0))     # buttons/ButtonSound(n)
+    return rows
+
+
+def ambient_rows(bsp, ox, oy):
+    """@ambients: the ambient_generic sounds that start with the map. Row: x y z volume(0-10) pitch flags wav (no extension).
+    A name with a space or a sentence ("!...") is left out. The game plays the ones whose wav loops (sounds/cstrike/loops.txt)."""
+    rows = []
+    for e in bsp.entities:
+        if e.get('classname') != 'ambient_generic':
+            continue
+        msg = (e.get('message') or '').strip().replace('\\', '/')
+        if not msg or msg[0] in '!*' or re.search(r'\s', msg):
+            continue
+        if msg.lower().endswith('.wav'):
+            msg = msg[:-4]
+        x, y, z = vec3(e.get('origin'))
+        rows.append((round(x + ox, 1), round(oy - y, 1), round(z, 1), int(float(e.get('health', 10) or 0)), int(float(e.get('pitch', 100) or 100)),
+                     int(float(e.get('spawnflags', 0) or 0)), msg))
     return rows
 
 
@@ -1114,6 +1134,7 @@ def write_world(bsp, areas, ox, oy, path, radar_scale, use=None):
     section('doors', drows)
     section('breakables', breakable_rows(bsp, ox, oy))
     section('usables', use_rows(bsp, ox, oy, {e['targetname'] for _, e in door_entities(bsp) if e.get('targetname')}))
+    section('ambients', ambient_rows(bsp, ox, oy))
     w = bsp.models[0][3] + ox
     h = oy - bsp.models[0][1]
     section('meta', [(float(w), float(h), radar_scale)])

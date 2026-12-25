@@ -78,6 +78,7 @@ function H.use()
     if game.mode ~= 'hostage' or me.team ~= 1 or not me.alive or not tapped('E') then return false end
     local h = nearestHostage(me.x, me.y, me.jumpZ, 110)
     if not h then return false end
+    playFlat('cstrike/common/wpn_select', 0.4)
     if game.phase == PH_LIVE then
         if (not online) or authoritySid() == meSid then useHostage(h, me.sid) else net('U|' .. h.id) end
         playCsSound('cstrike/weapons/clipin1')

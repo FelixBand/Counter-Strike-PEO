@@ -143,6 +143,21 @@ function playFlat(path, volume, pitch)
     directionalSounds[#directionalSounds + 1] = { id = id, flat = volume or 1 }
 end
 
+-- a looping sound at a place (maxDist nil: everywhere); it never ends, only its volume follows the listener
+function playLoop(path, x, y, maxDist, gain, pitch)
+    if type(_G.csLoop) ~= 'function' then return end
+    directionalSoundId = directionalSoundId + 1
+    local id = directionalSoundId
+    if maxDist then
+        local volume, pan = directionalAudioMix(x, y, maxDist, gain)
+        csLoop(id, path, volume, pan, pitch or 1)
+        directionalSounds[#directionalSounds + 1] = { id = id, x = x, y = y, maxDist = maxDist, gain = gain or 1 }
+    else
+        csLoop(id, path, gain or 1, 0, pitch or 1)
+        directionalSounds[#directionalSounds + 1] = { id = id, flat = gain or 1 }
+    end
+end
+
 function updateDirectionalAudio()
     if #directionalSounds == 0 or not me or type(_G.csSoundFrame) ~= 'function' then return end
     local angle = camTargetAng and camTargetAng() or me.ang

@@ -148,6 +148,21 @@ function onCreate()
                 }
             } catch (e:Dynamic) {}
         });
+        // A looping sound (a map's ambient_generic): it stays in the same list, so csSoundFrame keeps its volume and pan up to date.
+        createCallback('csLoop', function(id:Int, path:String, vol:Float, pan:Float, pitch:Float) {
+            try {
+                var snd = FlxG.sound.play(Paths.sound(path), vol, true);
+                if (snd != null) {
+                    snd.pan = pan;
+                    snd.pitch = pitch;
+                    for (old in csDirectionalSounds.copy()) if (old.sound == snd) csDirectionalSounds.remove(old);
+                    csDirectionalSounds.push({ id: id, sound: snd, loop: true });
+                }
+            } catch (e:Dynamic) {}
+        });
+        createCallback('csLoopStopAll', function() {
+            for (record in csDirectionalSounds.copy()) if (record.loop == true && record.sound != null) { record.sound.stop(); csDirectionalSounds.remove(record); }
+        });
         // One host callback per frame updates every active sound in a single bridge call.
         createCallback('csSoundFrame', function(updates:String) {
             var finished:Array<String> = [];
@@ -394,6 +409,7 @@ function onCreatePost()
 
     -- the 3D view (maps/bsp_world.lua)
     local ok, err, info = pcall(BSP.createView)
+    if AMB then AMB.start() end
     V.shader = ok and err == ''
     V.viewError = not V.shader and tostring(err) or nil
     V.viewInfo = info

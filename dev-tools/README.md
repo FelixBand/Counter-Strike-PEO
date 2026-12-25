@@ -340,7 +340,7 @@ Not done: the waving of the water texture, moving water (func_water that rises o
 
     python dev-tools/bake_sounds.py [<cstrike>/sound]        (ffmpeg on PATH)
 
-Converts the WAVs of the game to `sounds/cstrike/<folder>/*.ogg` (mono): `weapons`, `player` (steps of every surface, ladder, pain, death, hits), `radio`
+Converts the WAVs of the game to `sounds/cstrike/<folder>/*.ogg` (mono; every folder, so the map ambience too, plus `sounds/cstrike/loops.txt`, the list of looping WAVs the map ambients play; the Half-Life `common`, `doors` and `buttons` come from a second run with `valve/sound`): `weapons`, `player` (steps of every surface, ladder, pain, death, hits), `radio`
 (the announcer), `hostage`, `items`. What the game plays and when is in `gamemodes/counter-strike/sounds.lua`; a missing file is skipped. The folder
 `radio/bot` (the bots' voice lines, 1100 files) is only converted with `--bots`. The Studio does the same with "Convert game sounds".
 

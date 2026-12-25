@@ -176,6 +176,8 @@ function updateMe(dt, live, frozen)
     if GM.call('use') ~= true and me.alive and BSP.use and tapped('E') then
         local kind, id = BSP.use(me.x, me.y, me.jumpZ + (me.duck and EYE_DUCK or EYE_STAND), me.ang, me)      -- doors, buttons
         if kind then net('O|U|' .. kind .. '|' .. id .. '|' .. me.sid) end
+        local bombNear = type(_G.bomb) == 'table' and bomb.planted and not bomb.defused and abs(bomb.x - me.x) < 100 and abs(bomb.y - me.y) < 100
+        playFlat((kind or bombNear or (BSP.nearTrigger and BSP.nearTrigger(me.x, me.y, me.jumpZ))) and 'cstrike/common/wpn_select' or 'cstrike/common/wpn_denyselect', 0.4)       -- CBasePlayer::PlayerUse / UseEmpty
     end
     local holding = down('E')
     local busy = GM.call('actions', dt, live, len, holding)       -- the gamemode's hold-to-act things (plant, defuse...)
@@ -901,6 +903,7 @@ function onDestroy()
         }
     ]==])
     if type(_G.csMouseBack) == 'function' then pcall(csMouseBack) end
+    if type(_G.csLoopStopAll) == 'function' then pcall(csLoopStopAll) end
 end
 
 
