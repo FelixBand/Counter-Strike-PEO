@@ -124,8 +124,6 @@ function H.createHud()
 end
 function H.hud(dt, t)
     CS.hud(dt, t)
-    setText('csTimer', '')
-    if SB.money ~= 0 then setText('csMoney', '') end
     if V.showpos then
         local speed = sqrt(me.vx * me.vx + me.vy * me.vy)
         setText('sbInfo', string.format('pos  %d %d %d\nang  %d  %d\nspeed  %d', floor(me.x), floor(me.y), floor(me.jumpZ),

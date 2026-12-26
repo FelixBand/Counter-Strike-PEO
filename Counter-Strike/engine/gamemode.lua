@@ -27,10 +27,13 @@
 --   lateFrame(dt, t)   end of frame               endCheck(dt, t)  may end the song              net(sid, body)  a message
 --   drawSoldiers(cam) / drawObjects(cam)   extra 3D objects     radar(place)  extra radar marks
 --   hud(dt, t) every frame / hudSlow() ten times a second       command(cmd, arg, words, ctx)  chat commands
+--   resize()           the window changed: place your HUD again from CS_SCREEN_W/H and CS_SCREEN_ORIGIN_X/Y
 --   teamChanging(s)    a player is about to switch sides         suicide(s)  /kill
 --   weaponAdded(def, id)  a weapon was registered after the gamemode's own list (map packs)
 --   shutdown()         the gamemode is being switched away from (/gamemode): put back what you changed
 --   mapLoaded()        the map is loaded (BSP and game.mode are set)      help(say)  adds lines to /help
+--   shot(sid, wIdx, x, y, z, ang, pitch)  somebody fired     bulletHit(target, zone, damage, x, y, z, dx, dy, slope)  and hit a player
+--   knifeWall(x, y, z, dx, dy, slope, dist)     explosion(x, y, z, size)  0 flashbang, 1 grenade, 2 bomb
 --   songEnding()       just before Psych reads the score          songEnded()  the room ended the song
 GM = { modes = {}, cur = nil, id = nil }
 
@@ -40,7 +43,26 @@ function GM.register(id, def)
     return def
 end
 
+-- More than one listener for a hook: GM.on('afterMe', fn). They run before the gamemode's own hook of that name; one that returns true
+-- has handled it (the rest is skipped). A gamemode's listeners go when the gamemode changes; engine modules pass keep = true.
+GM.extra = {}
+function GM.on(name, fn, keep)
+    local list = GM.extra[name]
+    if not list then list = {} GM.extra[name] = list end
+    list[#list + 1] = fn
+    if keep then GM.kept = GM.kept or {} GM.kept[fn] = true end
+end
+local function dropExtras()
+    for name, list in pairs(GM.extra) do
+        local left = {}
+        for _, fn in ipairs(list) do if GM.kept and GM.kept[fn] then left[#left + 1] = fn end end
+        GM.extra[name] = left
+    end
+end
+
 function GM.call(name, ...)
+    local list = GM.extra[name]
+    if list then for i = 1, #list do if list[i](...) == true then return true end end end
     local cur = GM.cur
     local fn = cur and cur[name]
     if fn then return fn(...) end
@@ -104,6 +126,9 @@ end
 
 -- loads a gamemode: its init.lua, then its modules (all of them, in this Lua state)
 local function loadMode(id)
+    dropExtras()
+    if cvarsDropGamemode then cvarsDropGamemode() end
+    GM.loading = id
     GM.load('gamemodes/' .. id .. '/init')
     GM.cur = GM.modes[id]
     if not GM.cur then error('gamemodes/' .. id .. '/init.lua did not register a gamemode') end

@@ -66,6 +66,13 @@ function onCreate()
                 if (rows.length == 0 && counterTerrorists == 0) rows.push("WAITING FOR COUNTER-TERRORISTS");
                 return rows.join("\n");
             });
+            createCallback('arenaPings', function() {        // "sid=ms;sid=ms", for the scoreboard
+                if (!GameClient.isConnected() || GameClient.room == null || GameClient.room.state == null) return "";
+                var list:Array<String> = [];
+                for (sid => player in GameClient.room.state.players)
+                    if (player != null && player.ping != null) list.push(sid + "=" + Std.int(player.ping));
+                return list.join(";");
+            });
         ]])
     end
     V.started = not online
@@ -137,7 +144,7 @@ function onCreate()
     ]])
     runHaxeCode([[
         var csDirectionalSounds:Array<Dynamic> = [];
-        var csDirectionalById:Map<Int, Dynamic> = new Map();
+        var csDirectionalById = new haxe.ds.IntMap();        // (not "new Map()": these scripts do not know Map, and the whole block would be skipped without a word)
         var csRememberDirectionalSound = function(id:Int, snd:Dynamic, loop:Bool):Void {
             for (old in csDirectionalSounds.copy()) if (old.sound == snd) {
                 csDirectionalSounds.remove(old);
@@ -154,6 +161,8 @@ function onCreate()
                     snd.pan = pan;
                     snd.pitch = pitch;
                     csRememberDirectionalSound(id, snd, false);
+                    var route = game.variables.get('csRoute');       // the room's echo (engine/reverb.lua)
+                    if (route != null) route(snd);
                 }
             } catch (e:Dynamic) {}
         });
@@ -186,6 +195,13 @@ function onCreate()
                 return false;
             }
         });
+        createCallback('csSoundStop', function(id:Int) {
+            var record = csDirectionalById.get(id);
+            if (record == null) return;
+            csDirectionalById.remove(id);
+            csDirectionalSounds.remove(record);
+            try { record.sound.stop(); } catch (e:Dynamic) {}
+        });
         createCallback('csLoopStop', function(id:Int) {
             var record = csDirectionalById.get(id);
             if (record != null && record.loop == true) {
@@ -201,27 +217,24 @@ function onCreate()
                 csDirectionalSounds.remove(record);
             }
         });
+        // "id,volume,pan;..." for the voices that changed; answers ",id,id," of the ones that still play
         createCallback('csSoundFrame', function(updates:String) {
-            var finished:Array<String> = [];
-            if (updates == null || updates.length == 0) return "";
-            for (entry in updates.split(";")) {
+            if (updates.length > 0) for (entry in updates.split(";")) {
                 var fields = entry.split(",");
-                if (fields.length < 3) continue;
-                var id = Std.parseInt(fields[0]);
-                if (id == null) continue;
-                var record = csDirectionalById.get(id);
-                if (record == null) {
-                    finished.push(Std.string(id));
-                } else if (record.sound == null || !record.sound.playing) {
-                    csDirectionalById.remove(id);
+                var record = csDirectionalById.get(Std.parseInt(fields[0]));
+                if (record == null) continue;
+                record.sound.volume = Std.parseFloat(fields[1]);
+                record.sound.pan = Std.parseFloat(fields[2]);
+            }
+            var alive = ",";
+            for (record in csDirectionalSounds.copy()) {
+                if (record.sound != null && record.sound.playing) alive += record.id + ",";
+                else {
+                    csDirectionalById.remove(record.id);
                     csDirectionalSounds.remove(record);
-                    finished.push(Std.string(id));
-                } else {
-                    record.sound.volume = Std.parseFloat(fields[1]);
-                    record.sound.pan = Std.parseFloat(fields[2]);
                 }
             }
-            return finished.join(",");
+            return alive;
         });
     ]])
     setProperty('skipCountdown', true)
@@ -276,9 +289,7 @@ function onCounterStrikeResize(width, height, viewOriginX, viewOriginY)
     end
 
     -- Centered fields retain their original logical width.
-    move('csPlayers', (CS_SCREEN_W - 600) / 2, 130)
     move('csScore', centerX, 10)
-    move('csTimer', centerX, CS_SCREEN_H - 62)
     positionCounterStrikeBanner()
     move('csTarget', centerX, centerY + 60)
     move('csHint', centerX, CS_SCREEN_H - 20)
@@ -287,22 +298,17 @@ function onCounterStrikeResize(width, height, viewOriginX, viewOriginY)
 
     -- Right-anchored fields keep their existing right-side inset.
     move('csFeed', CS_SCREEN_W - 520, 16)
-    move('csAmmo', CS_SCREEN_W - 428, CS_SCREEN_H - 62)
-    move('csMoney', CS_SCREEN_W - 428, CS_SCREEN_H - 100)
     move('sbInfo', CS_SCREEN_W - 360, 10)
 
-    -- Left-anchored fields stay at x=28 and follow the bottom edge vertically.
-    move('csMy', 28, CS_SCREEN_H - 62)
-    move('csBuyZone', 28, CS_SCREEN_H - 100)
-
     -- Spectator panel and progress bar remain centred and bottom-anchored.
-    move('csSpecBG', CS_SCREEN_W / 2 - 230, CS_SCREEN_H - 150)
-    move('csSpecName', CS_SCREEN_W / 2 - 210, CS_SCREEN_H - 143)
-    move('csSpecInfo', CS_SCREEN_W / 2 - 210, CS_SCREEN_H - 116)
-    move('csSpecHelp', CS_SCREEN_W / 2 - 210, CS_SCREEN_H - 90)
+    move('csSpecBG', CS_SCREEN_W / 2 - 230, CS_SCREEN_H - 174)
+    move('csSpecName', CS_SCREEN_W / 2 - 210, CS_SCREEN_H - 167)
+    move('csSpecInfo', CS_SCREEN_W / 2 - 210, CS_SCREEN_H - 140)
+    move('csSpecHelp', CS_SCREEN_W / 2 - 210, CS_SCREEN_H - 114)
     move('csBarBG', CS_SCREEN_W / 2 - 150, CS_SCREEN_H - 200)
     move('csBar', CS_SCREEN_W / 2 - 150, CS_SCREEN_H - 200)
     if TOUCH then touchLayout() end
+    GM.call('resize')
 end
 -- ===== setup (after the engine objects exist) ===================================================================================
 function onCreatePost()
@@ -443,6 +449,7 @@ function onCreatePost()
 
     -- the 3D view (maps/bsp_world.lua)
     local ok, err, info = pcall(BSP.createView)
+    RV.start()
     if AMB then AMB.start() end
     V.shader = ok and err == ''
     V.viewError = not V.shader and tostring(err) or nil
@@ -488,7 +495,8 @@ function onCreatePost()
     for i = 1, MAX_TRACERS do tracers[i] = { active = false, x = 0, y = 0, z = 0, endX = 0, endY = 0, endZ = 0, life = 0 } end
 
     -- crosshair (CS green), drawn under the HUD
-    for i = 1, 4 do mkRect('csX' .. i, -20, -20, 2, 2, '32FA32', 0.9) end
+    for i = 1, 4 do mkRect('csX' .. i, -20, -20, 2, 2, 'FFFFFF') end
+    paintCrosshair()
 
     -- radar (top left): a circle that scrolls and turns with you; a fixed picture when the big radar or its shader is missing
     MMS = BSP.radarScale
@@ -543,19 +551,18 @@ function onCreatePost()
     touchInit()                                             -- on a phone: touch controls (engine/touch.lua)
 
     -- HUD
-    mkText('csPlayers', '', 340, 130, 600, 20, 'FFFFFF', 'left')
     mkText('csFeed', '', VIEW_W - 520, 16, 500, 17, 'FFFFFF', 'right')
-    mkText('csMy', '', 28, VIEW_H - 62, 520, 34, HUD_COLOR, 'left')
-    mkText('csAmmo', '', VIEW_W - 428, VIEW_H - 62, 400, 34, HUD_COLOR, 'right')
-    mkRect('csSpecBG', VIEW_W / 2 - 230, VIEW_H - 150, 460, 78, '050A14', 0.78)
-    mkText('csSpecName', '', VIEW_W / 2 - 210, VIEW_H - 143, 420, 18, 'FFFFFF', 'left')
-    mkText('csSpecInfo', '', VIEW_W / 2 - 210, VIEW_H - 116, 420, 18, 'FFD060', 'left')
-    mkText('csSpecHelp', '', VIEW_W / 2 - 210, VIEW_H - 90, 420, 14, 'DDDDDD', 'center')
+    mkRect('csSpecBG', VIEW_W / 2 - 230, VIEW_H - 174, 460, 78, '050A14', 0.78)
+    mkRect('csSpecTop', 0, 0, 4, 4, '050A14', 0.78)
+    setProperty('csSpecTop.visible', false)
+    mkText('csSpecName', '', VIEW_W / 2 - 210, VIEW_H - 167, 420, 18, 'FFFFFF', 'left')
+    mkText('csSpecInfo', '', VIEW_W / 2 - 210, VIEW_H - 140, 420, 18, 'FFD060', 'left')
+    mkText('csSpecHelp', '', VIEW_W / 2 - 210, VIEW_H - 114, 420, 14, 'DDDDDD', 'center')
     setProperty('csSpecBG.visible', false)
     mkRect('csWhite', OVERLAY_X, OVERLAY_Y, OVERLAY_W, OVERLAY_H, 'FFFFFF', 0)
     setProperty('csWhite.visible', false)
     mkText('csTarget', '', 0, VIEW_H / 2 + 60, VIEW_W, 16, 'FFFFFF', 'center')
-    mkText('csHint', RP.hintText or 'WASD move  SPACE jump  CTRL crouch  SHIFT walk  B buy  , . ammo  X C V radio  R reload  E plant/defuse/use  1-4 or wheel: weapons  Q last  RMB scope/stab/fire-mode  Z scores  TAB chat',
+    mkText('csHint', RP.hintText or 'CTRL crouch  SHIFT walk  B buy  F1 F2 autobuy/rebuy  , . ammo  R reload  E use  1-4 Q weapons  RMB scope/mode  F light  N night vision  X C V radio  Z scores',
         0, VIEW_H - 20, VIEW_W, 13, 'DDDDDD', 'center')
     GM.call('createHud')
     if TOUCH then touchHud() end

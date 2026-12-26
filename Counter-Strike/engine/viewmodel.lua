@@ -6,7 +6,19 @@ function setAnimation(action)
     V.anim = { action = action, elapsed = 0, weapon = me.weapon, sound = 1 }
 end
 
+-- which entry of VIEW_DATA shows the weapon s holds, and the clip of an action in it (with the shield: shield.lua; silencers: silencer.lua)
+function viewSlot(s)
+    local id = viewOf(s.weapon == W_STAB and W_KNIFE or s.weapon)      -- a weapon of a map pack borrows the models of a stock weapon
+    return flagOn(s, FLAG.shield) and SHIELD.views[id] or id
+end
+function clipOf(s, action)
+    local data = VIEW_DATA[viewSlot(s)] or VIEW_DATA[W_KNIFE]
+    if action == 'idle' and flagOn(s, FLAG.shieldUp) and data.clips.upIdle then action = 'upIdle' end
+    return data.off and not flagOn(s, FLAG.silencer) and data.off[action] or data.clips[action]
+end
+
 function deploy(slot)
+    setFlag(me, FLAG.shieldUp, false)
     if ammo[me.weapon] then ammo[me.weapon].burstLeft = 0 end
     if slot ~= me.weapon then V.lastWeapon = me.weapon end
     me.weapon = slot
@@ -26,7 +38,7 @@ end
 
 function beginReload()
     local w, a = weapons[me.weapon], ammo[me.weapon]
-    if w.kind or a.clip >= w.mag or a.reserve <= 0 or isReloading() or clock < V.nextAttack then return end
+    if w.kind or a.clip >= w.mag or a.reserve <= 0 or isReloading() or clock < V.nextAttack or flagOn(me, FLAG.shieldUp) then return end
     V.zoom, V.resumeZoom = 0, 0
     a.accuracy, a.shots = w.accuracy, 0
     setAnimation(w.shells and 'reloadStart' or 'reload')
@@ -73,7 +85,7 @@ end
 
 function updateWeaponAnimation(dt)
     local anim = V.anim
-    local clip = VIEW_DATA[viewOf(me.weapon)].clips[anim.action]
+    local clip = clipOf(me, anim.action)
     if not clip then setAnimation('idle') return end         -- the weapon changed in the middle of an action the new one does not have
     local w = weapons[me.weapon]
     anim.elapsed = anim.elapsed + dt
@@ -103,12 +115,17 @@ function updateWeaponAnimation(dt)
             setAnimation((a.clip < w.mag and a.reserve > 0) and 'reloadInsert' or 'reloadEnd')
         end
     elseif anim.elapsed >= clip.dur then
+        if anim.action == 'attach' or anim.action == 'detach' then
+            SIL.set(me, me.weapon, anim.action == 'attach')
+            setFlag(me, FLAG.silencer, anim.action == 'attach')
+        end
         setAnimation('idle')
     end
 end
 
 function createMuzzleFlash()              -- the first-person weapon is a 3D model (BSP.vm); only the muzzle flash is a sprite
-    makeLuaSprite('csFlash', 'cstrike/generated/fx/muzzle', 0, 0)
+    makeLuaSprite('csFlash', '', 0, 0)
+    loadGraphic('csFlash', 'cstrike/generated/fx/muzzle', 72, 72)       -- the two muzzle flash sprites of the game, three pictures each
     setObjectCamera('csFlash', 'other')
     setBlendMode('csFlash', 'add')
     setProperty('csFlash.visible', false)
@@ -118,9 +135,9 @@ end
 function updateViewModel(dt)
     local spec = (not me.alive and clock - me.deadAt >= 2.0 and V.specTarget and V.specTarget.alive) and V.specTarget or nil
     local held = spec and spec.weapon or me.weapon
-    local slot = viewOf(held == W_STAB and W_KNIFE or held)      -- a weapon of a map pack borrows the models of a stock weapon
+    local slot = viewSlot(spec or me)
     local zoom = spec and (spec.zoom or 0) or V.zoom
-    local show = (me.alive or spec ~= nil) and (zoom == 0 or zoomTan(weapons[held], zoom) > 0.4) and V.shader and not V.buyOpenHide
+    local show = (me.alive or spec ~= nil) and (zoom == 0 or zoomTan(weapons[held], zoom) > 0.4) and V.shader and not V.buyOpenHide and not V.cam
     -- the 3D view model (models/weapons3d, dev-tools/bake_weapons.py)
     if not (show and BSP.vmLoad(slot)) then
         BSP.vmHide()
@@ -128,7 +145,7 @@ function updateViewModel(dt)
         return
     end
 
-    local data = VIEW_DATA[slot] or VIEW_DATA[W_KNIFE]
+    local who = spec or me
     local action, elapsed
     if spec then
         local anim = spec.specAnim
@@ -136,15 +153,15 @@ function updateViewModel(dt)
             action = anim.action
             elapsed = anim.elapsed + max(0, clock - anim.receivedAt)
         else
-            action = (spec.reloadUntil > clock and data.clips.reload and 'reload') or
-                (clock - (spec.shotAt or -10) < 0.22 and data.clips.shoot and 'shoot') or 'idle'
+            action = (spec.reloadUntil > clock and clipOf(spec, 'reload') and 'reload') or
+                (clock - (spec.shotAt or -10) < 0.22 and clipOf(spec, 'shoot') and 'shoot') or 'idle'
             elapsed = action == 'shoot' and max(0, clock - (spec.shotAt or clock)) or 0
         end
     else
         action, elapsed = V.anim.action, V.anim.elapsed
     end
-    local clip = data.clips[action]
-    if not clip then action, elapsed, clip = 'idle', 0, data.clips.idle end
+    local clip = clipOf(who, action)
+    if not clip then action, elapsed, clip = 'idle', 0, clipOf(who, 'idle') end
     -- CS_FIRSTPERSON_VM_INTERPOLATION_V1: keep sub-frame progress instead of snapping to the nearest baked sample;
     -- w3VM blends the adjacent vertex poses in the Away3D geometry.
     local frameOffset = 0
@@ -158,19 +175,20 @@ function updateViewModel(dt)
     bob = max(0, min(4, bob))
     local s = 1.035 - bob * 0.012
     local ox, oy = VIEW_W / 2 * (1 - s), VIEW_H / 2 * (1 - s) + 13 + bob * 3
-    BSP.vm(slot, frame, s, 13 + bob * 3)
+    BSP.vm(slot, frame, s, 13 + bob * 3, not flagOn(who, FLAG.silencer) and action ~= 'attach' and action ~= 'detach')
 
     local weapon = weapons[held == W_STAB and W_KNIFE or held] or weapons[W_KNIFE]
     local flash = spec and (clock - (spec.shotAt or -10) < 0.06 and weapon.flash > 0) or
         (not spec and clock < V.flashUntil and weapon.flash > 0)
     setProperty('csFlash.visible', flash)
-    local shoot = data.clips[action] or data.clips.shoot or data.clips.shootlast
+    local shoot = clip.muzzle and clip or clipOf(who, 'shoot') or clipOf(who, 'shootlast')
     if flash and shoot and shoot.muzzle then
-        local size = weapon.flash
+        local size, shot = shoot.muzzle[3], spec and floor(spec.shotAt * 50) or V.shotCount
+        setProperty('csFlash.animation.frameIndex', (shoot.muzzle[4] - 1) * 3 + shot % 3)
         setGraphicSize('csFlash', size, size)
         updateHitbox('csFlash')
         setProperty('csFlash.x', ox + shoot.muzzle[1] * s - size / 2)
         setProperty('csFlash.y', oy + shoot.muzzle[2] * s - size / 2)
-        setProperty('csFlash.angle', (V.shotCount * 67) % 360)
+        setProperty('csFlash.angle', (shot * 67) % 360)
     end
 end

@@ -8,7 +8,7 @@ local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, 
 -- watching it back means feeding the same messages through the same handlers (handleNet) and following the recorded player.
 --   recording : net() and onMessageCharPlay() hand every message to RP.tap(). Alone (no room) the sends are switched on anyway
 --               (sends()), because the bots and the round state are simulated here and never go anywhere otherwise.
---   saving    : at the end of the match the log is packed (RPZ: LZW + base64, plain Lua) and put into the replay file that Psych
+--   saving    : the log is packed as it grows (RPZ: LZW + base64, plain Lua); at the end of the match it is put into the replay file that Psych
 --               writes and uploads, as "inputs" entries "CSRP:i/n:data" that are far in the future, so Psych's own replay player
 --               never plays them (it ignores ids it does not know anyway). Psych's own fields are not touched.
 --   watching  : RP.load() unpacks them again, the local player becomes an invisible spectator (not in `order`), and RP.step()
@@ -19,43 +19,60 @@ RPZ_B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
 RPZ_IDX = {}
 for i = 1, 64 do RPZ_IDX[string.sub(RPZ_B64, i, i)] = i - 1 end
 
-function RPZ.pack(str)
-    local out, n, acc, bits = {}, 0, 0, 0
-    local dict, nextCode, width = {}, 258, 9
-    local function put(code, w)
-        acc = acc + code * 2 ^ bits
-        bits = bits + w
-        while bits >= 6 do
-            local v = acc % 64
-            acc = (acc - v) / 64
-            bits = bits - 6
-            n = n + 1
-            out[n] = string.sub(RPZ_B64, v + 1, v + 1)
-        end
+-- Packed while the match goes on, line by line as it is recorded: all of it at the end was one frame of up to 3 seconds.
+-- The dictionary goes from "code * 256 + next byte" to a code: numbers only, so packing makes no garbage.
+function RPZ.open()
+    local z = { parts = {}, out = {}, n = 0, acc = 0, bits = 0, dict = {}, nextCode = 258, width = 9, w = nil }
+    RPZ.put(z, 256)
+    return z
+end
+
+function RPZ.put(z, code, bits)
+    local acc, have, n = z.acc + code * 2 ^ z.bits, z.bits + (bits or z.width), z.n
+    while have >= 6 do
+        local v = acc % 64
+        acc = (acc - v) / 64
+        have = have - 6
+        n = n + 1
+        z.out[n] = string.sub(RPZ_B64, v + 1, v + 1)
     end
-    put(256, width)
-    local w = ''
+    if n > 2000 then z.parts[#z.parts + 1] = table.concat(z.out, '', 1, n) n = 0 end
+    z.acc, z.bits, z.n = acc, have, n
+end
+
+function RPZ.feed(z, str)
+    local w, byte = z.w, string.byte
     for i = 1, #str do
-        local c = string.sub(str, i, i)
-        local wc = w .. c
-        if #wc == 1 or dict[wc] then
-            w = wc
+        local c = byte(str, i)
+        local known = w == nil and c or z.dict[(w or 0) * 256 + c]
+        if known then
+            w = known
         else
-            put(#w == 1 and string.byte(w) or dict[w], width)
-            dict[wc] = nextCode
-            nextCode = nextCode + 1
-            if nextCode > 2 ^ width and width < 16 then width = width + 1 end
-            if nextCode >= 65535 then
-                put(256, width)
-                dict, nextCode, width = {}, 258, 9
+            RPZ.put(z, w)
+            z.dict[w * 256 + c] = z.nextCode
+            z.nextCode = z.nextCode + 1
+            if z.nextCode > 2 ^ z.width and z.width < 16 then z.width = z.width + 1 end
+            if z.nextCode >= 65535 then
+                RPZ.put(z, 256)
+                z.dict, z.nextCode, z.width = {}, 258, 9
             end
             w = c
         end
     end
-    if w ~= '' then put(#w == 1 and string.byte(w) or dict[w], width) end
-    put(257, width)
-    if bits > 0 then put(0, 6 - bits) end
-    return table.concat(out)
+    z.w = w
+end
+
+function RPZ.close(z)
+    if z.w then RPZ.put(z, z.w) end
+    RPZ.put(z, 257)
+    if z.bits > 0 then RPZ.put(z, 0, 6 - z.bits) end
+    return table.concat(z.parts) .. table.concat(z.out, '', 1, z.n)
+end
+
+function RPZ.pack(str)
+    local z = RPZ.open()
+    RPZ.feed(z, str)
+    return RPZ.close(z)
 end
 
 function RPZ.unpack(s)
@@ -98,10 +115,10 @@ function RPZ.unpack(s)
     return table.concat(out)
 end
 
-RP = { VER = 1, rec = false, replay = false, stopped = false, saved = false, log = {}, n = 0, bytes = 0, lastT = 0,
+RP = { VER = 1, rec = false, replay = false, stopped = false, saved = false, z = nil, n = 0, bytes = 0, lastT = 0,
     sids = {}, nsid = 0, lastS = {}, botRec = {}, botSig = '', botFullAt = -99999, names = {},
     KINDS = { S = true, F = true, N = true, K = true, X = true, Q = true, Y = true, B = true, P = true, D = true, I = true,
-        O = true, H = true, G = true, M = true, W = true, R = true },
+        O = true, H = true, G = true, M = true, W = true, R = true },              -- (two letter messages always)
     MAXBYTES = 9000000, SDT = 100,
     -- playback
     cur = nil, evT = {}, evI = {}, evB = {}, cnt = 0, i = 1, t = 0, endT = 0, sidAt = {}, bm = {}, bo = {}, focus = nil, player = '',
@@ -115,7 +132,8 @@ function RP.add(t, idx, body)
     RP.lastT = RP.lastT + dt
     local line = dt .. ',' .. idx .. ',' .. body
     RP.n = RP.n + 1
-    RP.log[RP.n] = line
+    RP.z = RP.z or RPZ.open()
+    RPZ.feed(RP.z, line .. '\n')
     RP.bytes = RP.bytes + #line + 1
     if RP.bytes > RP.MAXBYTES then
         RP.stopped = true
@@ -152,9 +170,9 @@ end
 
 -- one message that this client sent (sid = me) or received (sid = the sender)
 function RP.tap(sid, body)
-    if not RP.rec or RP.stopped or type(body) ~= 'string' then return end
-    local kind = string.sub(body, 1, 1)
-    if not RP.KINDS[kind] or string.sub(body, 1, 3) == 'GM|' then return end
+    if not RP.rec or RP.stopped or RP.saved or type(body) ~= 'string' then return end
+    local kind = string.match(body, '^%u%u|') or string.sub(body, 1, 1)       -- (two letters: a message of one module, see onNet)
+    if kind == 'GM|' or not (RP.KINDS[kind] or #kind == 3) then return end
     local t = floor(clock * 1000)
     if kind == 'S' then                                    -- states come 25 times a second: 10 are plenty to watch
         local alive, weapon = body:match('^S|[^|]*|[^|]*|[^|]*|[^|]*|(%d)|(%d+)')
@@ -180,7 +198,9 @@ function RP.save()
     if not RP.rec or RP.saved or RP.n < 20 then return end
     RP.saved = true
     local head = string.format('H|%d|%s|%d|%s|%d', RP.VER, meSid, me and me.team or 1, tostring(_G.songPath or ''), RP.lastT)
-    local packed = RPZ.pack(head .. '\n' .. table.concat(RP.log, '\n'))
+    RPZ.feed(RP.z, head)                                    -- (last: RP.load finds the head on any line)
+    local packed = RPZ.close(RP.z)
+    RP.z = nil
     setVar('csRPdata', packed)
     runHaxeCode([[
         var stored = 0;
@@ -283,5 +303,5 @@ function RP.begin()
     me.alive, me.hp, me.deadAt, me.x, me.y, me.team = false, 0, -100000, -1000, -1000, RP.team or 1
     V.specSid = RP.focus
     RP.hintText = 'REPLAY' .. (RP.player ~= '' and (' of ' .. RP.player) or '') ..
-        '     LEFT / RIGHT CLICK: other player     ARROW KEYS: speed     ESC: pause / leave'
+        '     LEFT / RIGHT CLICK: other player     SPACE: camera     ARROW KEYS: speed     ESC: pause / leave'
 end

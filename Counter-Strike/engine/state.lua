@@ -16,7 +16,7 @@ shipCount = 0
 feed = {}
 endedSong = false
 V = {
-    pitch = 0, punchUp = 0, punchSide = 0, punchDir = 1, zoom = 0, resumeZoom = 0, dmg = 0, lastSlots = 12,
+    pitch = 0, punchUp = 0, punchSide = 0, punchRoll = 0, stairZ = 0, punchDir = 1, zoom = 0, resumeZoom = 0, dmg = 0, lastSlots = 12,
     lookOK = true, shader = false, anim = { action = 'draw', elapsed = 0, weapon = 2, sound = 1 },
     nextAttack = 0, flashUntil = 0, lastWeapon = 1, bobTime = 0, trigger = false,
     crossDist = 4, beepUntil = 0, text = {}, hintUntil = 12, shotCount = 0,

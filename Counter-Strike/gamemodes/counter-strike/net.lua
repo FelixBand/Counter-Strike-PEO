@@ -19,7 +19,7 @@ function applyBotSnapshot(sid, rest)
     for record in string.gmatch(records, '[^;]+') do
         local f = {}
         for value in string.gmatch(record, '[^,]+') do f[#f + 1] = value end
-        if #f == 14 and f[1]:match('^csbot%d+$') then
+        if #f >= 14 and f[1]:match('^csbot%d+$') then
             local team, x, y, ang, hp, alive, weapon, kills, deaths, z, duck, armor, zoom =
                 tonumber(f[2]), tonumber(f[3]), tonumber(f[4]), tonumber(f[5]), tonumber(f[6]), tonumber(f[7]),
                 tonumber(f[8]), tonumber(f[9]), tonumber(f[10]), tonumber(f[11]), tonumber(f[12]), tonumber(f[13]), tonumber(f[14])
@@ -39,10 +39,12 @@ function applyBotSnapshot(sid, rest)
                     end
                     if bot.alive and not isAlive then markDead(bot, false)
                     elseif isAlive and not bot.alive then bot.deadAt = 0 end
+                    if bot.team ~= team then tint(bot.dot, teamColor(team)) end                -- (moved over by the team balance)
                     bot.team, bot.tx, bot.ty, bot.tAng, bot.targetZ = team, x, y, ang, z
                     if not bot.gotAng then bot.ang, bot.gotAng = ang, true end
                     bot.hp, bot.alive, bot.weapon = hp, isAlive, weapon
                     bot.kills, bot.deaths, bot.duck, bot.armor, bot.zoom = kills, deaths, duck == 1, armor, zoom
+                    bot.flags = tonumber(f[15]) or 0
                     bot.lastSeen = clock
                 end
             end
@@ -72,7 +74,7 @@ function handleNet(sid, body)
         local bot = ships[v[1]]
         if sid == authoritySid() and bot and bot.isBot and team == bot.team and weapons[wIdx]
             and x and y and ang and seed and pitch and spread and eyeZ then
-            playAt(weapons[wIdx].sound, x, y, 2400)
+            playShot(bot, wIdx)
             fireShot(bot.sid, team, wIdx, x, y, eyeZ, ang, pitch, spread, seed, damage and damage > 0 and damage or nil)
         end
     elseif kind == 'Y' then                               -- a grenade of one of the host's bots
@@ -88,9 +90,7 @@ function handleNet(sid, body)
             if victim.alive then markDead(victim, headshot) end
             feedLine(ships[killerSid], victim, wIdx, headshot)
             if killerSid == meSid and me then
-                me.kills = me.kills + 1
-                ST.kill(victim)
-                me.money = min(MAX_MONEY, me.money + 300)
+                killReward(me, victim)
                 if headshot then playCsSound('cstrike/weapons/headshot2') end
                 sendState()
             end
@@ -132,9 +132,9 @@ function handleNet(sid, body)
         if zoom then s.zoom = max(0, min(2, floor(zoom))) end
         s.clip = tonumber(v[16]) or s.clip
         s.reserve = tonumber(v[17]) or s.reserve
+        s.flags = tonumber(v[21]) or 0
         local action, elapsed = v[18], tonumber(v[19])
-        local viewData = VIEW_DATA[viewOf(s.weapon)]
-        if action and viewData and viewData.clips[action] then
+        if action and clipOf(s, action) then
             s.specAnim = { action = action, elapsed = max(0, elapsed or 0), receivedAt = clock, weapon = s.weapon }
         end
     elseif kind == 'T' then                               -- the shooter says he hit someone: if that is us (or a bot we run), apply it
@@ -150,13 +150,14 @@ function handleNet(sid, body)
             tonumber(v[6]), tonumber(v[7]), tonumber(v[8]), tonumber(v[9]), tonumber(v[10])
         if not (wIdx and weapons[wIdx] and x and y and ang and seed and pitch and spread and eyeZ) then return end
         s.shotAt = clock
-        playAt(weapons[wIdx].sound, x, y, 2400)
+        playShot(s, wIdx)
         fireShot(sid, s.team, wIdx, x, y, eyeZ, ang, pitch, spread, seed, damage)
     elseif kind == 'H' then
         local h = hosts[tonumber(v[1]) or 0]
-        if h and not ((not RP.replay) and ((not online) or authoritySid() == meSid)) then
+        if h and sid == authoritySid() and (RP.replay or online and sid ~= meSid) then
             h.tx, h.ty, h.tz, h.ang, h.state = tonumber(v[2]) or h.x, tonumber(v[3]) or h.y, tonumber(v[4]) or h.jumpZ,
                 tonumber(v[5]) or h.ang, tonumber(v[6]) or h.state
+            h.alive, h.hp = h.state ~= 3, tonumber(v[8]) or h.hp
             h.leader = (v[7] ~= '-' and v[7]) or ''
         end
     elseif kind == 'U' then
@@ -181,7 +182,7 @@ function handleNet(sid, body)
             if allowed and uid and id and nextWeapon and clip then
                 applyWeaponDrop(uid, ownerSid, id, nextWeapon, clip, tonumber(v[7]) or owner.x, tonumber(v[8]) or owner.y,
                     tonumber(v[9]) or owner.jumpZ, tonumber(v[10]) or 0, tonumber(v[11]) or 0, tonumber(v[12]) or 0,
-                    tonumber(v[13]) or owner.ang, v[14] == '1', tonumber(v[15]))
+                    tonumber(v[13]) or owner.ang, v[14] == '1', tonumber(v[15]), v[16] == '1')
             end
         elseif v[1] == 'P' then
             local whoSid, selected = v[3], tonumber(v[4])
@@ -197,15 +198,12 @@ function handleNet(sid, body)
             if victim.alive then markDead(victim, headshot) else victim.headshot = headshot end
             feedLine(ships[killerSid], victim, wIdx, headshot)
         end
-        if killerSid == meSid and me then
-            me.kills = me.kills + 1
-            ST.kill(victim)
-            me.money = min(MAX_MONEY, me.money + 300)
+        if killerSid == meSid and me and victim then
+            killReward(me, victim)
             if headshot then playCsSound('cstrike/weapons/headshot2') end
             sendState()
-        elseif ships[killerSid] and ships[killerSid].isBot and isBotAuthority() then      -- one of our bots got a player
-            local bot = ships[killerSid]
-            bot.kills, bot.money = bot.kills + 1, min(MAX_MONEY, bot.money + 300)
+        elseif victim and ships[killerSid] and ships[killerSid].isBot and isBotAuthority() then      -- one of our bots got a player
+            killReward(ships[killerSid], victim)
         end
     elseif kind == 'P' then
         plantBomb(tonumber(v[1]) or 0, tonumber(v[2]) or 0, tonumber(v[4]))
@@ -222,7 +220,7 @@ function handleNet(sid, body)
                 local vx = tonumber(v[6])                                -- flying when the thrower sent the velocity
                 bomb.dropped = { x = tonumber(v[2]) or who.x, y = tonumber(v[3]) or who.y, z = tonumber(v[4]) or who.jumpZ,
                     vx = vx or 0, vy = tonumber(v[7]) or 0, vz = tonumber(v[8]) or 0, ground = vx == nil, age = 0 }
-                if me and me.team == 0 then pushFeed('THE BOMB HAS BEEN DROPPED') end
+                if me and me.team == 0 then centerMsg((who.name or '?') .. ' dropped the bomb') end
             end
         elseif v[1] == 'C' and sid == authoritySid() and not bomb.planted then      -- the host's view, repeated every 2 s
             local c = v[2]
@@ -248,7 +246,7 @@ function handleNet(sid, body)
     elseif kind == 'R' then                               -- a player used the radio
         SFX.radio(ships[sid], tonumber(v[1]), tonumber(v[2]))
     elseif kind == 'D' then
-        defuseBomb()
+        defuseBomb(ships[v[1]] and v[1] or sid)              -- (a bot of the host: its own id; an older version sends 1)
     elseif kind == 'C' then
         if sid == authoritySid() then
             local on = v[1] == '1'                          -- (repeated by the host for whoever joins later)
@@ -264,7 +262,7 @@ function handleNet(sid, body)
                 tonumber(v[13]) or 0)
             local sentAt = tonumber(v[14])
             if sentAt then                                      -- our clock follows the authority's; the fastest message is the most exact
-                local skew = sentAt - CLK.ms
+                local skew = sentAt - (CLK.ms or getSongPosition())       -- (a message can come in before our first frame)
                 if not CLK.synced or skew > CLK.skew or skew < CLK.skew - 2000 then CLK.skew, CLK.synced = skew, true end
             end
             game.t0 = tonumber(v[15]) or game.t0

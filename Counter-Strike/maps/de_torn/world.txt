@@ -74135,11 +74135,6 @@ B 240 3320 -464 496 3664 -352
 0 9706 30629 30639 30649 2432 3392 0 2432 3392 -2632.86 3137.72 -0 0 1500 -1 0 482.14 1239 366 3348 4617.72 367 3115 1239 366 3348 1480 367 n_jet4 -
 0 9712 30659 30669 30679 2432 3392 0 2432 3392 -2632.86 3137.72 -0 0 1600 -1 0 603.14 1368 366 3469 4745.72 367 3236 1368 366 3469 1608 367 n_jet3 -
 @usables
-@breakables
-55 40 0 0 1 50 0 0
-56 40 0 0 2 50 0 0
-74 50000 1 0 3 255 0 0
-75 50000 1 0 4 255 0 0
 @water
 6844 -3 99 123 181 103 1968 336 -224 2624 624 -216
 6850 -3 19 30 1 21 2560 2832 -448 2928 3216 -440
@@ -74257,3 +74252,183 @@ B 240 3320 -464 496 3664 -352
 5024 5392 0.0426558
 @mode
 bomb
+@rooms
+@breakables
+55 40 0 0 1 50 0 0
+56 40 0 0 2 50 0 0
+74 50000 1 0 3 255 0 0
+75 50000 1 0 4 255 0 0
+5 50000 2 1 5 255 0 0
+39 1 1 1 6 255 0 0 1005
+40 1 5 1 7 255 0 0 1005
+71 50000 1 1 8 255 0 0 1005
+72 50000 1 1 9 255 0 0 1005
+73 50000 1 1 10 255 0 0
+77 5 1 1 11 255 0 0 1005
+94 1 1 1 12 255 0 0 1005
+95 50000 4 1 13 255 0 0 1005
+96 50000 4 1 14 255 0 100 1010
+97 50000 4 1 15 255 0 0 1010
+98 50000 1 1 16 255 0 0 1010
+99 50000 1 1 17 255 0 0 1010
+100 50000 1 1 18 255 0 0 1010
+101 50000 4 1 19 255 0 0 1010
+114 50000 1 1 20 255 0 0 1010
+116 50000 1 1 21 255 0 0 1005
+155 1 2 1 22 255 0 0 1010
+156 50000 1 1 23 255 0 0 1005
+157 1 1 1 24 255 0 0 1005
+159 1 4 1 25 255 0 170
+160 1 1 1 26 255 0 120
+162 1 4 1 27 255 0 170
+168 1 4 1 28 255 0 0 1005
+170 1 1 1 29 255 0 0 1005
+173 1 1 1 30 255 0 0 1005
+174 1 1 1 31 255 0 0 1005
+@logic
+break n_templebreak 3
+break n_templebreak 4
+break n_squarebreak 5
+break n_squarebreak 6
+break n_squarebreak 7
+break n_squarebreak 8
+break n_squarebreak 9
+break n_templebreak 10
+break n_squarebreak 11
+break n_squarebreak 12
+break n_squarebreak 13
+break n_templebreak 14
+break n_templebreak 15
+break n_templebreak 16
+break n_templebreak 17
+break n_templebreak 18
+break n_templebreak 19
+break n_templebreak 20
+break n_squarebreak 21
+break n_templebreak 22
+break n_squarebreak 23
+break n_squarebreak 24
+break n_roof2 25
+break n_roof1 26
+break n_roof3 27
+break n_squarebreak 28
+break n_squarebreak 29
+break n_squarebreak 30
+break n_squarebreak 31
+bomb 2896 3480 -264 3288 3920 -192 n_squarebreak
+bomb 240 3320 -464 496 3664 -352 n_templebreak
+start 0 n_streetwind
+bomb 3288 3752 -264 3552 3920 -192 n_squarebreak
+bomb 3488 3648 -264 3552 3752 -192 n_squarebreak
+relay n_jetmulti 7.2 n_jetsound8
+relay n_jetmulti 6 n_jetsound6
+relay n_jetmulti 5 n_jetsound5
+relay n_jetmulti 6 n_jetsound7
+relay n_jetmulti 7 n_jet4
+relay n_jetmulti 6 n_jet3
+relay n_jetmulti 8 n_roof3
+relay n_jetmulti 3.4 n_roof2
+relay n_jetmulti 2.5 n_roof1
+relay n_jetmulti 1.5 n_jetsound4
+relay n_jetmulti 1 n_jetsound3
+relay n_jetmulti 0.5 n_jetsound2
+relay n_jetmulti 0.1 n_jetsound1
+relay n_jetmulti 1.3 n_jet2
+relay n_jetmulti 1 n_jet1
+relay n_templebreak 0.8 n_lion
+relay n_squarebreak 0.3 n_well
+relay n_squarebreak 0.2 n_steam
+hurt 720 1280 -158 784 1328 -108 20
+hurt 2224 4218 -318 2258 4246 -244 20
+sound n_tempwind 520 3527 -231 3 100 36 de_torn/torn_Templewind
+sound n_streetwind 4392 3287 -175 1 100 52 de_torn/tk_windStreet
+sound n_streetwind 2288 3799 -201 1 100 52 de_torn/tk_windStreet
+sound n_cricket1 2448 3343 -303 1 100 2 ambience/cricket
+sound n_cricket3 3088 1503 -319 1 100 2 ambience/cricket
+sound n_jetsound2 2681 2090 153 10 110 56 ambience/jetflyby1
+sound n_jetsound4 1416 3343 137 10 110 56 ambience/jetflyby1
+sound n_well 4380 3129 -301 10 100 60 de_torn/tk_steam
+sound n_jetsound6 2634 2090 153 10 110 56 ambience/jetflyby1
+sound n_jetsound8 1456 3351 137 10 110 56 ambience/jetflyby1
+sound n_heli 1376 2543 97 7 100 56 ambience/copter
+sound n_heli 160 3295 -23 5 100 56 ambience/copter
+sound n_thhigh 3256 3575 17 8 100 49 de_torn/torn_thndrstrike
+sound n_mgun1b 2135 4968 -143 10 100 56 de_torn/torn_AK-47
+sound n_ak47 2064 223 129 10 100 56 de_torn/torn_AK-47
+sound n_mortar2 1288 2670 41 10 100 56 de_torn/torn_Bomb2
+sound n_mortar1 2864 591 121 10 100 56 de_torn/torn_Bomb1
+sound n_mortar2 1936 255 121 10 100 56 de_torn/torn_Bomb2
+sound n_mortar2 888 991 97 10 100 56 de_torn/torn_Bomb2
+sound n_mgun1 1064 4583 89 10 100 56 de_torn/torn_MGun1
+sound n_mortar2 176 3735 -15 5 100 56 de_torn/torn_Bomb2
+sound n_mgun1b 799 1561 102 10 100 56 de_torn/torn_MGun1
+sound n_mgun1 4072 1943 65 10 100 56 de_torn/torn_AK-47
+sound n_mortar2 3544 4991 321 7 100 56 de_torn/torn_Bomb2
+sound n_mortar2 4512 4479 217 7 100 56 de_torn/torn_Bomb2
+sound n_mortar1 960 4303 -23 7 100 56 de_torn/torn_Bomb1
+sound n_mortar2 3640 1943 57 7 100 56 de_torn/torn_Bomb2
+sound n_jetsonic 1536 1887 217 4 110 56 ambience/jetflyby1
+sound n_mortar2 4576 2559 73 7 100 56 de_torn/torn_Bomb2
+sound n_mortar1 2392 4671 97 7 100 56 de_torn/torn_Bomb1
+sound n_mgun1 4752 3999 153 10 100 56 de_torn/torn_AK-47
+sound n_ak47 176 3303 -63 6 100 56 de_torn/torn_AK-47
+sound n_mortar2 2024 4799 97 7 100 56 de_torn/torn_Bomb2
+sound n_mgun1b 2912 1615 121 10 100 56 de_torn/torn_AK-47
+sound n_mgun1b 2183 5031 -143 10 100 56 de_torn/torn_MGun1
+sound n_mortar1 2880 1711 169 10 100 56 de_torn/torn_Bomb1
+sound n_mortar1 752 1167 57 10 100 56 de_torn/torn_Bomb1
+sound n_mortar1 4656 3727 97 10 100 56 de_torn/torn_Bomb1
+sound n_mortar1 1280 2367 -47 7 100 56 de_torn/torn_Bomb1
+sound n_mgun1 2800 462 129 10 100 56 de_torn/torn_AK-47
+sound n_ak47 776 4112 -79 10 100 56 de_torn/torn_AK-47
+sound n_mgun1 4064 4559 33 10 100 56 de_torn/torn_AK-47
+sound n_heli 3200 4055 273 10 100 56 ambience/copter
+sound n_heli 2496 415 81 10 100 56 ambience/copter
+sound n_heli 4560 3287 33 10 100 56 ambience/copter
+sound n_jetsound7 1479 3300 137 10 100 56 ambience/jetflyby1
+sound n_jetsound5 2657 2039 153 10 100 56 ambience/jetflyby1
+sound n_steam 2656 2881 -397 10 100 60 de_torn/tk_steam
+sound n_lion 2281 478 -111 10 100 60 de_torn/tk_steam
+sound n_jetsound3 1439 3292 137 10 100 56 ambience/jetflyby1
+sound n_jetsound1 2704 2039 153 10 100 56 ambience/jetflyby1
+sound n_streetwind 3736 2403 -91 2 100 52 de_torn/tk_windStreet
+sound n_cricket2 4740 4319 -247 1 100 2 ambience/cricket
+sound n_streetwind 3840 4311 -95 1 100 52 de_torn/tk_windStreet
+sound n_streetwind 2624 2279 -255 2 100 52 de_torn/tk_windStreet
+start 0 n_sndmulti1
+relay n_sndmulti1 25 n_mgun1b
+relay n_sndmulti1 8 n_mgun1
+relay n_sndmulti1 5 n_ak47
+relay n_sndmulti1 35 n_sndmulti2
+relay n_sndmulti2 20.6 n_mgun1b
+relay n_sndmulti2 20 n_mgun1
+relay n_sndmulti2 5 n_ak47
+relay n_sndmulti2 35 n_sndmulti1
+start 0 n_mortmulti1
+relay n_mortmulti1 40 n_mortmulti2
+relay n_mortmulti1 25 n_mortar2
+relay n_mortmulti1 24 n_mortar1
+relay n_mortmulti1 18 n_mortar2
+relay n_mortmulti1 7 n_mortar1
+relay n_mortmulti1 0 n_mortar1
+relay n_mortmulti2 50 n_mortmulti1
+relay n_mortmulti2 38 n_mortar2
+relay n_mortmulti2 30 n_mortar1
+relay n_mortmulti2 7 n_mortar2
+relay n_mortmulti2 10 n_mortar1
+relay n_mortmulti2 5 n_mortar1
+relay n_helimulti1 10 n_jetsonic
+relay n_helimulti1 90 n_heli
+relay n_helimulti1 100 n_helimulti2
+relay n_helimulti2 20 n_helimulti1
+start 0 n_helimulti1
+trigger 3014 1488 -336 3104 1561 -208 0 0.5 0 n_cricket3 -
+trigger 4436 3000 -264 4556 3040 -201 0 100 80 n_streetwind -
+trigger 2904 2708 -416 2976 2740 -353 0 100 80 n_tempwind -
+trigger 1424 4348 -319 1552 4466 -256 0 100 80 n_tempwind -
+trigger 2616 3020 -319 2688 3052 -256 0 100 80 n_tempwind -
+trigger 2124 2828 -320 2176 2884 -256 0 150 10 n_thhigh -
+trigger 1024 800 -416 1056 896 -304 0 360 45 n_jetmulti -
+trigger 4641 4224 -272 4776 4352 -184 0 0.5 0 n_cricket2 -
+trigger 2304 3328 -320 2480 3482 -192 0 0.5 0 n_cricket1 -
+trigger 2384 1490 -336 2464 1600 -272 0 100 45 n_thhigh -

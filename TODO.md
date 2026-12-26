@@ -6,54 +6,45 @@ for behaviour and numbers, do not paste their code into this mod.
 
 ## Needs new data first (converter or baked assets)
 
-- **Surface materials.** `bsp2port.py` does not write them (`materials.txt`: metal, wood, tile, grate, glass, dirt ...). They are needed
-  for footsteps per floor type, impact sounds, and wall penetration that depends on what the wall is made of. Until then every wall
-  counts as plain concrete.
-- **Silencers for the USP and the M4A1.** The baked M4A1 view model uses the SILENCED sequences (`dev-tools/bake_assets.py`), so it has to
-  be baked again from the unsilenced ones, with both sets kept.
-- **Tactical shield** with the pistols that go with it: no view or player models yet.
-- **Shell ejection** and view model muzzle events.
+- **Tactical shield for Terrorists** (they may pick one up in the original): only the Counter-Terrorist upper bodies with it are baked.
 
 ## Could cost frames: measure before and after
 
-- Bullet holes and blood decals. Needs a fixed pool (the original keeps a few hundred at most) and one shared mesh.
-- Flashlight and night vision.
-- Room sound (`env_sound` reverb).
-- More than four hostages at once.
-- Dynamic lights for explosions and muzzle flashes on the map itself.
-- Route planning for all Counter-Terrorist bots happens in one tick right after a plant: spread it over a few frames.
-- `RP.save` packs a replay of up to 9 MB in one frame. It runs after the match, but it is one long frame.
-- Sounds are decoded the first time they play. The common ones could be loaded with the map.
+- Dynamic lights (`engine/fx.lua`) light up the map, not the players or the gun in your hands.
 
 ## Rules and features
 
-- VIP / assassination (`as_`) and escape (`es_`) rules. as_oilrig loads, but plays as plain elimination.
-- Hitting or killing a hostage: damage, the money penalty, and the kick after too many.
-- `mp_friendlyfire`, `mp_tkpunish`, `mp_autoteambalance`, `mp_limitteams` and `mp_forcecamera` outside sandbox.
-- Bots get full spare ammo for free, so the gun of a dead bot always has all of it.
-- Bots answering the radio menu ("Cover me", "Follow me").
-- Spectator: chase cam and free look. While watching a bot, a client that is not the host sees the wrong ammo count.
-- The view roll on a hard landing, and the silent wading step (one in four).
-- Smoke: a cloud puff that drifts into a wall stops there (the original bounces it), and only one of the four small smoke pictures is used.
-- Doors with the "toggle" flag should also close when they are touched again.
-- A lift that starts in its open position (as_oilrig) stands at the wrong end until its first trip.
-- `func_breakable` opened by "touch" uses the speed after the collision, so a fast body sometimes does not break it.
+- VIP rounds: the bots who guard the VIP lose nearly every round on as_oilrig (2 wins in 25). as_oilrig also misses the helicopter above its safety zone.
+- Bots rarely plant the bomb (2 plants in 14 rounds), and the team that wins the first round keeps its rifles and often wins the rest.
+- Bots get stuck on cs_militia now and then, at a fence nobody can see (about 5 % of the time).
+- `bot_join_after_player` is missing.
+- Somebody who joins during a round doesn't see the shields and guns that already lie on the ground.
+- Escape mode (`es_` maps) has its rules, but the mod has no such map yet: only tried on another map.
+- Brushes that still stand still: the swinging sign of de_torn (`func_pendulum`), fans about another axis than the vertical one, trains you
+  can ride (`func_tracktrain` with a solid body). The moving belts of de_torn (`func_conveyor`) are drawn, but their texture doesn't scroll.
+  The light switch's lever in cs_militia (`func_rot_button`) is in `bsp2port.py` but not in the map's files yet: convert its mesh again.
+- A pushed crate (cs_estate) carries nobody: who stands on it stays behind when it slides away. Bots don't push it on purpose.
 
 ## Mobile controls
 
 - Try them on a real phone: does the mod load there at all, are the buttons in the right place, how long are the frames?
-- Moving and resizing the buttons yourself, as in most mobile shooters.
-- Auto fire and aim assist. Left out on purpose: phones and computers play in the same rooms.
-- Vibration and tilting the phone to aim.
+- Vibration and tilting are written against what the known phone builds offer (`lime.ui.Haptic`, `backend.mobile.MobileUtil`, the
+  accelerometer of `lime.system.Sensor`), and tried with a pretend sensor only. Does tilting go the right way on Android and on an iPhone?
+- Tilting has no gyroscope behind it (the engine offers none), so turning around on the spot does nothing.
+- Memory: the maps with the biggest lightmap/texture sheets (de_torn 112 MB, de_airstrip 94, cs_havana 92 uncompressed; one sheet of
+  de_torn is 4096x3948) may be too much for older phones. Smaller sheets for phones would halve that.
+- A gamepad was tried with a pretend Xbox pad only.
 
 ## Loose ends in the code
 
-- `spotCache` is never emptied, and meshes of a map that is gone are not disposed (careful: some geometry is shared).
-- `dev-tools/map_pack_loader.lua`: the fallback for a renamed Counter-Strike folder reads the result of `runHaxeCode("return ...")`, which
-  comes back as nil in 0.14.9. Use `game.variables.set` and `getVar`, as the game scripts do.
+- A bot's voice line is read from disk when it is first heard (9 to 11 ms, once per line).
+- `new Map()` does not work in `runHaxeCode`, and an error there skips the whole block without a message. Use `new haxe.ds.IntMap()`.
+- When a frame stops on a Lua error, the walls are missing in that one picture. A flash of sky therefore means: look for an error.
+- A few frames of 15 to 30 ms per 10 seconds are left with 11 bots. They are not the bots' thinking; the cause was not found.
 
 ## The Source hybrid, for later
 
-- Buy presets, radar with bomb site letters, the CS: Source scoreboard and death notices with weapon icons.
-- Physics props (barrels, bottles). Only with a hard limit on how many can move at once.
-- A switch per rule (`GoldSrc` / `Source`) instead of a mix: movement (`sv_airaccelerate`, stamina), spread and economy differ between them.
+- At 4:3 the chat box of the engine covers the bottom of the buy menu.
+- Props (`/prop`) that come with a map (`@props`), bottles, props that break, riding on a moving one.
+- `/sv_ruleset 1` (`gamemodes/counter-strike/source.lua`) covers jumps, bunny hopping, moving accuracy and flashbangs. The spread and damage of
+  each weapon in Source are not in it: its weapon scripts are encrypted.

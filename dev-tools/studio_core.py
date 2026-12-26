@@ -400,13 +400,18 @@ def import_assets(cstrike, log=log_print):
         if (cstrike / src).exists():
             shutil.copyfile(cstrike / src, dst / 'models' / to)
             n += 1
+    for src, to in ((cstrike / 'decals.wad', dst), (cstrike.parent / 'valve' / 'models' / 'shotgunshell.mdl', dst / 'models')):       # bake_effects.py
+        if src.exists():
+            to.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, to / src.name)
+            n += 1
     for sub in ('weapons', 'player', 'debris', 'radio', 'hostage', 'items'):
         for f in (cstrike / 'sound' / sub).glob('*.wav') if (cstrike / 'sound' / sub).is_dir() else []:
             (dst / 'sound' / sub).mkdir(parents=True, exist_ok=True)
             shutil.copyfile(f, dst / 'sound' / sub / f.name)
             n += 1
     for sub, to in ((cstrike / 'sprites', 'sprites_cs'), (cstrike.parent / 'valve' / 'sprites', 'sprites_valve')):    # the effect sprites; HL's own are in valve
-        for f in sub.glob('*.spr') if sub.is_dir() else []:
+        for f in [*sub.glob('*.spr'), *sub.glob('hud.txt'), *sub.glob('weapon_*.txt')] if sub.is_dir() else []:
             (dst / to).mkdir(parents=True, exist_ok=True)
             shutil.copyfile(f, dst / to / f.name)
             n += 1
@@ -431,7 +436,10 @@ def _task_bake_sprites(ctx, **_):
     d = assets_dir()
     if not (d / 'sprites_cs').is_dir() and not (d / 'sprites_valve').is_dir():
         raise ConvertError('Run "Import game files" first: no sprites were found (cstrike/sprites, and valve/sprites beside the cstrike folder).')
-    run_script('bake_sprites', [str(x) for x in (d / 'sprites_cs', d / 'sprites_valve') if x.is_dir()], None, ctx.log)
+    folders = [str(x) for x in (d / 'sprites_cs', d / 'sprites_valve') if x.is_dir()]
+    run_script('bake_sprites', folders, None, ctx.log)
+    if (d / 'sprites_cs' / 'hud.txt').exists():
+        run_script('bake_hud', folders, None, ctx.log)
 
 
 def _task_bake(script, *args):
@@ -467,7 +475,7 @@ def _task_convert_folder(ctx, folder='', mod='', wads='', **_):
 
 
 def _task_bake_all(ctx, **_):
-    for step in ('bake-meshes', 'bake-hostages', 'bake-bomb', 'bake-sprites', 'bake-sounds', 'bake-weapons', 'bake-gibs', 'bake-assets', 'make-radars'):
+    for step in ('bake-meshes', 'bake-hostages', 'bake-bomb', 'bake-sprites', 'bake-effects', 'bake-sounds', 'bake-weapons', 'bake-gibs', 'bake-assets', 'make-radars'):
         ctx.log(f'--- {step}')
         TASKS[step]['run'](ctx)
 
@@ -502,7 +510,9 @@ TASKS = {
     'bake-hostages': dict(title='Bake hostage models', group='Models', run=_task_bake('bake_hostages', '{models}/hostage.mdl'), help='The hostage meshes.', params=[]),
     'bake-bomb': dict(title='Bake the bomb and grenade models', group='Models', run=_task_bake('bake_bomb', '{models}'), help='The planted C4, the backpack and the thrown grenades.', params=[]),
     'bake-sounds': dict(title='Convert game sounds', group='Models', run=_task_bake('bake_sounds'), help='Weapons, footsteps, pain and death, the announcer, hostages (needs ffmpeg).', params=[]),
-    'bake-sprites': dict(title='Bake effect sprites', group='Models', run=_task_bake_sprites, help='Explosions, steam and smoke (one atlas, needs the sprites of the game).', params=[]),
+    'bake-sprites': dict(title='Bake effect sprites and HUD pictures', group='Models', run=_task_bake_sprites, help='Explosions, steam and smoke, and the digits and icons of the HUD (two sheets, needs the sprites of the game).', params=[]),
+    'bake-effects': dict(title='Bake decals, puffs and shells', group='Models', run=_task_bake('bake_effects', '{models}/..'),
+                         help='Bullet holes, blood, scorch marks, sparks, light spots, empty shells and the flashlight icon (needs decals.wad of the game).', params=[]),
     'bake-gibs': dict(title='Bake break debris', group='Models', run=_task_bake('bake_gibs', '{models}/..'),
                       help='The shards and sounds of breaking glass, crates, metal, concrete (needs the gibs models and sounds/debris of the game).', params=[]),
     'bake-weapons': dict(title='Bake weapon models', group='Models', run=_task_bake('bake_weapons'), help='First and third person weapon meshes.', params=[]),

@@ -90,7 +90,7 @@ local function check(num, f1, f2, x1, y1, z1, x2, y2, z2)
     return false
 end
 
-local D = { list = {}, byName = {}, buttons = {}, pending = {} }       -- doors, buttons, triggers (see ===== doors below)
+local D = { list = {}, byName = {}, buttons = {}, pending = {}, acts = {}, broken = {} }       -- doors, buttons, triggers (see ===== doors below)
 local models = sec.models                                  -- world first, then solid brush entities (crates that break...)
 local MARGIN = { [0] = 1, [1] = 40, [3] = 24 }
 
@@ -105,7 +105,7 @@ local SCRATCH = { fraction = 1, x = 0, y = 0, z = 0, nx = 0, ny = 0, nz = 0, sta
 local function trace(hull, x1, y1, z1, x2, y2, z2, worldOnly, skipGlass)
     pooled = pooled % POOL_N + 1
     local best = POOL[pooled]
-    best.fraction, best.x, best.y, best.z, best.nx, best.ny, best.nz, best.startsolid, best.allsolid, best.brk = 1, x2, y2, z2, 0, 0, 0, false, false, nil
+    best.fraction, best.x, best.y, best.z, best.nx, best.ny, best.nz, best.startsolid, best.allsolid, best.brk, best.door = 1, x2, y2, z2, 0, 0, 0, false, false, nil, nil
     local lox, hix, loy, hiy, loz, hiz = min(x1, x2), max(x1, x2), min(y1, y2), max(y1, y2), min(z1, z2), max(z1, z2)
     local m = MARGIN[hull] + 24
     T = hull == 0 and drawTree or clipTree
@@ -143,14 +143,16 @@ local function trace(hull, x1, y1, z1, x2, y2, z2, worldOnly, skipGlass)
             if tr.startsolid then best.startsolid = true end
             if tr.allsolid then
                 best.allsolid, best.fraction, best.x, best.y, best.z = true, 0, x1, y1, z1
+                best.brk = d.brk
             elseif tr.fraction < best.fraction then
                 local f = tr.fraction
                 best.fraction, best.x, best.y, best.z = f, x1 + (x2 - x1) * f, y1 + (y2 - y1) * f, z1 + (z2 - z1) * f
                 best.nx, best.ny, best.nz = cr * tr.nx - sr * tr.ny, sr * tr.nx + cr * tr.ny, tr.nz
-                best.brk = nil
+                best.brk, best.door = d.brk, d                  -- (brk: a crate that can be pushed and broken)
             end
         end
     end
+    if W.props and not worldOnly then W.propTrace(best, hull, x1, y1, z1, x2, y2, z2) end      -- barrels and boxes (engine/props.lua): sets best.prop
     return best
 end
 W.trace = trace
@@ -201,7 +203,7 @@ end
 
 function D.reset()
     for _, d in ipairs(D.list) do
-        d.startOpen = bit(d.flags, 1) and d.kind ~= 2
+        d.startOpen = bit(d.flags, 1) and d.kind == 1       -- (a sliding one has its ends swapped, below)
         d.p, d.state, d.sign, d.timer = d.startOpen and 1 or 0, d.startOpen and 2 or 0, 1, nil
         d.noTimer = d.startOpen
         d.phiOpen = -math.rad(d.turn)
@@ -217,6 +219,11 @@ for i, r in ipairs(sec.doors or {}) do
         bx0 = r[18], by0 = r[19], bz0 = r[20], bx1 = r[21], by1 = r[22], bz1 = r[23],
         rx0 = r[24], ry0 = r[25], rz0 = r[26], rx1 = r[27], ry1 = r[28], rz1 = r[29], name = r[30], target = r[31],
         moveSnd = tonumber(r[32]) or 0, stopSnd = tonumber(r[33]) or 0 }
+    if d.kind == 0 and bit(d.flags, 1) then                                          -- SF_DOOR_START_OPEN: the open place is where it rests, and a trip goes
+        d.px, d.py, d.pz = d.px + d.mx, d.py + d.my, d.pz + d.mz                     -- to the other end and comes back (the lift of as_oilrig)
+        d.rx0, d.ry0, d.rz0, d.rx1, d.ry1, d.rz1 = d.rx0 + d.mx, d.ry0 + d.my, d.rz0 + d.mz, d.rx1 + d.mx, d.ry1 + d.my, d.rz1 + d.mz
+        d.mx, d.my, d.mz = -d.mx, -d.my, -d.mz
+    end
     d.passable = bit(d.flags, 8)                                                     -- curtains: you walk straight through
     d.len = d.kind == 1 and abs(d.turn) or sqrt(d.mx * d.mx + d.my * d.my + d.mz * d.mz)
     d.radius = (d.bx1 - d.bx0) / 2
@@ -259,6 +266,7 @@ local function sound(path, x, y)
 end
 local BUTTON_SOUND = { 'button1', 'button2', 'button3', 'button4', 'button5', 'button6', 'button7', 'button8', 'button9', 'button10', 'button11',
     'latchlocked1', 'latchunlocked1', 'lightswitch2', [21] = 'lever1', [22] = 'lever2', [23] = 'lever3', [24] = 'lever4', [25] = 'lever5' }
+local function buttonSound(n, x, y) sound('cstrike/buttons/' .. (BUTTON_SOUND[n] or 'button9'), x, y) end      -- ButtonSound (an unknown number: button9)
 local function doorSound(d, name, n)
     if n and n > 0 and n <= (name == 'doormove' and 10 or 8) then
         local x0, y0, _, x1, y1 = doorBox(d)
@@ -288,11 +296,22 @@ function D.open(d, who)                                    -- DoorActivate: open
         d.phiOpen = -math.rad(d.turn) * d.sign
     end
     d.state = 1                                            -- closed or closing: (re)open
+    if (d.unlocked or 0) > 0 then buttonSound(d.unlocked, d.px, d.py) end
     doorSound(d, 'doormove', d.moveSnd)
 end
 
 function D.fire(name, who)
     for _, d in ipairs(D.byName[name] or {}) do D.open(d, who) end
+    for _, r in ipairs(D.acts[name] or {}) do              -- the rest of what has that name (@logic)
+        if r[1] == 'relay' then D.pending[#D.pending + 1] = { t = r[3], name = r[4], who = who }
+        elseif r[1] == 'sound' then if W.onSound then W.onSound(r) end
+        elseif r[1] == 'view' then if W.onView then W.onView(r, who) end
+        elseif r[1] == 'boom' then
+            W.explode(r[3], r[4], r[5], r[6] * 3.5, r[6])
+            if W.onExplode then W.onExplode(r[3], r[4], r[5], r[6]) end
+        elseif r[1] == 'break' then D.shatter(r[3])
+        end
+    end
 end
 
 local function push(b, who, delay)
@@ -304,15 +323,15 @@ function D.press(b, who)                                   -- a button or trigge
     if b.cd > 0 or b.fired then return false end
     if b.wait < 0 then b.fired = true else b.cd = max(b.wait, 0.05) end
     if b.kind == 1 then
-        local n = b.sounds
-        sound('cstrike/buttons/' .. (BUTTON_SOUND[n] or 'button9'), (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2)      -- (an unknown number: button9)
+        if not b.logic or b.sounds > 0 then buttonSound(b.sounds, (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2) end
     end
+    if b.message and W.onMessage then W.onMessage(b.message, who) end
     push(b, who, b.delay)
     return true
 end
 
 -- E: the closest button or use-only door in front of you. Returns kind ('B' button, 'D' door) and its id, for the network
-function D.use(x, y, eyeZ, yaw, who)
+function D.use(x, y, eyeZ, yaw, who)                       -- without who it only says what there is to use
     local best, bk, bd = nil, nil, USE_REACH
     local fx, fy = cos(yaw or 0), sin(yaw or 0)
     local function consider(kind, id, x0, y0, z0, x1, y1, z1, cx, cy)
@@ -340,7 +359,7 @@ function D.use(x, y, eyeZ, yaw, who)
         end
     end
     if not best then return nil end
-    D.useById(bk, best, who)
+    if who then D.useById(bk, best, who) end
     return bk, best
 end
 
@@ -365,8 +384,20 @@ local function hits(d, s)
     return solidContents(contentsAt(clipTree, d.h[hull + 1], px, py, pz))
 end
 
+-- does this body push against the door itself (not just stand near it)?
+local touching = {}
+local function against(d, s)
+    local x, y, hit = s.x, s.y, false
+    touching.hullDuck, touching.jumpZ = s.hullDuck, s.jumpZ
+    for i = 0, 3 do
+        touching.x, touching.y = x + (i == 0 and 3 or i == 1 and -3 or 0), y + (i == 2 and 3 or i == 3 and -3 or 0)
+        hit = hit or hits(d, touching)
+    end
+    return hit
+end
+
 function D.tick(dt, bodies, own)
-    if #D.list + #D.buttons == 0 then return end
+    if #D.list + #D.buttons + #D.pending == 0 then return end
     local alive = {}
     for _, s in ipairs(bodies) do if s.alive then alive[#alive + 1] = s end end
     -- buttons and trigger volumes
@@ -374,7 +405,7 @@ function D.tick(dt, bodies, own)
         if b.cd > 0 then b.cd = b.cd - dt end
         if b.touch and b.cd <= 0 and not b.fired then
             for _, s in ipairs(alive) do
-                if inBox(b, s.x, s.y, s.jumpZ, b.kind == 1 and 20 or 16) then D.press(b, s) break end      -- (a volume is touched by the body: 16 = half its width)
+                if inBox(b, s.x, s.y, s.jumpZ, b.kind == 1 and 20 or b.message and 22 or 16) then D.press(b, s) break end      -- (a volume is touched by the body: 16 = half its width; the clip brush before a locked door keeps you up to 5 units further off)
             end
         end
     end
@@ -385,9 +416,19 @@ function D.tick(dt, bodies, own)
     end
     -- doors
     for _, d in ipairs(D.list) do
-        if d.touches and d.state ~= 1 and (d.state ~= 2 or d.wait >= 0) then
+        if d.touches and bit(d.flags, 32) then              -- "toggle": it waits for the next touch to close, so a touch counts once
+            local touch
+            for _, s in ipairs(alive) do if near(d, s.x, s.y, s.jumpZ, TOUCH) and against(d, s) then touch = s break end end
+            if touch and not d.touched and (d.state == 0 or d.state == 2) then D.open(d, touch) end
+            d.touched = touch ~= nil
+        elseif d.touches and d.state ~= 1 and (d.state ~= 2 or d.wait >= 0) then
             for _, s in ipairs(alive) do
                 if near(d, s.x, s.y, s.jumpZ, TOUCH) then D.open(d, s) break end
+            end
+        elseif d.kind ~= 2 and not d.touches and not d.useOnly and (d.locked or 0) > 0 then      -- worked from elsewhere: it only rattles (DoorTouch)
+            d.rattle = (d.rattle or 0) - dt
+            for _, s in ipairs(alive) do
+                if d.rattle <= 0 and near(d, s.x, s.y, s.jumpZ, TOUCH) and against(d, s) then d.rattle = 3 buttonSound(d.locked, d.px, d.py) end
             end
         end
         local old = d.p
@@ -415,15 +456,16 @@ function D.tick(dt, bodies, own)
             for _, s in ipairs(alive) do
                 local rider = false
                 for _, r in ipairs(riders) do if r == s then rider = true end end
-                if not rider and hits(d, s) then blocked = true break end
+                if not rider and hits(d, s) then blocked = s break end
             end
             if blocked then                                -- somebody is in the way: back off and go the other way
                 d.p = old
                 D.place(d)
-                d.state = d.state == 1 and 3 or 1
+                if d.wait >= 0 then d.state = d.state == 1 and 3 or 1 end      -- (one that never comes back by itself keeps pushing)
+                if (d.dmg or 0) > 0 and own(blocked) and W.onTouchHurt then W.onTouchHurt(blocked, d.dmg, 'legs') end
             elseif d.p >= 1 then
                 d.p, d.state = 1, 2
-                d.timer = (d.wait >= 0) and d.wait or nil
+                d.timer = d.wait >= 0 and not bit(d.flags, 32) and d.wait or nil
                 doorSound(d, 'doorstop', d.stopSnd)
                 D.place(d)
             elseif d.p <= 0 then
@@ -461,7 +503,7 @@ function D.apply(str)                                      -- the host's view of
                 d.state, d.p, d.sign = st, p, sg
                 d.phiOpen = -math.rad(d.turn) * sg
                 d.noTimer = false
-                if st == 2 and d.wait >= 0 then d.timer = d.wait end
+                if st == 2 and d.wait >= 0 and not bit(d.flags, 32) then d.timer = d.wait end
                 D.place(d)
             end
         end
@@ -473,28 +515,93 @@ function D.draw()                                          -- put every door mes
     for _, d in ipairs(D.list) do d.moved = false w3Door(d.id, d.cx, d.cz, -d.cy, math.deg(d.rot)) end
 end
 
+D.hits = hits
 W.doors = D
 W.ambientsPresent = sec.ambients ~= nil                    -- lets the engine distinguish old world.txt files from maps with no emitters
 W.ambients = sec.ambients or {}                            -- ambient_generic: x y z volume pitch flags wav (engine/map.lua AMB)
 function W.nearTrigger(x, y, z)                              -- a trigger volume that works a door is within reach (a keypad)
-    for _, b in ipairs(D.buttons) do if b.kind == 2 and inBox(b, x, y, z, 48) then return true end end
+    for _, b in ipairs(D.buttons) do if b.kind == 2 and not b.logic and inBox(b, x, y, z, 48) then return true end end
     return false
 end
 D.drawAll = D.draw
 W.doorTick, W.use, W.doorReset, W.doorSnapshot, W.doorApply = D.tick, D.use, D.reset, D.snapshot, D.apply
 W.useById = D.useById
 
+-- ===== what else the map's triggers do (@logic; the rows are explained at logic_rows in dev-tools/bsp2port.py) ====================
+-- Sounds, chains of relays, security cameras, explosions, trigger_hurt, sparks. Like the doors, every client works them out from
+-- the positions it sees. Names lead to rows in D.acts, which D.fire reads.
+do
+    local starts, sites, hurts, sparks, loops, hurtIn = {}, {}, {}, {}, {}, 0
+    for _, r in ipairs(sec.logic or {}) do
+        local k = r[1]
+        local box = { kind = k == 'button' and 1 or 2, x0 = r[2], y0 = r[3], z0 = r[4], x1 = r[5], y1 = r[6], z1 = r[7], arg = r[8] }
+        if k == 'trigger' or k == 'button' then
+            local b = box
+            b.id, b.flags, b.wait, b.delay, b.target, b.logic, b.cd, b.fired = #D.buttons + 1, r[8], r[9], r[10], r[11], true, 0, false
+            b.touch = k == 'trigger' or bit(b.flags, 256)
+            if k == 'button' then b.sounds = tonumber(r[12]) or 0
+            elseif r[12] ~= '-' then b.message = string.gsub(tostring(r[12]), '_', ' ') end
+            D.buttons[b.id] = b
+        elseif k == 'start' then starts[#starts + 1] = r
+        elseif k == 'broken' then D.broken[r[2]] = r[3]
+        elseif k == 'door' then
+            local d = D.list[r[2]]
+            if d then d.dmg, d.locked, d.unlocked = r[3], r[4], r[5] end
+        elseif k == 'bomb' then sites[#sites + 1] = box
+        elseif k == 'hurt' then hurts[#hurts + 1] = box
+        elseif k == 'spark' then sparks[#sparks + 1] = { x = r[2], y = r[3], z = r[4], wait = r[5], t = math.random() * r[5] }
+        elseif r[2] then
+            D.acts[r[2]] = D.acts[r[2]] or {}
+            table.insert(D.acts[r[2]], r)
+            if k == 'sound' and not bit(r[8], 32) and not bit(r[8], 16) then loops[#loops + 1] = r end
+        end
+    end
+
+    function W.doorTick(dt, bodies, own)
+        D.tick(dt, bodies, own)
+        hurtIn = hurtIn - dt
+        if #hurts > 0 and hurtIn <= 0 then                  -- CBaseTrigger::HurtTouch: half the damage, twice a second
+            hurtIn = 0.5
+            for _, b in ipairs(hurts) do
+                for _, s in ipairs(bodies) do
+                    if s.alive and own(s) and inBox(b, s.x, s.y, s.jumpZ, 16) and W.onTouchHurt then W.onTouchHurt(s, b.arg / 2, 'legs') end
+                end
+            end
+        end
+        for _, k in ipairs(sparks) do                       -- env_spark
+            k.t = k.t - dt
+            if k.t <= 0 then
+                k.t = 0.1 + math.random() * k.wait
+                sound('cstrike/buttons/spark' .. math.random(6), k.x, k.y)
+                if type(_G.FX) == 'table' and FX.sparks then FX.sparks(k.x, k.y, k.z, 0, 0, 1, 8) end
+            end
+        end
+    end
+
+    function W.bombed(x, y, z)                              -- the bomb went off: func_bomb_target fires its target
+        for _, b in ipairs(sites) do if inBox(b, x, y, z, 32) then D.fire(b.arg) return end end
+    end
+
+    function W.doorReset()
+        D.reset()
+        for _, r in ipairs(loops) do if W.onSound then W.onSound(r, true) end end      -- a radio that was shot plays again
+        for _, r in ipairs(starts) do D.pending[#D.pending + 1] = { t = r[2], name = r[3] } end
+    end
+end
+
 -- ===== breakables (func_breakable: vent grates, glass, crates) =====================================================================
 -- A breakable is a solid brush model (one of @models) with health. Bullets, the knife and grenades hurt it; when it breaks it leaves
 -- the collision (the trace skips it) and the screen. Every client runs the same shots, so they break it together, and the host's
 -- snapshot (added to the door snapshot) catches anyone who disagreed. A new round puts them all back.
+-- "Only trigger" ones (the walls and crates of a bomb site) nothing hurts: a trigger or the bomb breaks them (D.shatter, from @logic).
 local B = { list = {}, byId = {}, clock = 0 }
 
 for _, r in ipairs(sec.breakables or {}) do
     local m = models[r[1]]
     if m then
         local b = { id = r[5], m = m, hp0 = r[2], hp = r[2], material = r[3], flags = r[4], alpha = r[6], directed = r[7] == 1,
-            magnitude = r[8] or 0 }
+            magnitude = r[8] or 0, tag = r[9] or 1000 + r[5] }
+        if bit(b.flags, 1) then b.only, b.hp0, b.hp = true, 1e8, 1e8 end
         m.brk = b.id
         m.glass = (b.alpha ~= nil and b.alpha < 255) or (b.alpha == nil and b.material == 0)   -- rendermode texture/additive: you see through it
         B.list[#B.list + 1] = b
@@ -503,7 +610,7 @@ for _, r in ipairs(sec.breakables or {}) do
 end
 
 function B.show(b, on)
-    if type(_G.w3Show) == 'function' then w3Show(1000 + b.id, on) end
+    if type(_G.w3Show) == 'function' then w3Show(b.tag, on) end
 end
 
 function B.reset()
@@ -517,7 +624,7 @@ end
 -- CBreakable::TakeDamage + Die. (ox, oy, oz): where the damage came from (the shooter, the explosion).
 function B.hurt(id, amount, ox, oy, oz)                    -- true when this broke it
     local b = B.byId[id]
-    if not b or b.m.broken or not amount or amount <= 0 then return false end
+    if not b or b.m.broken or not amount or amount <= 0 or b.only and amount < 1e9 then return false end
     b.hp = b.hp - amount
     if b.hp > 0 then
         W.gibs.sndDamage(b)
@@ -529,6 +636,7 @@ function B.hurt(id, amount, ox, oy, oz)                    -- true when this bro
     W.gibs.burst(b, ox, oy, oz)
     local cx, cy, cz = (m[5] + m[8]) / 2, (m[6] + m[9]) / 2, (m[7] + m[10]) / 2
     if b.material ~= 5 and W.onBreak then W.onBreak(cx, cy, cz, b.material) end      -- TheBots->OnEvent(EVENT_BREAK_*): not for ceiling tiles
+    if D.broken[id] then D.fire(D.broken[id]) end
     if b.magnitude > 0 then                                -- explodemagnitude: an env_explosion where it stood (ExplosionCreate)
         W.explode(cx, cy, cz, b.magnitude * 3.5, b.magnitude)
         if W.onExplode then W.onExplode(cx, cy, cz, b.magnitude) end
@@ -537,7 +645,7 @@ function B.hurt(id, amount, ox, oy, oz)                    -- true when this bro
 end
 
 -- a bullet from (x, y, z): how far it flies before the map stops it. It hurts a breakable it meets (damage) and goes on through it
--- once that breaks.
+-- once that breaks. Second result: the trace that stopped it (what it hit), nil when nothing did.
 function W.shoot(x, y, z, dx, dy, slope, flat, damage)
     local used, ox, oy, oz = 0, x, y, z
     for _ = 1, 4 do
@@ -545,7 +653,8 @@ function W.shoot(x, y, z, dx, dy, slope, flat, damage)
         if rem <= 0 then return flat end
         local t = trace(0, x, y, z, x + dx * rem, y + dy * rem, z + slope * rem)
         local dist, brk, hx, hy, hz = used + rem * t.fraction, t.brk, t.x, t.y, t.z      -- B.hurt traces again (the debris): read t first
-        if not brk or not damage or damage <= 0 or not B.hurt(brk, damage, ox, oy, oz) then return dist end
+        if W.props and t.prop and damage and damage > 0 then W.onProp(t.prop, damage, dx, dy, slope) end
+        if not brk or not damage or damage <= 0 or not B.hurt(brk, damage, ox, oy, oz) then return dist, t.fraction < 1 and t or nil end
         x, y, z, used = hx, hy, hz, dist
     end
     return used
@@ -554,7 +663,7 @@ end
 function W.explode(x, y, z, radius, damage)                  -- an explosion: everything breakable within reach and in sight
     for _, b in ipairs(B.list) do
         local m = b.m
-        if not m.broken then
+        if not m.broken and not b.only then
             local px, py, pz = max(m[5], min(x, m[8])), max(m[6], min(y, m[9])), max(m[7], min(z, m[10]))
             local d = sqrt((px - x) ^ 2 + (py - y) ^ 2 + (pz - z) ^ 2)
             if d < radius then
@@ -568,7 +677,15 @@ end
 -- CBreakable::BreakTouch for a grenade: anything see-through breaks when a grenade touches it
 function W.nadeTouch(id, x, y, z)
     local b = B.byId[id]
-    if b and b.m.glass then B.hurt(id, 1e9, x, y, z) end
+    if b and b.m.glass and not b.only then B.hurt(id, 1e9, x, y, z) end
+end
+
+-- CBreakable::Use: something the map set off breaks it. One after the other: a dozen crates full of debris in one frame would be felt
+function D.shatter(id)
+    local b = B.byId[id]
+    if not b or b.m.broken or b.fall then return end
+    B.nextFall = max(B.clock, B.nextFall or 0) + 0.03
+    b.fall = B.nextFall
 end
 
 -- spawnflags 2 ("touch"): run into it fast enough (speed * 0.01 >= its health) and it breaks, cutting you for a quarter of that;
@@ -580,12 +697,12 @@ function W.breakTick(dt, bodies, own)
         if b.fall and B.clock >= b.fall then
             b.fall = nil
             B.hurt(b.id, 1e9)
-        elseif not m.broken and not b.fall and (bit(b.flags, 2) or bit(b.flags, 4)) then
+        elseif not m.broken and not b.fall and not b.only and (bit(b.flags, 2) or bit(b.flags, 4)) then
             for _, s in ipairs(bodies) do
                 if s.alive and s.x > m[5] - 17 and s.x < m[8] + 17 and s.y > m[6] - 17 and s.y < m[9] + 17 and s.jumpZ < m[10] + 1
                         and s.jumpZ + 72 > m[7] - 1 then
                     if bit(b.flags, 2) and own(s) then
-                        local dmg = sqrt((s.vx or 0) ^ 2 + (s.vy or 0) ^ 2 + (s.jumpVZ or 0) ^ 2) * 0.01
+                        local dmg = (s.hitSpeed or 0) * 0.01          -- (the speed left after the collision is next to nothing)
                         if dmg >= b.hp then
                             B.hurt(b.id, dmg, s.x, s.y, s.jumpZ + 36)
                             if W.onTouchHurt then W.onTouchHurt(s, dmg / 4) end
@@ -610,7 +727,12 @@ function B.snapshot()
 end
 
 function B.apply(str)
-    for id in string.gmatch(str or '', '%d+') do B.hurt(tonumber(id), 1e9) end
+    for id in string.gmatch(str or '', '%d+') do
+        local b = B.byId[tonumber(id)]
+        if b and b.only then                                 -- (whoever joins later finds them gone: no blast)
+            if not b.m.broken and not b.fall then b.m.broken = true B.show(b, false) end
+        else B.hurt(tonumber(id), 1e9) end
+    end
 end
 
 W.breakables = B
@@ -752,8 +874,32 @@ end
 -- worth shooting at: still there, and not one of the "breakables" a map gives 100000000 health so that only a trigger breaks it
 function W.breakableUp(id) local b = B.byId[id] return b ~= nil and not b.m.broken and b.hp0 < 10000 end
 
+-- ===== brushes that move and are no doors (@movers, see mover_rows in dev-tools/bsp2port.py; engine/movers.lua moves them) ===========
+-- They stand in the list of doors as doors nothing opens: the trace and the renderer treat them alike.
+W.movers = {}
+for _, r in ipairs(sec.movers or {}) do
+    if r[1] == #D.list + 1 then                              -- (the mesh knows them by that number)
+        local d = { id = r[1], kind = 2, mover = r[2], h = { r[3], r[4], r[5], r[6] }, px = r[7], py = r[8], pz = r[9], tx = r[10], ty = r[11],
+            bx0 = r[12], by0 = r[13], bz0 = r[14], bx1 = r[15], by1 = r[16], bz1 = r[17], speed = r[18], passable = r[2] == 3, path = {},
+            rx0 = r[12], ry0 = r[13], rz0 = r[14], rx1 = r[15], ry1 = r[16], rz1 = r[17],
+            mx = 0, my = 0, mz = 0, p = 0, turn = 0, flags = 0, state = 0, sign = 1, wait = -1, len = 0, radius = 0, name = '-' }
+        if models[r[19]] then models[r[19]].broken = true end      -- (it was a fixed brush: the trace meets the mover instead)
+        if r[20] > 0 then                                    -- SF_PUSH_BREAKABLE
+            local b = { id = #B.list + 1, m = { 0, 0, 0, 0, r[12], r[13], r[14], r[15], r[16], r[17] }, hp0 = r[20], hp = r[20], material = r[21], flags = 0,
+                alpha = 255, magnitude = 0, tag = d.id }
+            B.list[#B.list + 1], B.byId[b.id], d.brk, d.box = b, b, b.id, b.m
+        end
+        D.place(d)
+        D.list[d.id], W.movers[#W.movers + 1] = d, d
+    end
+end
+for _, r in ipairs(sec.paths or {}) do
+    local d = D.list[r[1]]
+    if d and d.path then d.path[#d.path + 1] = { x = r[2], y = r[3], z = r[4], fire = r[5] ~= '-' and r[5] or nil } end
+end
+
 do
-    local doorSnapshot, doorApply, doorReset = D.snapshot, D.apply, D.reset
+    local doorSnapshot, doorApply, doorReset = D.snapshot, D.apply, W.doorReset
     function W.doorSnapshot() return doorSnapshot() .. '~' .. B.snapshot() end
     function W.doorApply(str)
         local doors, brk = string.match(str or '', '^([^~]*)~?(.*)$')
@@ -766,42 +912,54 @@ end
 -- ===== player movement (pm_shared) ===========================================================================================
 local function hullOf(s) if s.hullDuck then return 3, 18 end return 1, 36 end
 
-local function clipVelocity(vx, vy, vz, n)
-    local back = vx * n[1] + vy * n[2] + vz * n[3]
-    return vx - n[1] * back, vy - n[2] * back, vz - n[3] * back
-end
-
-local function flyMove(hull, x, y, z, vx, vy, vz, dt)      -- PM_FlyMove: slide along whatever we run into
-    local planes, ox, oy, oz = {}, vx, vy, vz
-    local time = dt
-    for _ = 1, 4 do
-        if vx == 0 and vy == 0 and vz == 0 then break end
-        local t = trace(hull, x, y, z, x + vx * time, y + vy * time, z + vz * time)
-        if t.allsolid then return x, y, z, 0, 0, 0 end
-        if t.fraction > 0 then x, y, z, planes = t.x, t.y, t.z, {} end
-        if t.fraction >= 1 then break end
-        time = time * (1 - t.fraction)
-        planes[#planes + 1] = { t.nx, t.ny, t.nz }
-        local ok = false
-        for i = 1, #planes do
-            local cx, cy, cz = clipVelocity(vx, vy, vz, planes[i])
-            ok = true
-            for j = 1, #planes do
-                local n = planes[j]
-                if j ~= i and cx * n[1] + cy * n[2] + cz * n[3] < 0 then ok = false break end
+local flyMove                                               -- PM_FlyMove: slide along whatever we run into. air: PM_FlyMove's other
+do                                                          -- branch, for who has no ground under him (walls only take the speed into them)
+    local PL = {}                                           -- the normals we slid along, three numbers each (reused: no garbage)
+    flyMove = function(hull, x, y, z, vx, vy, vz, dt, air)
+        local n, moved, time = 0, 0, dt
+        local px, py, pz, ox, oy, oz = vx, vy, vz, vx, vy, vz              -- the speed we came with, and at the last place we got away from
+        for _ = 1, 4 do
+            if vx == 0 and vy == 0 and vz == 0 then break end
+            local t = trace(hull, x, y, z, x + vx * time, y + vy * time, z + vz * time)
+            if t.allsolid then return x, y, z, 0, 0, 0 end
+            if t.fraction > 0 then
+                x, y, z, n, moved = t.x, t.y, t.z, 0, moved + t.fraction
+                ox, oy, oz = vx, vy, vz
             end
-            if ok then vx, vy, vz = cx, cy, cz break end
+            if t.fraction >= 1 then break end
+            time = time * (1 - t.fraction)
+            PL[n + 1], PL[n + 2], PL[n + 3] = t.nx, t.ny, t.nz
+            n = n + 3
+            local ok = false
+            for i = 1, n, 3 do
+                local a, b, c = PL[i], PL[i + 1], PL[i + 2]
+                local back = ox * a + oy * b + oz * c
+                vx, vy, vz = ox - a * back, oy - b * back, oz - c * back
+                if air then
+                    if c > 0.7 then ox, oy, oz = vx, vy, vz end
+                else
+                    ok = true
+                    for j = 1, n, 3 do
+                        if j ~= i and vx * PL[j] + vy * PL[j + 1] + vz * PL[j + 2] < 0 then ok = false break end
+                    end
+                    if ok then break end
+                end
+            end
+            if air then
+                ox, oy, oz = vx, vy, vz
+            else
+                if not ok then
+                    if n ~= 6 then vx, vy, vz = 0, 0, 0 break end
+                    local cx, cy, cz = PL[2] * PL[6] - PL[3] * PL[5], PL[3] * PL[4] - PL[1] * PL[6], PL[1] * PL[5] - PL[2] * PL[4]      -- slide along the crease
+                    local d = cx * vx + cy * vy + cz * vz
+                    vx, vy, vz = cx * d, cy * d, cz * d
+                end
+                if vx * px + vy * py + vz * pz <= 0 then vx, vy, vz = 0, 0, 0 break end
+            end
         end
-        if not ok then
-            if #planes ~= 2 then vx, vy, vz = 0, 0, 0 break end
-            local a, b = planes[1], planes[2]               -- slide along the crease
-            local cx, cy, cz = a[2] * b[3] - a[3] * b[2], a[3] * b[1] - a[1] * b[3], a[1] * b[2] - a[2] * b[1]
-            local d = cx * vx + cy * vy + cz * vz
-            vx, vy, vz = cx * d, cy * d, cz * d
-        end
-        if vx * ox + vy * oy + vz * oz <= 0 then vx, vy, vz = 0, 0, 0 break end
+        if moved == 0 then vx, vy, vz = 0, 0, 0 end
+        return x, y, z, vx, vy, vz
     end
-    return x, y, z, vx, vy, vz
 end
 
 local function free(hull, x, y, z) return not trace(hull, x, y, z, x, y, z).startsolid end
@@ -840,9 +998,60 @@ local function touchLadder(x, y, feet, m)
     end
 end
 
--- returns true when the ladder handled this tick
+-- PM_Ladder, PM_LadderMove: the keys push you along the ladder's face, the part of the push that goes into the ladder becomes climbing
+function ladders.move(s, dt, jump, hull, half, x, y, z)
+    local L
+    if s.ladderCool <= 0 then
+        for _, l in ipairs(ladders) do                                      -- the middle of the hull in the ladder, grown by the hull
+            if x > l.x0 - 16 and x < l.x1 + 16 and y > l.y0 - 16 and y < l.y1 + 16 and z > l.z0 - half and z < l.z1 + half then L = l break end
+        end
+    end
+    if not L then s.ladder = nil return false end
+    -- the face we are at: where a line from us to the middle of the ladder enters it
+    local dx, dy, dz = L.cx - x, L.cy - y, (L.z0 + L.z1) / 2 - z
+    local best, nx, ny, nz = 0, s.ladderNX or L.nx, s.ladderNY or L.ny, 0
+    local function face(d, from, lo, hi, a, b, c)
+        if d == 0 then return end
+        local t = ((d > 0 and lo or hi) - from) / d
+        if t > best then
+            local k = d > 0 and -1 or 1
+            best, nx, ny, nz = t, a * k, b * k, c * k
+        end
+    end
+    face(dx, x, L.x0, L.x1, 1, 0, 0)
+    face(dy, y, L.y0, L.y1, 0, 1, 0)
+    face(dz, z, L.z0, L.z1, 0, 0, 1)
+    if nz == 0 then s.ladderNX, s.ladderNY = nx, ny end
+    s.ladder = L
+    if jump then                                                            -- off it
+        s.ladder, s.ladderCool, s.onGround = nil, 0.2, false
+        s.vx, s.vy, s.jumpVZ = nx * 270, ny * 270, nz * 270
+        return false
+    end
+    local li = s.ladderIn
+    local speed = min(CLIMB, s.topSpeed or CLIMB) * (s.hullDuck and PHYS.duckScale or 1)
+    local cp, sp, ca, sa = cos(li.pitch), sin(li.pitch), cos(li.yaw), sin(li.yaw)
+    local vx, vy, vz = (ca * cp * li.fw - sa * li.st) * speed, (sa * cp * li.fw + ca * li.st) * speed, sp * li.fw * speed
+    if vx ~= 0 or vy ~= 0 or vz ~= 0 then
+        local into = vx * nx + vy * ny + vz * nz
+        local flat = sqrt(1 - nz * nz)
+        local ux, uy, uz = 0, 0, 0                                          -- up along the face
+        if flat > 0 then ux, uy, uz = -nx * nz / flat, -ny * nz / flat, (1 - nz * nz) / flat end
+        vx, vy, vz = vx - nx * into - ux * into, vy - ny * into - uy * into, vz - nz * into - uz * into
+        if into > 0 and s.onGround then vx, vy, vz = vx + nx * CLIMB, vy + ny * CLIMB, vz + nz * CLIMB end      -- walking away from its foot
+    end
+    x, y, z, vx, vy, vz = flyMove(hull, x, y, z, vx, vy, vz, dt)
+    local g = trace(hull, x, y, z, x, y, z - 2)
+    s.onGround = vz <= 180 and g.fraction < 1 and g.nz >= 0.7
+    if s.onGround and vz <= 0 and not g.startsolid then z = g.z end
+    s.x, s.y, s.jumpZ, s.vx, s.vy, s.jumpVZ = x, y, z - half, vx, vy, vz
+    return true
+end
+
+-- returns true when the ladder handled this tick. The rest is for bots: they climb straight up or down (s.ladderWant)
 local function ladderTick(s, dt, wantDuck, jump, hull, half, x, y, z)
     s.ladderCool = max(0, (s.ladderCool or 0) - dt)
+    if s.ladderIn then return ladders.move(s, dt, jump, hull, half, x, y, z) end
     local L = s.ladder
     local feet = z - half
     if not L then
@@ -853,28 +1062,16 @@ local function ladderTick(s, dt, wantDuck, jump, hull, half, x, y, z)
             for _, T in ipairs(ladders) do
                 local p = T.land
                 if p and (x - p[1]) ^ 2 + (y - p[2]) ^ 2 < 36 * 36 and abs(feet - p[3]) < 24 then
-                    local li = s.ladderIn
-                    local want = li and li.fw > 0 and cos(li.yaw) * (T.cx - p[1]) + sin(li.yaw) * (T.cy - p[2]) > 0 and li.pitch < -0.2
-                    if want or (not li and (s.ladderWant or 0) < 0) then cand, fromTop = T, true break end
+                    if (s.ladderWant or 0) < 0 then cand, fromTop = T, true break end
                 end
             end
         end
         if not cand then return false end
-        local dir = 0
-        local li = s.ladderIn
+        local dir = s.ladderWant or 0
         -- func_ladder brushes are climbable from either face. The exported side is only a
         -- preferred normal (useful for bot/nav data), not a restriction on player approach.
         local face = 1
-        if li and li.fw ~= 0 then
-            local facing = cos(li.yaw) * cand.nx + sin(li.yaw) * cand.ny
-            if facing > 0 then face = -1 end
-            local into = -(cos(li.yaw) * cand.nx * face + sin(li.yaw) * cand.ny * face)
-            if into > 0.3 then dir = li.fw * (li.pitch > -0.35 and 1 or -1) end
-        elseif not li then
-            dir = s.ladderWant or 0
-            local side = (x - cand.cx) * cand.nx + (y - cand.cy) * cand.ny
-            if side < 0 then face = -1 end
-        end
+        if (x - cand.cx) * cand.nx + (y - cand.cy) * cand.ny < 0 then face = -1 end
         if fromTop then dir, face = -1, 1 end
         if dir == 0 then return false end
         L = cand
@@ -886,7 +1083,7 @@ local function ladderTick(s, dt, wantDuck, jump, hull, half, x, y, z)
         if fromTop or (x - L.cx) ^ 2 + (y - L.cy) ^ 2 < 60 * 60 then   -- hang on its face, as close to the wall as the hull allows
             for d = 0, L.thin / 2 + 32 do
                 local ex, ey = L.cx + nx * d, L.cy + ny * d
-                if free(hull, ex, ey, z) then x, y = ex, ey break end
+                if free(hull, ex, ey, z) and trace(hull, ex, ey, z, ex, ey, z + dir * 24).fraction == 1 then x, y = ex, ey break end    -- (beside the rim at the top, not on it)
             end
             -- If the preferred face is obstructed, keep the player's actual approach
             -- position; never snap them into the train/carriage collision hull.
@@ -895,17 +1092,9 @@ local function ladderTick(s, dt, wantDuck, jump, hull, half, x, y, z)
         feet = z - half
     end
     local nx, ny = s.ladderNX or L.nx, s.ladderNY or L.ny
-    local dir
-    local li = s.ladderIn
-    if li then
-        if jump then dir = nil
-        elseif li.fw == 0 then dir = 0
-        else dir = li.fw * (li.pitch > -0.35 and 1 or -1) end
-    else
-        dir = s.ladderWant or 0
-    end
-    if dir == nil or not touchLadder(x, y, feet, 28) then               -- let go (jump off, or slid out of reach)
-        if dir == nil then s.vx, s.vy, s.jumpVZ = nx * 270, ny * 270, 150 else s.vx, s.vy, s.jumpVZ = 0, 0, 0 end
+    local dir = s.ladderWant or 0
+    if not touchLadder(x, y, feet, 28) then                             -- slid out of reach
+        s.vx, s.vy, s.jumpVZ = 0, 0, 0
         s.ladder, s.ladderCool, s.ladderNX, s.ladderNY = nil, 0.45, nil, nil
         s.x, s.y, s.jumpZ = x, y, feet
         return false, true
@@ -1039,7 +1228,7 @@ local function waterMove(s, dt, hull, x, y, z, dx, dy, dz, wishSpeed)
     local ex, ey, ez = x + s.vx * dt, y + s.vy * dt, z + s.jumpVZ * dt
     local t = trace(hull, ex, ey, ez + 19, ex, ey, ez)
     if not t.startsolid and not t.allsolid then return t.x, t.y, t.z end
-    local fx, fy, fz, nvx, nvy, nvz = flyMove(hull, x, y, z, s.vx, s.vy, s.jumpVZ, dt)
+    local fx, fy, fz, nvx, nvy, nvz = flyMove(hull, x, y, z, s.vx, s.vy, s.jumpVZ, dt, not s.onGround)
     s.vx, s.vy, s.jumpVZ = nvx, nvy, nvz
     return fx, fy, fz
 end
@@ -1049,6 +1238,7 @@ W.DUCK_TIME = DUCK_TIME
 
 -- One tick. s: x, y, jumpZ (feet), vx, vy, jumpVZ, onGround, hullDuck
 function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump, duckScale, walking, walkScale)
+    s.hitSpeed = sqrt(s.vx * s.vx + s.vy * s.vy + (s.jumpVZ or 0) ^ 2)      -- what we run into something with (W.breakTick)
     s.stamina = max(0, (s.stamina or 0) - dt)               -- fuser2: how long the last jump still slows you
     if wishSpeed > 0 then s.topSpeed = wishSpeed end
     if wantDuck and not s.hullDuck then                     -- PM_Duck: on the ground it takes a moment, in the air it is instant
@@ -1079,6 +1269,7 @@ function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump, duckScale, walki
     elseif walking then
         wishSpeed = wishSpeed * (walkScale or 1)
     end
+    s.pushX, s.pushY = wishX * wishSpeed, wishY * wishSpeed      -- (what it wants to push: engine/movers.lua)
     local hull, half = hullOf(s)
     local x, y, z = unstick(hull, s.x, s.y, s.jumpZ + half)
     if #ladders > 0 then
@@ -1102,7 +1293,7 @@ function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump, duckScale, walki
             if s.wjTime < 0 or lvl == 0 then s.wjTime = 0 end
             s.vx, s.vy = s.wjDX, s.wjDY
             local nvx, nvy, nvz
-            x, y, z, nvx, nvy, nvz = flyMove(hull, x, y, z, s.vx, s.vy, vz, dt)
+            x, y, z, nvx, nvy, nvz = flyMove(hull, x, y, z, s.vx, s.vy, vz, dt, true)
             s.vx, s.vy, s.jumpVZ = nvx, nvy, nvz
             checkWater(s, x, y, z, half, view)
             s.onGround = false
@@ -1146,7 +1337,7 @@ function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump, duckScale, walki
 
     local fall = s.onGround and 0 or -s.jumpVZ              -- flFallVelocity
     if jump and s.onGround then
-        local speed, top = sqrt(s.vx * s.vx + s.vy * s.vy), 1.2 * (s.topSpeed or 250)
+        local speed, top = sqrt(s.vx * s.vx + s.vy * s.vy), PHYS.hopCap * (s.topSpeed or 250)
         if speed > top then s.vx, s.vy = s.vx * 0.8 * top / speed, s.vy * 0.8 * top / speed end      -- PM_PreventMegaBunnyJumping
         s.jumpVZ, s.onGround = PHYS.jump * (1 - 0.19 * s.stamina), false
         s.stamina = 1.3158
@@ -1191,13 +1382,15 @@ function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump, duckScale, walki
             else
                 x, y, z, s.vx, s.vy = ax, ay, az, avx, avy
             end
-            local g = trace(hull, x, y, z, x, y, z - 18)    -- stay glued to ramps and steps going down
+            -- Going down you follow a ramp, but run off a step and fall (the original finds the floor within 2 units, 100 times a second)
+            -- shortcut: bots stay glued to stairs, their path following was tuned on it; drop this when they steer in the air
+            local g = trace(hull, x, y, z, x, y, z - (s.isBot and 18 or 200 * dt))
             if g.fraction < 1 and g.nz >= 0.7 and not g.startsolid then x, y, z = g.x, g.y, g.z end
         end
     else
         local vz = s.jumpVZ - PHYS.gravity * dt / 2
         local nvx, nvy, nvz
-        x, y, z, nvx, nvy, nvz = flyMove(hull, x, y, z, s.vx, s.vy, vz, dt)
+        x, y, z, nvx, nvy, nvz = flyMove(hull, x, y, z, s.vx, s.vy, vz, dt, true)
         s.vx, s.vy, s.jumpVZ = nvx, nvy, nvz - PHYS.gravity * dt / 2
     end
 
@@ -1212,7 +1405,7 @@ function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump, duckScale, walki
     end
     if nl ~= oldLvl and (nl == 0 or oldLvl == 0) then sound(s, 'wade') end    -- PM_PlayWaterSounds: in or out of the water
     s.x, s.y, s.jumpZ = x, y, z - half
-    if s.onGround and fall >= 350 and nl == 0 and W.onLand then W.onLand(s, fall) end      -- PM_CheckFalling
+    if s.onGround and fall > 290 and nl == 0 and W.onLand then W.onLand(s, fall) end      -- PM_CheckFalling
 end
 
 -- ===== spawns and bomb sites ==================================================================================================
@@ -1303,6 +1496,7 @@ end
 
 -- ===== navigation ============================================================================================================
 local areas, grid = {}, {}
+local stand = {}                                            -- the areas the players can walk to (and back from)
 local CELL = 256
 for i, r in ipairs(sec.nav or {}) do
     local a = { i = i, x0 = r[1], y0 = r[2], x1 = r[3], y1 = r[4], z00 = r[5], z10 = r[6], z01 = r[7], z11 = r[8],
@@ -1330,9 +1524,20 @@ end
 
 -- ladders join two nav areas (both ways); a route over a ladder costs extra
 local ladderOf = {}
+local function climb(L, face, worldOnly)                    -- how much of the ladder a (crouched) body can climb on this side of it, 0..1
+    local best, z0, z1 = 0, max(L.z0, areas[L.bot].cz) + 20, max(L.z1, areas[L.top].cz) + 20
+    for d = 0, L.thin / 2 + 32, 2 do
+        local x, y = L.cx + L.nx * face * d, L.cy + L.ny * face * d
+        local t = trace(3, x, y, z0, x, y, z1, worldOnly)
+        if not t.startsolid then best = max(best, t.fraction) end
+    end
+    return best
+end
 for _, L in ipairs(ladders) do
     local lo, hi = areas[L.bot], areas[L.top]
-    if lo and hi then
+    if lo and hi and climb(L, -1, true) > climb(L, 1, true) then L.nx, L.ny, L.side = -L.nx, -L.ny, -L.side end      -- the open side is the other one (de_train)
+    if lo and hi and climb(L, 1, true) > 0.9 then
+        L.shut = climb(L, 1) <= 0.9                          -- under a hatch
         local tx, ty = L.cx - L.nx * (L.thin / 2 + 22), L.cy - L.ny * (L.thin / 2 + 22)
         L.topZ, L.botZ = heightIn(hi, tx, ty), heightIn(lo, L.cx + L.nx * (L.thin / 2 + 22), L.cy + L.ny * (L.thin / 2 + 22))
         local best, bd = nil, 1e18                                   -- where the top of the ladder lets you out: a standable spot in the top area
@@ -1368,8 +1573,12 @@ local function areaAt(x, y, z)
     end
     if best and bd < 120 then return best end
     for _, a in ipairs(areas) do                            -- off the mesh: closest area
-        local d = (a.cx - x) ^ 2 + (a.cy - y) ^ 2 + ((a.cz - z) * 3) ^ 2
-        if d < bd then best, bd = a, d end
+        local px, py = max(a.x0, min(a.x1, x)), max(a.y0, min(a.y1, y))
+        local d = (px - x) ^ 2 + (py - y) ^ 2
+        if d < bd then
+            d = d + ((heightIn(a, px, py) - z) * 3) ^ 2
+            if d < bd then best, bd = a, d end
+        end
     end
     return best
 end
@@ -1393,7 +1602,7 @@ function W.siteGoal(letter)                                 -- a spot bots can s
     if not b then return 0, 0, 0 end                         -- maps without bomb sites
     local cx, cy = (b[1] + b[4]) / 2, (b[2] + b[5]) / 2
     local best, bd = nil, huge
-    for _, a in ipairs(areas) do
+    for _, a in ipairs(stand) do
         local d = (a.cx - cx) ^ 2 + (a.cy - cy) ^ 2 + ((a.cz - b[3]) * 2) ^ 2
         if d < bd then best, bd = a, d end
     end
@@ -1412,85 +1621,193 @@ if W.mode == 'hostage' and #rescue == 0 and spawns[1] and spawns[1][1] then   --
     local p = spawns[1][1]
     rescue = { { p[1] - 256, p[2] - 256, p[3] - 72, p[1] + 256, p[2] + 256, p[3] + 72 } }
 end
-function W.inRescue(x, y, z, m)
+W.vipZones, W.escapeZones, W.vipStart = sec.vipzone or {}, sec.escapezone or {}, sec.vipstart and sec.vipstart[1]      -- as_ and es_ maps
+function W.inBoxes(boxes, x, y, z, m)
     m = m or 0
-    for _, b in ipairs(rescue) do
+    for _, b in ipairs(boxes) do
         if x >= b[1] - m and x <= b[4] + m and y >= b[2] - m and y <= b[5] + m and z >= b[3] - 60 and z <= b[6] + 60 then return true end
     end
     return false
 end
-function W.rescueGoal()                                    -- a nav area in the (first) rescue zone, for bots
-    local b = rescue[1]
+function W.inRescue(x, y, z, m) return W.inBoxes(rescue, x, y, z, m) end
+function W.boxGoal(boxes)                                  -- where bots walk to for the first of these boxes: its middle, or the walkable spot closest to it
+    local b = boxes[1]
     if not b then return nil end
     local cx, cy, cz = (b[1] + b[4]) / 2, (b[2] + b[5]) / 2, (b[3] + b[6]) / 2
-    local best, bd = nil, huge
+    local gx, gy, gz, bd = cx, cy, nil, huge
     for _, a in ipairs(areas) do
-        local d = (a.cx - cx) ^ 2 + (a.cy - cy) ^ 2 + ((a.cz - cz) * 2) ^ 2
-        if d < bd then best, bd = a, d end
+        local x, y = max(a.x0, min(a.x1, cx)), max(a.y0, min(a.y1, cy))
+        local d = (x - cx) ^ 2 + (y - cy) ^ 2 + ((a.cz - cz) * 2) ^ 2
+        if d < bd then gx, gy, gz, bd = x, y, a.cz, d end
     end
-    if not best then return cx, cy, W.floorUnder(cx, cy, cz + 40) end
-    return best.cx, best.cy, best.cz
+    return gx, gy, W.floorUnder(gx, gy, (gz or cz) + 40)
 end
+function W.rescueGoal() return W.boxGoal(rescue) end
 function W.floorAt(x, y, z) return W.floorUnder(x, y, z + 40) end
 
 local paths = {}
 local badAreas = {}                                         -- areas where bots got stuck (ladders, odd drops): routes avoid them
+local PF = { f = {}, i = {}, g = {}, seen = {}, done = {}, parent = {}, stamp = 0 }      -- (one set of tables for every search: no garbage)
+for i, a in ipairs(areas) do                                -- what a step to each neighbour costs, worked out once
+    a.costs = {}
+    for k, j in ipairs(a.links) do
+        local b = areas[j]
+        a.costs[k] = b and sqrt((a.cx - b.cx) ^ 2 + (a.cy - b.cy) ^ 2 + (a.cz - b.cz) ^ 2) + (ladderOf[i * 4096 + j] and (ladderOf[i * 4096 + j].shut and 4000 or 250) or 0) + (b.cz - a.cz > 30 and 150 or 0)
+    end
+end
+-- Roofs and closed rooms have nav areas too: a bot that wants to go there never arrives. What the spawns reach counts, by the same steps as findPath.
+do
+    local back = {}
+    for i in ipairs(areas) do back[i] = {} end
+    for i, a in ipairs(areas) do
+        for k, j in ipairs(a.links) do if a.costs[k] and areas[j] then table.insert(back[j], i) end end
+    end
+    local function flood(from, next)
+        local seen, list, k = { [from] = true }, { from }, 1
+        while list[k] do
+            for _, j in ipairs(next(list[k])) do
+                if not seen[j] then seen[j] = true list[#list + 1] = j end
+            end
+            k = k + 1
+        end
+        return seen
+    end
+    local function ahead(i)
+        local out, a = {}, areas[i]
+        for k, j in ipairs(a.links) do if a.costs[k] and areas[j] then out[#out + 1] = j end end
+        return out
+    end
+    local function step(a, b, any)                                -- can a player get from a into b, although the mesh has no link? (a gap, or a crouch jump)
+        local x0, x1, y0, y1 = max(a.x0, b.x0), min(a.x1, b.x1), max(a.y0, b.y0), min(a.y1, b.y1)
+        if max(x0 - x1, y0 - y1) > 80 then return end
+        for k = 0, 4 do                                      -- (along the whole edge: a crate may stand in the middle of it)
+            local mx, my = x0 + (x1 - x0) * k / 4, y0 + (y1 - y0) * k / 4
+            local ax, ay, bx, by = max(a.x0, min(a.x1, mx)), max(a.y0, min(a.y1, my)), max(b.x0, min(b.x1, mx)), max(b.y0, min(b.y1, my))
+            local za, zb = heightIn(a, ax, ay), heightIn(b, bx, by)
+            for up = 24, 42, 18 do                           -- (crouched: hull 3 is 18 up and down; on stairs a body already stands on the next tread)
+            local top = max(za, zb) + up
+            if (any or zb - za <= 58 and za - zb <= 120) and not trace(3, ax, ay, top, ax, ay, top, true).startsolid
+                and not trace(3, bx, by, top, bx, by, top, true).startsolid and trace(3, ax, ay, top, bx, by, top, true).fraction == 1
+                and trace(3, ax, ay, za + up, ax, ay, top, true).fraction == 1 and trace(3, bx, by, top, bx, by, zb + up, true).fraction == 1 then     -- (no floor in between; doors and glass do not count)
+                return max(x0 - x1, y0 - y1, 0) + abs(zb - za)
+            end
+            end
+        end
+    end
+    for i, a in ipairs(areas) do                             -- a link where a body does not fit through (a railing, a crate) or that is a deep fall: only when there is no other way
+        for k, j in ipairs(a.links) do
+            if a.costs[k] and areas[j] and not ladderOf[i * 4096 + j] and (a.cz - areas[j].cz > 220 or not step(a, areas[j], true)) then a.costs[k] = a.costs[k] + 4000 end
+        end
+    end
+    local home = {}
+    for team = 0, 1 do
+        local p = spawns[team][1]
+        home[team] = p and areaAt(p[1], p[2], p[3])
+    end
+    for team = 0, 1 do                                       -- a team that has no way to the other one (cs_backalley, de_piranesi): find the missing link
+        local h, o = home[team], home[1 - team]
+        for _ = 1, h and o and 12 or 0 do                    -- (it may take a few steps over small bits of floor)
+            local to, best, a, b = flood(h.i, ahead), huge, nil, nil
+            if to[o.i] then break end
+            for i in pairs(to) do
+                for j, n in ipairs(areas) do
+                    local d = not to[j] and step(areas[i], n)
+                    if d and d < best then best, a, b = d, areas[i], n end
+                end
+            end
+            if not a then break end
+            table.insert(a.links, b.i)
+            a.costs[#a.links] = sqrt((a.cx - b.cx) ^ 2 + (a.cy - b.cy) ^ 2) + 50
+            table.insert(back[b.i], a.i)
+        end
+    end
+    for team = 0, 1 do
+        local a = home[team]
+        if a and not a.stand then
+            local floor1 = flood(a.i, function(i)              -- without the ladders
+                local out = {}
+                for _, j in ipairs(ahead(i)) do if not ladderOf[i * 4096 + j] then out[#out + 1] = j end end
+                return out
+            end)
+            local to = flood(a.i, function(i)                 -- up a ladder the mesh may go on through a clip wall (the roofs of de_inferno): check those steps
+                local out = {}
+                for _, j in ipairs(ahead(i)) do if floor1[j] or ladderOf[i * 4096 + j] or step(areas[i], areas[j], true) then out[#out + 1] = j end end
+                return out
+            end)
+            local from = flood(a.i, function(i) return back[i] end)
+            for i in pairs(to) do if from[i] then areas[i].stand = true end end
+        end
+    end
+    for _, a in ipairs(areas) do if a.stand then stand[#stand + 1] = a end end
+    if #stand == 0 then stand = areas end
+end
+W.standing, W.areaAt = #stand, areaAt
+
+local function reachable(a)                                 -- the area itself, or the closest one to it that can be reached
+    if not a or a.stand then return a end
+    if not a.near then
+        local bd = huge
+        for _, s in ipairs(stand) do
+            local d = (s.cx - a.cx) ^ 2 + (s.cy - a.cy) ^ 2 + ((s.cz - a.cz) * 2) ^ 2
+            if d < bd then a.near, bd = s, d end
+        end
+    end
+    return a.near
+end
+
 local function findPath(from, to, pen)                      -- A*; pen: extra cost per area (used to find alternative routes)
+    to = reachable(to)
     local key = from.i * 4096 + to.i
     if not pen and paths[key] ~= nil then return paths[key] end
-    local heap, g, parent, closed = {}, { [from.i] = 0 }, {}, {}
-    local function push(f, i)
-        heap[#heap + 1] = { f, i }
-        local c = #heap
-        while c > 1 do
-            local p = floor(c / 2)
-            if heap[p][1] <= heap[c][1] then break end
-            heap[p], heap[c] = heap[c], heap[p]
-            c = p
-        end
-    end
-    local function pop()
-        local top = heap[1]
-        heap[1] = heap[#heap]
-        heap[#heap] = nil
-        local p = 1
-        while true do
+    local hf, hi, g, seen, done, parent, goal, tx, ty = PF.f, PF.i, PF.g, PF.seen, PF.done, PF.parent, to.i, to.cx, to.cy
+    local stamp = PF.stamp + 1
+    PF.stamp = stamp
+    local n, found = 1, false                                -- the open list: a heap in two flat arrays (hf the cost, hi the area)
+    hf[1], hi[1], g[from.i], seen[from.i] = 0, from.i, 0, stamp
+    while n > 0 do
+        local i = hi[1]
+        local lf, li, p = hf[n], hi[n], 1
+        n = n - 1
+        while true do                                        -- take the top off: the last one sinks down from there
             local c = p * 2
-            if c > #heap then break end
-            if c < #heap and heap[c + 1][1] < heap[c][1] then c = c + 1 end
-            if heap[p][1] <= heap[c][1] then break end
-            heap[p], heap[c] = heap[c], heap[p]
-            p = c
+            if c > n then break end
+            if c < n and hf[c + 1] < hf[c] then c = c + 1 end
+            if lf <= hf[c] then break end
+            hf[p], hi[p], p = hf[c], hi[c], c
         end
-        return top[2]
-    end
-    push(0, from.i)
-    local found = false
-    while #heap > 0 do
-        local i = pop()
-        if i == to.i then found = true break end
-        if not closed[i] then
-            closed[i] = true
-            local a = areas[i]
-            for _, j in ipairs(a.links) do
-                local b = areas[j]
-                local cost = g[i] + sqrt((a.cx - b.cx) ^ 2 + (a.cy - b.cy) ^ 2 + (a.cz - b.cz) ^ 2) + (pen and pen[j] or 0) + (badAreas[j] or 0) * 4000 + (ladderOf[i * 4096 + j] and 250 or 0)
-                if b.cz - a.cz > 30 then cost = cost + 150 end
-                if not g[j] or cost < g[j] then
-                    g[j], parent[j] = cost, i
-                    push(cost + sqrt((b.cx - to.cx) ^ 2 + (b.cy - to.cy) ^ 2), j)
+        hf[p], hi[p] = lf, li
+        if i == goal then found = true break end
+        if done[i] ~= stamp then
+            done[i] = stamp
+            local a, gi = areas[i], g[i]
+            local links, costs = a.links, a.costs
+            for k = 1, #links do
+                local j = links[k]
+                if done[j] ~= stamp and costs[k] then
+                    local cost = gi + costs[k] + (pen and pen[j] or 0) + (badAreas[j] or 0) * 4000
+                    if seen[j] ~= stamp or cost < g[j] then
+                        local b = areas[j]
+                        g[j], seen[j], parent[j] = cost, stamp, i
+                        local fc = cost + sqrt((b.cx - tx) ^ 2 + (b.cy - ty) ^ 2)
+                        n = n + 1
+                        local c = n
+                        while c > 1 do
+                            local q = floor(c / 2)
+                            if hf[q] <= fc then break end
+                            hf[c], hi[c], c = hf[q], hi[q], q
+                        end
+                        hf[c], hi[c] = fc, j
+                    end
                 end
             end
         end
     end
     local path = false
     if found then
-        path = { areas[to.i] }
-        local i = to.i
-        while i ~= from.i do
-            i = parent[i]
-            table.insert(path, 1, areas[i])
-        end
+        local len, i = 1, goal
+        while i ~= from.i do i, len = parent[i], len + 1 end
+        path, i = {}, goal
+        for k = len, 1, -1 do path[k], i = areas[i], parent[i] end
     end
     if not pen then paths[key] = path end
     return path
@@ -1513,6 +1830,7 @@ local function crossing(a, b, x, y)                         -- where to walk to 
     return tx, ty
 end
 
+local searchedAt
 -- Which way a bot should go to reach (gx, gy, gz): a unit direction, plus whether to jump and whether to duck
 function W.steer(b, gx, gy, gz, clock)
     local goal = areaAt(gx, gy, gz)
@@ -1525,9 +1843,15 @@ function W.steer(b, gx, gy, gz, clock)
             if n.path[k] == here then n.at, onPath = k, true end
         end
     end
-    if not onPath and (b.onGround or not n.path) then
-        local p = here and goal and findPath(here, goal)
-        if p then n.path, n.at = p, 1 end
+    if not onPath and (b.onGround or not n.path) and here and goal then
+        if paths[here.i * 4096 + goal.i] ~= nil or searchedAt ~= clock then      -- one new search a frame for all bots together
+            if paths[here.i * 4096 + goal.i] == nil then searchedAt = clock end
+            local p = findPath(here, goal)
+            if p then n.path, n.at = p, 1 end
+        elseif not n.path then                               -- not his turn yet
+            n.check = clock
+            return 0, 0, false, false
+        end
     end
     local tx, ty, jump, duck = gx, gy, false, false
     local nxt = n.path and n.path[n.at + 1]
@@ -1535,7 +1859,12 @@ function W.steer(b, gx, gy, gz, clock)
     if lad then                                              -- hanging on a ladder: keep going the way we started
         b.ladderWant = b.ladderDir or 1
         n.check, n.x, n.y = clock, b.x, b.y
-        return -lad.nx, -lad.ny, false, false
+        if n.lz ~= b.jumpZ then n.lz, n.lt = b.jumpZ, clock end
+        if clock - n.lt > 2 then                             -- no way through: let go, and not here again
+            W.markBad(b)
+            b.ladder, b.ladderCool, b.ladderNX, b.ladderNY = nil, 1.5, nil, nil
+        elseif clock - n.lt > 0.2 then n.low = clock + 1 end  -- something above: crouch
+        return -lad.nx, -lad.ny, false, (n.low or 0) > clock
     end
     local rung = nxt and ladderOf[n.path[n.at].i * 4096 + nxt.i]
     if rung then
@@ -1561,6 +1890,8 @@ function W.steer(b, gx, gy, gz, clock)
         local near = (tx - b.x) ^ 2 + (ty - b.y) ^ 2 < 56 * 56
         jump = near and (rise > 20 or (nxt.attr % 4) >= 2)
         duck = (nxt.attr % 2) == 1 or (n.path[n.at].attr % 2) == 1
+        local a = n.path[n.at]
+        if a == here and b.onGround and b.jumpZ - heightIn(a, b.x, b.y) > 60 then tx, ty, jump = nxt.cx, nxt.cy, false end   -- on a railing or a crate above it: step off first
     end
     if clock - n.check > 0.6 then                           -- stuck: hop and sidestep
         if (b.x - n.x) ^ 2 + (b.y - n.y) ^ 2 < 144 then
@@ -1592,6 +1923,19 @@ function W.pathDist(x1, y1, z1, x2, y2, z2)                 -- walking distance 
     return p and plen(p) or nil
 end
 
+function W.ahead(x, y, z, gx, gy, gz, d)                    -- the point d further along the way from here to there (for bodyguards)
+    local a, b = areaAt(x, y, z), areaAt(gx, gy, gz)
+    local p = a and b and findPath(a, b)
+    if not p then return nil end
+    for i = 2, #p do
+        local q = p[i]
+        d = d - sqrt((q.cx - x) ^ 2 + (q.cy - y) ^ 2 + (q.cz - z) ^ 2)
+        x, y, z = q.cx, q.cy, q.cz
+        if d <= 0 then break end
+    end
+    return x, y, z
+end
+
 -- up to n clearly different routes between two points, each a list of waypoints {x, y, z, remaining distance}
 function W.routes(x1, y1, z1, x2, y2, z2, n)
     local f, t = areaAt(x1, y1, z1), areaAt(x2, y2, z2)
@@ -1601,6 +1945,7 @@ function W.routes(x1, y1, z1, x2, y2, z2, n)
     for attempt = 1, (n or 3) * 3 do
         local p = findPath(f, t, attempt > 1 and pen or nil)
         if not p then break end
+        if W.pause then W.pause() end                        -- (in a coroutine: the next search in the next frame)
         local len = plen(p)
         shortest = shortest or len
         local shared = 0
@@ -1632,6 +1977,11 @@ function W.routes(x1, y1, z1, x2, y2, z2, n)
 end
 
 function W.clearBad() badAreas, paths = {}, {} end
+local function dropPaths(a)                                 -- forget the ways through this area (the others are still the best ones)
+    for key, p in pairs(paths) do
+        for i = 1, p and #p or 0 do if p[i] == a then paths[key] = nil break end end
+    end
+end
 
 function W.markBad(b)                                      -- this bot is stuck: avoid the area it is in and the one it is heading for
     local here = areaAt(b.x, b.y, b.jumpZ)
@@ -1639,44 +1989,63 @@ function W.markBad(b)                                      -- this bot is stuck:
     if n and n.path and n.path[n.at + 1] then
         local nxt = n.path[n.at + 1]
         badAreas[nxt.i] = (badAreas[nxt.i] or 0) + 1
+        dropPaths(nxt)
+        for k, j in ipairs(n.path[n.at].links) do              -- (and this step for the rest of the map, more each time: a fence the mesh does not know)
+            if j == nxt.i and n.path[n.at].costs[k] then n.path[n.at].costs[k] = min(8000, n.path[n.at].costs[k] * 1.5 + 150) end
+        end
     elseif here then
         badAreas[here.i] = (badAreas[here.i] or 0) + 1
+        dropPaths(here)
     end
-    paths = {}
     b.nav = nil
 end
 
-local spotCache = {}
-function W.holdSpots(tx, ty, tz, rmin, rmax)                 -- places with a view of (tx, ty, tz): {x, y, z, face, dist}
-    local key = floor(tx / 32) .. ',' .. floor(ty / 32) .. ',' .. rmin .. ',' .. rmax
-    if spotCache[key] then return spotCache[key] end
-    local list = {}
-    for _, a in ipairs(areas) do
-        local d = sqrt((a.cx - tx) ^ 2 + (a.cy - ty) ^ 2)
-        if d >= rmin and d <= rmax and abs(a.cz - tz) < 170 and (a.attr % 2) == 0 then
-            local w, h = a.x1 - a.x0, a.y1 - a.y0
-            for _, off in ipairs({ { 0, 0 }, { -0.3, -0.3 }, { 0.3, 0.3 } }) do
-                local px, py = a.cx + off[1] * w, a.cy + off[2] * h
-                if px > a.x0 + 12 and px < a.x1 - 12 and py > a.y0 + 12 and py < a.y1 - 12 then
-                    local pz = heightIn(a, px, py)
-                    if W.los(px, py, pz + 53, tx, ty, tz + 45) then
-                        list[#list + 1] = { x = px, y = py, z = pz, face = math.atan2(ty - py, tx - px), dist = sqrt((px - tx) ^ 2 + (py - ty) ^ 2), area = a.i }
-                    end
-                end
+local pool = {}
+local OFFS = { [0] = 0, -0.3, 0.3 }
+-- a random place with a view of (tx, ty, tz), not within `spacing` of the `used` ones: {x, y, z, face, dist}
+function W.holdSpot(tx, ty, tz, rmin, rmax, used, spacing)
+    local n = 0
+    for i, a in ipairs(stand) do
+        local d2 = (a.cx - tx) ^ 2 + (a.cy - ty) ^ 2
+        if d2 >= rmin * rmin and d2 <= rmax * rmax and abs(a.cz - tz) < 170 and a.attr % 2 == 0 then
+            local short = min(a.x1 - a.x0, a.y1 - a.y0)
+            if short > 24 then n = n + 1 pool[n] = i * 4 end
+            if short > 60 then pool[n + 1], pool[n + 2] = i * 4 + 1, i * 4 + 2 n = n + 2 end
+        end
+    end
+    local second
+    for try = 1, min(n, 40) do                              -- (a line of sight is the expensive part: try places until one is good)
+        local r = getRandomInt(try, n)
+        pool[try], pool[r] = pool[r], pool[try]
+        local a, off = stand[floor(pool[try] / 4)], OFFS[pool[try] % 4]
+        local px, py = a.cx + off * (a.x1 - a.x0), a.cy + off * (a.y1 - a.y0)
+        local fine = true
+        for _, u in ipairs(used or {}) do if (u.x - px) ^ 2 + (u.y - py) ^ 2 < spacing * spacing then fine = false break end end
+        if fine or not second then
+            local pz = heightIn(a, px, py)
+            if W.los(px, py, pz + 53, tx, ty, tz + 45) then
+                local s = { x = px, y = py, z = pz, face = math.atan2(ty - py, tx - px), dist = sqrt((px - tx) ^ 2 + (py - ty) ^ 2) }
+                if fine then return s end
+                second = s
             end
         end
     end
-    spotCache[key] = list
-    return list
+    return second
 end
 
 function W.coverSpot(x, y, z, ex, ey, ez, rmax)              -- the nearest place around us that the enemy position cannot see
-    local best, bd = nil, huge
-    for _, a in ipairs(areas) do
-        local d = sqrt((a.cx - x) ^ 2 + (a.cy - y) ^ 2)
-        if d < rmax and d < bd and abs(a.cz - z) < 120 and not W.los(a.cx, a.cy, a.cz + 45, ex, ey, ez + 45) then best, bd = a, d end
+    local n = 0
+    for _, a in ipairs(stand) do
+        local d2 = (a.cx - x) ^ 2 + (a.cy - y) ^ 2
+        if d2 < rmax * rmax and abs(a.cz - z) < 120 then n = n + 1 pool[n] = a a.coverD = d2 end
     end
-    if best then return best.cx, best.cy, best.cz end
+    for _ = 1, min(n, 24) do                                -- nearest first
+        local k = 1
+        for i = 2, n do if pool[i].coverD < pool[k].coverD then k = i end end
+        local a = pool[k]
+        pool[k], n = pool[n], n - 1
+        if not W.los(a.cx, a.cy, a.cz + 45, ex, ey, ez + 45) then return a.cx, a.cy, a.cz end
+    end
 end
 
 local siteSpotCache = {}
@@ -1684,7 +2053,7 @@ function W.siteSpots(letter)                                -- standing places i
     if siteSpotCache[letter] then return siteSpotCache[letter] end
     local b, list = sites[letter], {}
     if b then
-        for _, a in ipairs(areas) do
+        for _, a in ipairs(stand) do
             if a.cx >= b[1] and a.cx <= b[4] and a.cy >= b[2] and a.cy <= b[5] and a.cz >= b[3] - 40 and a.cz <= b[6] + 40 then
                 list[#list + 1] = { x = a.cx, y = a.cy, z = a.cz }
             end
@@ -1697,7 +2066,7 @@ end
 
 function W.randomSpot(x, y, z, rmin, rmax)                  -- any standing place in a ring around a point
     local pick, n = nil, 0
-    for _, a in ipairs(areas) do
+    for _, a in ipairs(stand) do
         local d = sqrt((a.cx - x) ^ 2 + (a.cy - y) ^ 2)
         if d >= rmin and d <= rmax and abs(a.cz - z) < 200 and (a.attr % 2) == 0 then
             n = n + 1
@@ -1953,7 +2322,7 @@ function W.createView()
 
         // A smoke cloud: 20 sprites of 320 units that keep their place in the world, one material for all of them so they fade together.
         // They are made once per cloud and only moved and turned after that: w3Quad would send 20 lists of corners every frame.
-        // p: x, up, z, speed x, speed z, seconds until it reaches a wall, for each sprite
+        // p: x, up, z, speed x, speed z, seconds until it reaches a wall, then the speed it bounces off with and for how long, for each sprite
         createCallback('w3Smoke', function(slot:Int, mat:Int, u0:Float, v0:Float, u1:Float, v1:Float, p) {
             if (W3.smokes == null) W3.smokes = new haxe.ds.IntMap();
             var s = W3.smokes.get(slot);
@@ -1970,18 +2339,19 @@ function W.createView()
                     v.push(k % 2 == 0 ? u0 : u1); v.push(k < 2 ? v0 : v1); v.push(0); v.push(0);
                 }
                 var first = mesh(v, [0, 1, 2, 1, 3, 2], m).mesh;
-                s = { mat: m, on: true, puffs: [{ mesh: first, x: 0.0, z: 0.0, vx: 0.0, vz: 0.0, stop: 0.0 }] };
+                s = { mat: m, on: true, puffs: [{ mesh: first, x: 0.0, z: 0.0, vx: 0.0, vz: 0.0, stop: 0.0, bx: 0.0, bz: 0.0, back: 0.0 }] };
                 for (i in 1...20) {
                     var c = new Mesh(first.geometry, m);
                     W3.view.scene.addChild(c);
-                    s.puffs.push({ mesh: c, x: 0.0, z: 0.0, vx: 0.0, vz: 0.0, stop: 0.0 });
+                    s.puffs.push({ mesh: c, x: 0.0, z: 0.0, vx: 0.0, vz: 0.0, stop: 0.0, bx: 0.0, bz: 0.0, back: 0.0 });
                 }
                 W3.smokes.set(slot, s);
             }
             for (i in 0...20) {
                 var q = s.puffs[i];
-                q.x = p[i * 6]; q.mesh.y = p[i * 6 + 1]; q.z = p[i * 6 + 2];
-                q.vx = p[i * 6 + 3]; q.vz = p[i * 6 + 4]; q.stop = p[i * 6 + 5];
+                q.x = p[i * 9]; q.mesh.y = p[i * 9 + 1]; q.z = p[i * 9 + 2];
+                q.vx = p[i * 9 + 3]; q.vz = p[i * 9 + 4]; q.stop = p[i * 9 + 5];
+                q.bx = p[i * 9 + 6]; q.bz = p[i * 9 + 7]; q.back = p[i * 9 + 8];
             }
         });
         createCallback('w3SmokeDraw', function(slot:Int, t:Float, alpha:Float) {
@@ -1997,8 +2367,9 @@ function W.createView()
             for (q in s.puffs) {
                 var m = q.mesh;
                 var k = t < q.stop ? t : q.stop;
-                m.x = q.x + q.vx * k;
-                m.z = q.z + q.vz * k;
+                var b = t - k < q.back ? t - k : q.back;
+                m.x = q.x + q.vx * k + q.bx * b;
+                m.z = q.z + q.vz * k + q.bz * b;
                 m.rotationX = rx;
                 m.rotationY = ry;
                 m.rotationZ = rz;
@@ -2100,18 +2471,22 @@ function W.createView()
                 var pitchStart = head.length > 4 ? Std.parseInt(head[4]) : 24;
                 var pitchPoseCount = head.length > 5 ? Std.parseInt(head[5]) : 0;
                 var total = n + pitchCount * pitchPoseCount;      // pose number: the base poses, then the pitch bank sample by sample
-                var idxCache = [];
-                function getIdx(no:Int) {                         // a pose's index line; "=k" means the same triangles as pose k
-                    var c = idxCache[no];
-                    if (c != null) return c;
-                    var il = lines[3 + no * 3];
-                    var ii = il.charAt(0) == '=' ? getIdx(Std.parseInt(il.substr(1))) : ints(il);
-                    idxCache[no] = ii;
-                    return ii;
-                }
+                // Lua's poseText: a pose is the pose it shares its texture spots and triangles with, then its positions. Only the positions
+                // are parsed for every pose: a whole vertex list took 15 to 30 ms, a stutter each time somebody first died or crouched.
+                var shared = new haxe.ds.IntMap();
                 function makePose(no:Int) {
+                    var b = Std.parseInt(lines[1 + no * 3]);
+                    var s = shared.get(b);
+                    if (s == null) {
+                        s = { uv: new FloatVector(0, false, floats(lines[1 + b * 3].split('|')[1]), true), idx: new IntVector(0, false, ints(lines[3 + b * 3]), true) };
+                        shared.set(b, s);
+                    }
+                    var sub = new SubGeometry();
+                    sub.updateVertexData(new FloatVector(0, false, floats(lines[2 + no * 3]), true));
+                    sub.updateUVData(s.uv);
+                    sub.updateIndexData(s.idx);
                     var g = new Geometry();
-                    g.addSubGeometry(subGeometry(floats(lines[2 + no * 3]), getIdx(no)));
+                    g.addSubGeometry(sub);
                     return g;
                 }
                 if (W3.modelGeo == null) {
@@ -2165,13 +2540,15 @@ function W.createView()
                 return 'ok ' + n + ' weapons';
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
         });
+        // the hands of the shield poses (model slot 9), one row for all of them
+        createCallback('w3ShieldHands', function(text:String) { W3.hands[2] = parseHands(text); });
         createCallback('w3Body', function(id:String, team:Int, legs:Int, torso:Int, x:Float, y:Float, z:Float, dz:Float, yawLeg:Float, yawTorso:Float, pitch:Float, weapon:Int) {
             var geos = W3.modelGeo[team];
             if (geos == null) return;
             var b = W3.bodies.get(id);
             if (b == null || b.team != team) {
                 if (b != null) { W3.view.scene.removeChild(b.parts[0].m); W3.view.scene.removeChild(b.parts[1].m); }
-                b = { team: team, parts: [] };
+                b = { team: team, parts: [], shielded: false };
                 for (k in 0...2) {
                     var m = new Mesh(geoAt(team, 0), W3.modelMat[team]);
                     m.bounds = new NullBounds(true);
@@ -2182,13 +2559,21 @@ function W.createView()
             }
             var poses = [legs, torso];
             var yaws = [yawLeg, yawTorso];
+            var shielded = torso >= 1000;                         // an upper body with the shield: pose torso - 1000 of slot 9, pitch included
+            if (b.shielded != shielded) {
+                b.shielded = shielded;
+                b.parts[1].m.material = W3.modelMat[shielded ? 9 : team];
+                b.parts[1].pose = -1;
+            }
             for (k in 0...2) {
                 var part = b.parts[k];
                 if (poses[k] < 0) { part.m.visible = false; continue; }
                 part.m.visible = true;
                 var no = poses[k];                                // the pose in the file: only the one that is shown gets built
                 var pitchIndex = -1;
-                if (k == 1 && W3.modelPitchCount[team] > 0) {
+                var slot = team;
+                if (k == 1 && shielded) { slot = 9; no -= 1000; }
+                else if (k == 1 && W3.modelPitchCount[team] > 0) {
                     var pitchPose = -1;
                     if (poses[k] >= W3.modelPitchStart[team] && poses[k] < W3.modelPitchStart[team] + 28) pitchPose = poses[k] - W3.modelPitchStart[team];
                     else if (poses[k] >= 62 && poses[k] < 66) pitchPose = 28 + poses[k] - 62;
@@ -2198,10 +2583,10 @@ function W.createView()
                         no = W3.modelBase[team] + pitchIndex * W3.modelPitchPoseCount[team] + pitchPose;
                     }
                 }
-                // building a pose takes a few ms: two per frame at most, the others keep the pose they have one frame longer
-                if ((part.pose != poses[k] || part.pitchIndex != pitchIndex) && (geos[no] != null || W3.posesBuilt < 2)) {
-                    if (geos[no] == null) W3.posesBuilt++;
-                    part.m.geometry = geoAt(team, no);
+                // building a pose takes a few ms: one per frame at most, the others keep the pose they have one frame longer
+                if ((part.pose != poses[k] || part.pitchIndex != pitchIndex) && (W3.modelGeo[slot][no] != null || W3.posesBuilt < 1)) {
+                    if (W3.modelGeo[slot][no] == null) W3.posesBuilt++;
+                    part.m.geometry = geoAt(slot, no);
                     part.pose = poses[k];
                     part.pitchIndex = pitchIndex;
                 }
@@ -2213,7 +2598,9 @@ function W.createView()
             var hi = -1;
             if (tp >= 24 && tp < 52) hi = tp - 24;
             else if (tp >= 62 && tp < 66) hi = 28 + tp - 62;
-            if (weapon >= 0 && hi >= 0 && team < 2 && W3.weaponGeo != null && weapon < W3.weaponGeo.length && W3.hands != null) {
+            else if (shielded) hi = tp - 1000;
+            var hand = team == 12 ? 1 : team;                     // (12: the VIP, a CT with a body of his own)
+            if (weapon >= 0 && hi >= 0 && hand < 2 && W3.weaponGeo != null && weapon < W3.weaponGeo.length && W3.hands != null) {
                 if (b.gun == null) {
                     b.gun = new Mesh(W3.weaponGeo[weapon], W3.weaponMat);
                     b.gun.bounds = new NullBounds(true);
@@ -2221,9 +2608,9 @@ function W.createView()
                     b.gunKey = -1; b.gunWeapon = weapon;
                 }
                 var pi = b.parts[1].pitchIndex;
-                var key = hi * 64 + pi + 1;
+                var key = hi * 64 + pi + 1 + (shielded ? 100000 : 0);
                 if (b.gunKey != key) {
-                    var row = W3.hands[team].rows[pi >= 0 ? pi + 1 : 0];
+                    var row = W3.hands[shielded ? 2 : hand].rows[pi >= 0 ? pi + 1 : 0];
                     var o = hi * 12;
                     var raw = [row[o], row[o + 1], row[o + 2], 0, row[o + 3], row[o + 4], row[o + 5], 0, row[o + 6], row[o + 7], row[o + 8], 0, row[o + 9], row[o + 10], row[o + 11], 1];
                     b.gun.transform = new Matrix3D(new FloatVector(0, false, raw, true));
@@ -2269,8 +2656,13 @@ function W.createView()
                 sub.updateIndexData(new IntVector(0, false, ints(idx), true));
                 var geom = new Geometry();
                 geom.addSubGeometry(sub);
-                var mat = textured(img, true);
-                mat.colorTransform = new ColorTransform(0.9, 0.9, 0.9, 1);      // the sprites had baked shading, this has none
+                if (W3.vmMat == null) W3.vmMat = new haxe.ds.StringMap();       // (the shield's weapons share one picture)
+                var mat = W3.vmMat.get(img);
+                if (mat == null) {
+                    mat = textured(img, true);
+                    mat.colorTransform = new ColorTransform(0.9, 0.9, 0.9, 1);  // the sprites had baked shading, this has none
+                    W3.vmMat.set(img, mat);
+                }
                 var vm = new Mesh(geom, mat);
                 vm.bounds = new NullBounds(true);
                 vm.visible = false;
@@ -2365,6 +2757,35 @@ function W.createView()
             W3.gibs[mat] = { geoms: geoms, mats: mats };
             return geoms.length;
         });
+        // the props (engine/props.lua): a shape per kind, all of one picture; y is up here and the map's y is turned round
+        createCallback('w3PropMesh', function(kind:Int, v, idx) {
+            try {
+                if (W3.propGeo == null) { W3.propGeo = [null, null, null, null]; W3.propMat = textured('props', false); W3.props = new haxe.ds.IntMap(); }
+                var g = new Geometry();
+                g.addSubGeometry(subGeometry(v, idx));
+                W3.propGeo[kind] = g;
+                return 'ok';
+            } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
+        });
+        createCallback('w3Prop', function(id:Int, kind:Int, x:Float, y:Float, z:Float, yaw:Float, tilt:Float) {
+            if (W3.propGeo == null || W3.propGeo[kind] == null) return;
+            var m = W3.props.get(id);
+            if (m == null) {
+                m = new Mesh(W3.propGeo[kind], W3.propMat);
+                W3.view.scene.addChild(m);
+                W3.props.set(id, m);
+            }
+            m.geometry = W3.propGeo[kind];
+            m.x = x; m.y = z; m.z = -y;
+            m.rotationX = tilt * 57.29578;                        // tips over its edge first, then turned to where it goes (the engine turns x, y, z)
+            m.rotationY = yaw * 57.29578 + 90;
+        });
+        createCallback('w3PropHide', function(id:Int) {
+            var m = W3.props == null ? null : W3.props.get(id);
+            if (m == null) return;
+            W3.view.scene.removeChild(m);
+            W3.props.remove(id);
+        });
         createCallback('w3Gibs', function(d) {
             if (W3.gibPool == null) return;
             var n = Std.int(d.length / 9);
@@ -2430,7 +2851,7 @@ function W.createView()
             if (W3.skyFaces != null) for (m in W3.skyFaces) m.visible = on;
         });
 
-        createCallback('w3Camera', function(x:Float, y:Float, z:Float, tx:Float, ty:Float, tz:Float, fov:Float) {
+        createCallback('w3Camera', function(x:Float, y:Float, z:Float, tx:Float, ty:Float, tz:Float, fov:Float, roll:Float) {
             W3.posesBuilt = 0;                                    // (once per frame, see w3Body)
             var view = W3.view;
             W3.lens.fieldOfView = fov;
@@ -2438,6 +2859,7 @@ function W.createView()
             view.camera.y = y;
             view.camera.z = z;
             view.camera.lookAt(new Vector3D(tx, ty, tz));
+            if (roll != 0) view.camera.roll(roll);
             if (W3.skyFaces != null) for (m in W3.skyFaces) { m.x = x; m.y = y; m.z = z; }
         });
     ]==])
@@ -2500,10 +2922,10 @@ end
 function W.skyBox(on) if W.hasSkyBox then w3SkyBoxShow(on) end end         -- (hidden under water: the view is cleared to the fog colour)
 
 -- port (x, y, z) -> renderer (x, up, -y)
-function W.camera(x, y, z, yaw, pitch, zoomTan)
+function W.camera(x, y, z, yaw, pitch, zoomTan, roll)
     local cp = cos(pitch)
     local tx, ty, tz = x + cos(yaw) * cp * 100, y + sin(yaw) * cp * 100, z + sin(pitch) * 100
-    w3Camera(x, z, -y, tx, tz, -ty, math.deg(2 * math.atan(360 / FOCAL * zoomTan)))
+    w3Camera(x, z, -y, tx, tz, -ty, math.deg(2 * math.atan(360 / FOCAL * zoomTan)), roll or 0)
 end
 
 -- ===== first-person weapons as 3D models: the mesh sits at the eye, scaled down so that it fits between the lens' near plane and the walls
@@ -2511,19 +2933,32 @@ end
 -- 1/(100 * VM_STEPS) units, and the scale of the mesh turns it back into units.
 local VM_STEPS = 3
 local vmModels = {}
+-- A file with bones (the weapons with a silencer and those held with the shield, see bake_viewmodels.py) has a 3x4 matrix per bone in a row.
+local function vmSkin(e, m)
+    local row, v = {}, e.verts
+    for i = 1, #v, 4 do
+        local b, x, y, z = v[i] * 12, v[i + 1], v[i + 2], v[i + 3]
+        for r = 0, 2 do
+            local o = b + r * 3
+            row[#row + 1] = floor((m[o + 1] * x + m[o + 2] * y + m[o + 3] * z) / 10000 + m[b + 10 + r] + 0.5)
+        end
+    end
+    return row
+end
 local function vmRow(e, f)                                  -- the vertices of a baked frame, turned into numbers when it is first needed
     local row = e.rows[f]
     if type(row) == 'string' then
         local text = row
         row = {}
         for n in string.gmatch(text, '%S+') do row[#row + 1] = tonumber(n) end
+        if e.verts then row = vmSkin(e, row) end
         e.rows[f] = row
     end
     return row
 end
-local function vmPose(e, key)                               -- the vertex positions of pose `key`
+local function vmPose(e, key, map)                          -- the vertex positions of pose `key`
     local f, t = floor(key / VM_STEPS), key % VM_STEPS
-    local a, b, map, s = vmRow(e, f), vmRow(e, min(e.nf - 1, f + 1)), e.map, VM_STEPS - t
+    local a, b, s = vmRow(e, f), vmRow(e, min(e.nf - 1, f + 1)), VM_STEPS - t
     local out = {}
     for k = 1, #map do
         local o, i = map[k], k * 3
@@ -2531,38 +2966,55 @@ local function vmPose(e, key)                               -- the vertex positi
     end
     return out
 end
-local VM_SCALE, VM_KEYS, vmLoaded, vmNear = 0.5, { 'usp', 'ak47', 'm3', 'awp', 'glock18', 'deagle', 'mp5', 'm4a1', 'knife', 'hegrenade', 'flashbang', 'smokegrenade', 'p228', 'fiveseven', 'elite', 'xm1014', 'tmp', 'mac10', 'ump45', 'p90', 'galil', 'famas', 'sg552', 'aug', 'scout', 'sg550', 'g3sg1', 'm249', 'c4' }, {}, false
+local VM_SCALE, VM_KEYS, vmLoaded, vmNear = 0.5, { 'usp', 'ak47', 'm3', 'awp', 'glock18', 'deagle', 'mp5', 'm4a1', 'knife', 'hegrenade', 'flashbang', 'smokegrenade', 'p228', 'fiveseven', 'elite', 'xm1014', 'tmp', 'mac10', 'ump45', 'p90', 'galil', 'famas', 'sg552', 'aug', 'scout', 'sg550', 'g3sg1', 'm249', 'c4',
+    'shield_usp', 'shield_glock18', 'shield_deagle', 'shield_p228', 'shield_fiveseven', 'shield_knife', 'shield_hegrenade', 'shield_flashbang', 'shield_smokegrenade' }, {}, false
 function W.vmLoad(slot)                                     -- false when this weapon has no baked 3D view model
     if vmLoaded[slot] ~= nil then return vmLoaded[slot] end
     local key = VM_KEYS[slot]
     local file = 'models/weapons3d/v_' .. tostring(key) .. '.txt'
-    if not (key and checkFileExists(file) and checkFileExists('images/cstrike/generated/models/v3d_' .. key .. '.png') and type(w3VMLoad) == 'function') then
+    local image = 'cstrike/generated/models/v3d_' .. (slot > 29 and 'shield' or tostring(key))
+    if not (key and checkFileExists(file) and checkFileExists('images/' .. image .. '.png') and type(w3VMLoad) == 'function') then
         vmLoaded[slot] = false
         return false
     end
     local text, t0 = getTextFromFile(file), osClock()
     local lines = {}
     for ln in string.gmatch(text, '[^\r\n]+') do lines[#lines + 1] = ln end
-    local e = { nf = tonumber(string.match(lines[1], '(%d+)%s*$')), rows = {}, map = {}, sent = {} }
+    local _, _, _, nf, bones = string.match(lines[1], '(%d+) (%d+) (%d+) (%d+) ?(%d*)')
+    local e = { nf = tonumber(nf), rows = {}, map = {}, sent = {} }
     local uv = {}
     for at, tu, tv in string.gmatch(lines[2], '(%S+) (%S+) (%S+)') do          -- per mesh vertex: its vertex in the frames, and its texture spot
         e.map[#e.map + 1] = tonumber(at) * 3
         uv[#uv + 1] = tonumber(tu)
         uv[#uv + 1] = tonumber(tv)
     end
-    for f = 0, e.nf - 1 do e.rows[f] = lines[4 + f] end
+    local first = 4
+    if bones ~= '' then
+        first, e.verts = 5, {}
+        for n in string.gmatch(lines[4], '%S+') do e.verts[#e.verts + 1] = tonumber(n) end
+        local hidden, spot = {}, nil                        -- without its silencer: the vertices of it all in one spot
+        for n in string.gmatch(lines[first + e.nf] or '', '%d+') do spot = spot or tonumber(n) * 3 hidden[tonumber(n) * 3] = spot end
+        if spot then
+            e.off = {}
+            for k, at in ipairs(e.map) do e.off[k] = hidden[at] or at end
+        end
+    end
+    for f = 0, e.nf - 1 do e.rows[f] = lines[first + f] end
     vmModels[slot] = e
-    local r = w3VMLoad(slot, vmPose(e, 0), uv, lines[3], 'cstrike/generated/models/v3d_' .. key)
+    local r = w3VMLoad(slot, vmPose(e, 0, e.map), uv, lines[3], image)
     debugPrint('3D view model ' .. key .. ': ' .. tostring(r) .. took(t0, text))
     vmLoaded[slot] = type(r) == 'string' and string.sub(r, 1, 2) == 'ok'
     return vmLoaded[slot]
 end
 -- shiftPx: the sprites were drawn that many pixels lower (bob); the mesh is sheared by the same amount, which is what a screen offset is
-function W.vm(slot, frame, scale, shiftPx)
+-- bare: without the silencer
+function W.vm(slot, frame, scale, shiftPx, bare)
     if not vmNear then vmNear = true w3Near(VM_SCALE * 2) end   -- the sprite renderer dropped everything closer than 2 units
     local e = vmModels[slot]
     local key = floor(max(0, min(e.nf - 1, frame)) * VM_STEPS + 0.5)
-    local vertices = not e.sent[key] and vmPose(e, key) or nil
+    local map = e.map
+    if bare and e.off then map, key = e.off, key + e.nf * VM_STEPS end
+    local vertices = not e.sent[key] and vmPose(e, key % (e.nf * VM_STEPS), map) or nil
     e.sent[key] = true
     w3VM(slot, key, vertices, scale, shiftPx / FOCAL, VM_SCALE / (100 * VM_STEPS))
 end
@@ -2587,19 +3039,43 @@ W.hide = hide
 local modelsLoaded = false
 local weaponsOk = false                                     -- the p_ weapon models (models/weapons3d) are loaded
 local hostagesLoaded, hostagesOk = false, false
+local VIP_SLOT, vipModel = 12, false                        -- the VIP's model (dev-tools/bake_vip.py); a map without one never loads it
 local bombLoaded, bombModels = false, 0
 local nadeLoaded = false
 local nadeModels = {}                                       -- team slot (6 HE, 7 flash, 8 smoke) -> true when the w_ model is loaded
-local PLAYER_POSES, HOSTAGE_POSES = 66, 18            -- keyframes; dev-tools/bake_blends.py appends in-between poses after them
+local PLAYER_POSES, HOSTAGE_POSES = 66, 28            -- keyframes; dev-tools/bake_blends.py appends in-between poses after them
 local playerBlends, hostageBlends = true, true
 -- loads the 3D players, hostages, bomb and weapons once; returns an error text when the player models are missing
 local modelsError = nil
+local shieldOk = false
 -- a model file (three lines per pose: info, vertices "x y z u v", triangles) with the 13 numbers Away3D keeps per vertex written out
 local function modelText(file)
     local out = {}
     for line in string.gmatch(getTextFromFile(file) .. '\n', '([^\n]*)\n') do
         if #out > 1 and #out % 3 == 2 then line = string.gsub(line, '(%S+ %S+ %S+) (%S+ %S+)', '%1 0 1 0 1 0 0 %2 0 0') end
         out[#out + 1] = line
+    end
+    return table.concat(out, '\n')
+end
+-- the poses of a body: three lines each, "k" or "k|u v u v..." (k: the first pose with the same texture spots and triangles; its own
+-- number when it is the first), the positions, and the triangles of a first one. Poses with the same spots and counts have the same
+-- triangles, only listed in another order.
+local function poseText(file)
+    local out, first, groupOf = {}, {}, {}
+    for line in string.gmatch(getTextFromFile(file), '[^\r\n]+') do out[#out + 1] = line end
+    for i = 2, #out - 2, 3 do                               -- info ("number vertices triangles"), vertices, triangles
+        local pose, uv = (i - 2) / 3, string.gsub(out[i + 1], '%S+ %S+ %S+ (%S+ %S+)', '%1')
+        local key = (string.match(out[i], '%d+ (.*)') or '') .. '|' .. uv
+        out[i + 1] = string.gsub(out[i + 1], '(%S+ %S+ %S+) %S+ %S+', '%1')
+        groupOf[pose] = first[key] or pose
+        if first[key] then
+            out[i], out[i + 2] = tostring(first[key]), '-'
+        else
+            first[key] = pose
+            out[i] = pose .. '|' .. uv
+            local same = tonumber(string.match(out[i + 2], '^=(%d+)'))        -- "=k": the triangles of pose k
+            if same then out[i + 2] = out[4 + groupOf[same] * 3] end
+        end
     end
     return table.concat(out, '\n')
 end
@@ -2613,7 +3089,7 @@ local function loadModels()
     end
     do
         for team, key in pairs({ [0] = 't', [1] = 'ct' }) do
-            local text, t0 = modelText('models/players3d/' .. key .. '.txt'), osClock()
+            local text, t0 = poseText('models/players3d/' .. key .. '.txt'), osClock()
             local r = w3ModelsLoad(team, text, 'cstrike/generated/models/' .. key)
             debugPrint('3D models ' .. key .. ': ' .. tostring(r) .. took(t0, text))
             if type(r) ~= 'string' or string.sub(r, 1, 2) ~= 'ok' then modelsError = 'could not load 3D models: ' .. tostring(r) return modelsError end
@@ -2626,13 +3102,26 @@ local function loadModels()
             debugPrint('3D weapons: ' .. tostring(r) .. took(t0))
             weaponsOk = type(r) == 'string' and string.sub(r, 1, 2) == 'ok'
         end
+        if weaponsOk and checkFileExists('models/players3d/ct_shield.txt') and checkFileExists('models/weapons3d/hands_shield.txt') then
+            local text, t0 = poseText('models/players3d/ct_shield.txt'), osClock()
+            local r = w3ModelsLoad(9, text, 'cstrike/generated/models/ct_shield')
+            debugPrint('3D models ct_shield: ' .. tostring(r) .. took(t0, text))
+            shieldOk = type(r) == 'string' and string.sub(r, 1, 2) == 'ok'
+            if shieldOk then w3ShieldHands(getTextFromFile('models/weapons3d/hands_shield.txt')) end
+        end
+    end
+    if W.mode == 'vip' and checkFileExists('models/players3d/vip.txt') then     -- the VIP's own body, only where there is one
+        local text, t0 = poseText('models/players3d/vip.txt'), osClock()
+        local r = w3ModelsLoad(VIP_SLOT, text, 'cstrike/generated/models/vip')
+        debugPrint('3D models vip: ' .. tostring(r) .. took(t0, text))
+        vipModel = type(r) == 'string' and string.sub(r, 1, 2) == 'ok'
     end
     if not hostagesLoaded then                              -- the hostage skins (teams 2 and 3), optional
         hostagesLoaded = true
         for skin = 0, 1 do
             local key = 'h' .. skin
             if checkFileExists('models/players3d/' .. key .. '.txt') then
-                local text, t0 = modelText('models/players3d/' .. key .. '.txt'), osClock()
+                local text, t0 = poseText('models/players3d/' .. key .. '.txt'), osClock()
                 local r = w3ModelsLoad(2 + skin, text, 'cstrike/generated/models/' .. key)
                 debugPrint('3D models ' .. key .. ': ' .. tostring(r) .. took(t0, text))
                 if type(r) == 'string' and string.sub(r, 1, 2) == 'ok' then
@@ -2646,7 +3135,7 @@ local function loadModels()
         bombLoaded = true
         for slot, key in pairs({ [4] = 'c4', [5] = 'pack' }) do
             if checkFileExists('models/players3d/' .. key .. '.txt') then
-                local text, t0 = modelText('models/players3d/' .. key .. '.txt'), osClock()
+                local text, t0 = poseText('models/players3d/' .. key .. '.txt'), osClock()
                 local r = w3ModelsLoad(slot, text, 'cstrike/generated/models/' .. key)
                 debugPrint('3D models ' .. key .. ': ' .. tostring(r) .. took(t0, text))
                 if type(r) == 'string' and string.sub(r, 1, 2) == 'ok' then bombModels = (bombModels or 0) + 1 end
@@ -2657,7 +3146,7 @@ local function loadModels()
         nadeLoaded = true
         for slot, key in pairs({ [6] = 'he', [7] = 'flash', [8] = 'smoke' }) do
             if checkFileExists('models/players3d/' .. key .. '.txt') then
-                local text, t0 = modelText('models/players3d/' .. key .. '.txt'), osClock()
+                local text, t0 = poseText('models/players3d/' .. key .. '.txt'), osClock()
                 local r = w3ModelsLoad(slot, text, 'cstrike/generated/models/' .. key)
                 debugPrint('3D models ' .. key .. ': ' .. tostring(r) .. took(t0, text))
                 if type(r) == 'string' and string.sub(r, 1, 2) == 'ok' then nadeModels[slot] = true end
@@ -2669,17 +3158,19 @@ end
 
 -- true when the in-between poses are in the model files (script.lua then asks for them)
 function W.blends() return not loadModels() and playerBlends end
+function W.shields() return not loadModels() and shieldOk end       -- are the upper bodies with the shield there?
 function W.hostageBlends() return not loadModels() and hostagesOk and hostageBlends end
 
--- weapon: zero-based index into the 28 visible p_ weapon models
+-- weapon: zero-based index into the p_ weapon models (after those of VM_KEYS: 29 USP and 30 M4A1 without silencer, 31 the shield on the ground)
 local bodyShown = {}              -- slot -> whether its body is on screen; hiding one that is hidden already is a call for nothing
-function W.soldier(slot, team, legs, torso, aimYaw, legYaw, dz, x, y, z, camX, camY, pitch, weapon)
+function W.soldier(slot, team, legs, torso, aimYaw, legYaw, dz, x, y, z, camX, camY, pitch, weapon, vip)
     if loadModels() then return end
+    if vip and vipModel then team = VIP_SLOT end
     bodyShown[slot] = true
     w3Body('P' .. slot, team, legs, torso, x, y, z, dz, legYaw, aimYaw, pitch or 0, (weaponsOk and weapon) or -1)
 end
 
--- a hostage is only ever a 3D model (poses 0-5 crouching, 6-9 standing, 10-17 walking). Returns false when the models are not there.
+-- a hostage is only ever a 3D model (poses 0-5 crouching, 6-9 standing, 10-17 walking, 18-23 dying, 24-27 flinching). Returns false when the models are not there.
 function W.hostage(slot, skin, pose, yaw, x, y, z)
     if loadModels() or not hostagesOk then return false end
     bodyShown[slot] = true
@@ -2861,7 +3352,16 @@ function W.smoke(slot, sm, now, camX, camY)
             if i > 0 then x, y = x + rnd(-100, 100), y + rnd(-100, 100) end
             local vx, vy = math.random(-5, 5), math.random(-5, 5)
             local hit = trace(0, x, y, z, x + vx * 30, y + vy * 30, z)
-            p[#p + 1] = x p[#p + 1] = z p[#p + 1] = -y p[#p + 1] = vx p[#p + 1] = -vy p[#p + 1] = hit.fraction * 30
+            local stop, bx, by, back = hit.fraction * 30, 0, 0, 0
+            if stop < 30 and not hit.startsolid then                              -- (FTENT_COLLIDEWORLD: off the wall without losing speed)
+                local d = 2 * (vx * hit.nx + vy * hit.ny)
+                bx, by = vx - d * hit.nx, vy - d * hit.ny
+                local hx, hy = hit.x + hit.nx, hit.y + hit.ny
+                hit = trace(0, hx, hy, z, hx + bx * 30, hy + by * 30, z)
+                back = hit.startsolid and 0 or hit.fraction * 30                  -- shortcut: it stays at a second wall, add bounces if somebody sees it
+            end
+            p[#p + 1] = x p[#p + 1] = z p[#p + 1] = -y p[#p + 1] = vx p[#p + 1] = -vy p[#p + 1] = stop
+            p[#p + 1] = bx p[#p + 1] = -by p[#p + 1] = back
         end
         w3Smoke(slot, FX_BLEND, f[1], f[2], f[3], f[4], p)
     end
@@ -2870,7 +3370,7 @@ function W.smoke(slot, sm, now, camX, camY)
         local s = sm.trail[i]
         if s then
             local age = now - s.t
-            sprite('S' .. slot .. '_' .. i, 'black_smoke1', floor(age * 25) + 1, s.x + cos(s.a) * 11 * age, s.y + sin(s.a) * 11 * age,
+            sprite('S' .. slot .. '_' .. i, 'black_smoke' .. min(s.pic or 1, 3), floor(age * 25) + 1, s.x + cos(s.a) * 11 * age, s.y + sin(s.a) * 11 * age,
                    s.z + 21 * max(0, age - 0.28) ^ 2, 1, camX, camY, 0.36)
         end
     end

@@ -25372,3 +25372,11 @@
 2960 5280 0.0435606
 @mode
 hostage
+@logic
+broken 3 n_chicken2kill
+broken 4 n_operaWav
+broken 5 n_chicken1kill
+sound n_operaWav 2768 368 174 10 100 8 ambience/Opera
+sound n_chicken1kill 1944 3224 -128 10 100 36 misc/killChicken
+sound n_chicken2kill 2784 2752 -128 10 100 36 misc/killChicken
+@rooms

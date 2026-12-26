@@ -8,7 +8,7 @@ WTR = { have = {}, AIRTIME = 12 }
 function WTR.play(path, s, volume)
     if WTR.have[path] == nil then WTR.have[path] = checkFileExists('sounds/' .. path .. '.ogg') and true or false end
     if not WTR.have[path] then return end
-    if s == me then playCsSound(path, volume) else playAt(path, s.x, s.y, 900) end
+    if s == me then playCsSound(path, volume) else playAt(path, s.x, s.y, 1250, volume, nil, s.jumpZ) end
 end
 
 function WTR.sound(s, kind)                                 -- BSP.sound: entering or leaving the water, and a stroke while swimming up

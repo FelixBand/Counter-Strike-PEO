@@ -30800,3 +30800,82 @@
 3024 3552 0.0647523
 @mode
 hostage
+@logic
+trigger 2192 1600 -144 2200 1664 -80 0 4 0 n_dd1 Seems_to_be_locked.
+sound n_dd1 2184 1632 -96 6 100 34 buttons/latchlocked2
+trigger 2192 1968 -176 2200 2032 -112 0 4 0 n_dd2 Seems_to_be_locked.
+sound n_dd2 2184 2000 -128 6 100 34 buttons/latchlocked2
+sound n_dd3 2072 1792 -96 6 100 34 buttons/latchlocked1
+trigger 2056 1760 -144 2064 1824 -80 0 4 0 n_dd3 Seems_to_be_locked.
+trigger 2544 2008 -432 2608 2016 -368 0 4 0 n_dd4 Seems_to_be_locked.
+sound n_dd4 2576 2024 -384 6 100 34 buttons/latchlocked2
+sound n_dd5 2128 2024 -384 6 100 34 buttons/latchlocked2
+trigger 2096 2008 -432 2160 2016 -368 0 4 0 n_dd5 Seems_to_be_locked.
+trigger 2544 2400 -432 2552 2464 -368 0 4 0 n_dd7 Seems_to_be_locked.
+sound n_dd7 2536 2432 -384 6 100 34 buttons/latchlocked1
+trigger 3008 712 -432 3016 760 -368 0 4 0 n_dd8 Seems_to_be_locked.
+sound n_dd8 3000 736 -384 6 100 34 buttons/latchlocked1
+sound n_dd9 536 1392 -336 6 100 34 buttons/latchlocked1
+trigger 520 1368 -384 528 1416 -320 0 4 0 n_dd9 Seems_to_be_locked.
+sound n_dd10 216 1904 -304 6 100 34 buttons/latchlocked1
+trigger 200 1872 -352 208 1936 -288 0 4 0 n_dd10 Seems_to_be_locked.
+sound n_dd11 216 2544 -304 6 100 34 buttons/latchlocked2
+trigger 200 2512 -352 208 2576 -288 0 4 0 n_dd11 Seems_to_be_locked.
+trigger 336 2320 -352 344 2384 -288 0 4 0 n_dd12 Seems_to_be_locked.
+sound n_dd12 328 2352 -304 6 100 34 buttons/latchlocked1
+sound n_dd13 368 2600 -576 6 100 34 buttons/latchlocked2
+trigger 344 2584 -624 392 2592 -560 0 4 0 n_dd13 Seems_to_be_locked.
+trigger 2288 2144 -432 2352 2152 -368 0 4 0 n_dd14 Seems_to_be_locked.
+sound n_dd14 2320 2136 -384 6 100 34 buttons/latchlocked1
+relay n_ambience3 11 n_amb3d
+relay n_ambience3 6.5 n_amb3a
+relay n_ambience3 8 n_amb3b
+relay n_ambience3 5 n_amb3d
+relay n_ambience3 4 n_amb3c
+relay n_ambience3 2.5 n_amb3b
+relay n_ambience3 1 n_amb3a
+relay n_ambience2 15 n_amb1c
+relay n_ambience2 13 n_amb2b
+relay n_ambience2 10 n_amb2a
+relay n_ambience2 1 n_amb2d
+relay n_ambience2 7 n_amb2b
+relay n_ambience2 8 n_amb2c
+relay n_ambience2 4 n_amb2a
+relay n_ambience1 0.1 n_amb1f
+relay n_ambience1 14 n_amb1e
+relay n_ambience1 12 n_amb1d
+relay n_ambience1 7 n_amb1c
+relay n_ambience1 9 n_amb1b
+relay n_ambience1 3 n_amb1a
+sound n_amb1a 496 1040 -120 6 100 40 ambience/car1
+sound n_amb1b 368 864 -168 4 100 40 ambience/car1
+sound n_amb1c 496 928 -168 5 100 40 ambience/car2
+sound n_amb1d 496 672 -120 5 100 40 ambience/car1
+sound n_amb1e 496 800 -120 4 100 40 ambience/car2
+trigger 576 688 -464 1056 1040 -392 0 120 1 n_ambience1 -
+sound n_amb1f 1280 928 -136 10 100 40 ambience/copter
+sound n_amb2c 984 3312 -104 6 100 40 ambience/dog3
+sound n_amb2b 744 3200 -344 3 100 40 ambience/dog2
+sound n_amb1f 840 2912 -304 10 100 40 ambience/copter
+sound n_amb2a 840 2688 -280 6 100 40 ambience/dog1
+sound n_amb2d 216 2544 -184 1 100 40 ambience/alarm1
+trigger 336 736 -456 2272 2624 -288 0 200 3 n_ambience2 -
+sound n_amb2d 2912 952 -48 2 100 40 ambience/alarm1
+sound n_amb2b 2720 744 -192 3 100 40 ambience/dog2
+sound n_amb1f 2384 1032 192 10 100 40 ambience/copter
+sound n_amb2c 2320 760 128 6 100 40 ambience/dog3
+sound n_amb2a 2128 1128 -48 8 100 40 ambience/dog1
+sound n_amb3d 2872 2184 -232 3 100 40 ambience/dog3
+sound n_amb3a 2712 1704 -392 4 100 40 ambience/cat1
+sound n_amb3c 2952 1704 -72 5 100 40 ambience/dog2
+trigger 2816 1336 -464 2912 1544 -392 0 200 3 n_ambience3 -
+sound n_amb1f 1200 2208 -96 10 100 40 ambience/copter
+sound n_amb2b 1456 2416 -72 3 100 40 ambience/dog2
+sound n_amb3b 2144 2336 -280 2 100 40 ambience/dog4
+sound n_amb2b 2528 2672 -72 3 100 40 ambience/dog2
+sound n_amb1d 752 2976 -216 5 100 40 ambience/car1
+sound n_amb1e 752 3040 -216 4 100 40 ambience/car2
+sound n_amb1b 752 3104 -216 3 100 40 ambience/car1
+sound n_amb1c 752 3168 -216 8 100 40 ambience/car2
+sound n_amb1a 752 3280 -216 6 100 40 ambience/car1
+@rooms

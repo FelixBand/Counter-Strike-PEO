@@ -5,13 +5,15 @@ function hurt(s, amount, armorMod, zone, killerSid, wIdx)
     if game.phase ~= PH_LIVE and not (bomb.exploded and wIdx == 0) then return end   -- (the C4 goes off as the round ends)
     -- warm-up is free-roam: hits cannot damage players before the round starts.
     if s == me and CHEATS.god then return end
+    if TR then amount = TR.scale(s, amount, killerSid, wIdx) end                     -- a teammate's bullet
     local headshot = zone == 'head'
     local helmetSaved, armored = false, false
     local raw = amount
     -- CBasePlayer::TakeDamage / IsArmored: the vest covers chest, stomach and arms, the head only with a helmet, the legs never
     if s.armor > 0 and zone ~= 'legs' and (zone ~= 'head' or s.helmet) then
         helmetSaved, armored = headshot, true
-        local through = amount * 0.5 * armorMod
+        local through = amount * (0.5 * armorMod + (flagOn(s, FLAG.shield) and 0.2 or 0))      -- (flShieldRatio)
+        if VIP and VIP.is(s) then through = through * 0.5 end
         local cost = (amount - through) * 0.5
         if cost > s.armor then through, s.armor = amount - s.armor * 2, 0
         else s.armor = s.armor - floor(cost) end
@@ -28,7 +30,7 @@ end
 
 -- the first body part of a player a straight line meets: the zone, or nil. grow: how much thicker than a line it is
 local function zoneAt(target, z, lateral2, grow)
-    for _, zone in ipairs(target.duck and ZONES_DUCK or ZONES_STAND) do
+    for _, zone in ipairs((target.duck or target.kneels) and ZONES_DUCK or ZONES_STAND) do
         local reach = zone[3] + grow
         if z >= zone[1] - grow and z < zone[2] + grow and lateral2 < reach * reach then return zone end
     end
@@ -38,7 +40,7 @@ local KNIFE_BODY = { 0, 0, 0, 1.0, 'chest' }
 -- one bullet from (x, y, eyeZ): damages the targets this client is responsible for. Returns whether it hit anything within its range.
 -- CBaseEntity::FireBullets3: a bullet with penetrations left goes on behind a player or a thin wall, slower and with less range.
 function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage, damageOverride, rangeMod)
-    local w = weapons[wIdx]
+    local w = gunOf(ships[owner], wIdx)
     local knife = w.kind == 'knife'
     local damage = damageOverride or w.damage
     local dx, dy, slope = cos(ang), sin(ang), tan(pitch)
@@ -53,14 +55,15 @@ function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage, damage
     local claim = online and canDamage and shooter and not shooter.isBot
     local mine = me and owner == me.sid
     local first, met, finish = nil, false, 0
+    local power, after = bullet and bullet[1] or 0, 0.5         -- what is left of the penetration, and of the damage behind the next wall
 
     while true do
         local sx, sy, sz = x + dx * from, y + dy * from, eyeZ + slope * from
         -- a breakable (grate, glass, crate) in the way takes the bullet's damage, and the bullet goes on once it breaks
-        local hitDistance = BSP.shoot and BSP.shoot(sx, sy, sz, dx, dy, slope, left, canDamage and damage or 0)
-            or BSP.bulletDistance(sx, sy, sz, dx, dy, slope, left)
+        local hitDistance, wall = BSP.shoot(sx, sy, sz, dx, dy, slope, left, canDamage and damage or 0)
+        local mat = wall and not knife and MAT.hit(wall)          -- (now: the traces below use the same tables again)
         met = met or hitDistance < left
-        local hit, hitZone
+        local hit, hitZone, shield
         local reach = hitDistance + grow                        -- (a knife reaches the skin, we measure to the middle of the body)
         for _, target in ipairs(order) do
             if target.alive and canHurt(team, owner, target) then
@@ -70,26 +73,60 @@ function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage, damage
                     local z, lateral2 = sz + along * slope - target.jumpZ, toX * toX + toY * toY - along * along
                     local zone = zoneAt(target, z, lateral2, 0)
                     if not zone and grow > 0 and zoneAt(target, z, lateral2, grow) then zone = KNIFE_BODY end
-                    if zone then hit, hitDistance, reach, hitZone = target, along, along, zone end
+                    if zone then hit, hitDistance, reach, hitZone, shield = target, along, along, zone, nil end
+                end
+                local plate = SHIELD.blocks(target, sx, sy, sz, dx, dy, slope)
+                if plate and plate < reach then hit, hitDistance, reach, hitZone, shield = nil, plate, plate, nil, target end
+            end
+        end
+        for i = 1, #hosts do                                    -- the hostages: anybody can hit them, and it costs him
+            local h = hosts[i]
+            if h.state < 2 then
+                local toX, toY = h.x - sx, h.y - sy
+                local along = toX * dx + toY * dy
+                if along > 0 and along < reach then
+                    h.kneels = h.state == 0 and clock >= h.fleeUntil
+                    local z, lateral2 = sz + along * slope - h.jumpZ, toX * toX + toY * toY - along * along
+                    local zone = zoneAt(h, z, lateral2, 0)
+                    if not zone and grow > 0 and zoneAt(h, z, lateral2, grow) then zone = KNIFE_BODY end
+                    if zone then hit, hitDistance, reach, hitZone, shield = h, along, along, zone, nil end
                 end
             end
         end
         if w.sp ~= 'shotgun' and not knife then damage = damage * (rangeMod or w.rangeMod) ^ (hitDistance / 500) end
 
+        if shield then                                          -- stopped by a tactical shield: no harm done, and it goes no further
+            met, finish = true, from + hitDistance
+            SHIELD.hit(shield, damage, knife)
+            break
+        end
+        if hit then
+            power, after = 42, 0.75
+        elseif mat then
+            local p = MAT.PEN[mat]
+            if p then power, after = floor(power * p[1]), p[2] or after end
+            MAT.impact(wall, mat)
+            GM.call('impact', wall, mat, wIdx, dx, dy, slope)
+        end
         if hit then
             met = true
             first = first or hitZone
             if not knife then SFX.hit(hit, hitZone[5], sx, sy) end
-            if canDamage and (claim and mine or not claim and (hit.isLocal or (hit.isBot and isBotAuthority()))) then
+            GM.call('bulletHit', hit, hitZone[5], damage * hitZone[4], sx + dx * hitDistance, sy + dy * hitDistance, sz + slope * hitDistance, dx, dy, slope)
+            local captive = hit.fleeUntil ~= nil                -- a hostage; the shooter's side answers for him, not his own
+            if canDamage and (claim and mine or not claim and (captive and isBotAuthority() or hit.isLocal or (hit.isBot and isBotAuthority()))) then
                 local amount = damage
                 if w.sp == 'shotgun' then amount = damage * max(0, 1 - hitDistance / w.range)
                 elseif wIdx == W_STAB and cos(ang - hit.ang) > 0.8 then amount = damage * 3 end        -- a stab in the back
                 amount = amount * hitZone[4]
+                if captive then HOST.hit(hit, amount, owner)
+                else
                 if mine then ACH.hit(hit, amount) end
                 if claim and not (hit.isLocal or (hit.isBot and isBotAuthority())) then
                     net(string.format('T|%s|%d|%.2f|%s', hit.sid, wIdx, amount, hitZone[5]))   -- T: "I hit you" (the target applies it)
                 else
                     hurt(hit, amount, w.armorMod, hitZone[5], owner, wIdx)
+                end
                 end
             end
         end
@@ -97,16 +134,18 @@ function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage, damage
         finish = from + hitDistance
         pen = pen - 1
         if pen <= 0 or hitDistance > bullet[2] or (not hit and hitDistance >= left) then break end
-        left = (left - hitDistance) * (hit and 0.75 or 0.5)
-        damage = damage * (hit and 0.75 or 0.5)
-        -- shortcut: every wall counts as concrete (a quarter of the power), use the texture's material once world.txt has it
-        from = finish + (hit and 42 or bullet[1] * 0.25) * flat
-        if left <= 0 or BSP.pointContents(x + dx * from, y + dy * from, eyeZ + slope * from) == -2 then break end   -- too thick
+        left = (left - hitDistance) * 0.5
+        damage = damage * after
+        from = finish + power * flat
+        if left <= 0 or power <= 0 or BSP.pointContents(x + dx * from, y + dy * from, eyeZ + slope * from) == -2 then break end   -- too thick
     end
 
     if knife then
         if first then playAt('cstrike/weapons/knife_hit' .. getRandomInt(1, 4), x, y, 1500)
-        elseif met then playAt('cstrike/weapons/knife_hitwall1', x, y, 1500) end
+        elseif met then
+            playAt('cstrike/weapons/knife_hitwall1', x, y, 1500)
+            GM.call('knifeWall', x, y, eyeZ, dx, dy, slope, finish)
+        end
     else
         if canDamage and mine then ST.bullet(first and first[5] or nil) end
         spawnTracer(x + dx * 24, y + dy * 24, eyeZ + 24 * slope - 5, x + dx * finish, y + dy * finish, eyeZ + finish * slope)
@@ -119,7 +158,8 @@ function fireShot(sid, team, wIdx, x, y, eyeZ, ang, pitch, spread, seed, damageO
     if sends() and isBotAuthority() and ships[sid] and ships[sid].isBot then
         net(string.format('Q|%s|%d|%d|%d|%d|%.4f|%d|%.4f|%.4f|%d|%d', sid, team, wIdx, floor(x), floor(y), ang, seed, pitch, spread, floor(eyeZ), damageOverride or 0))
     end
-    aiNoise(x, y, eyeZ - EYE_STAND, weapons[wIdx].noise or 2000, team, 'shot')
+    aiNoise(x, y, eyeZ - EYE_STAND, gunOf(ships[sid], wIdx).noise or 2000, team, 'shot')
+    GM.call('shot', sid, wIdx, x, y, eyeZ, ang, pitch)
     local met = false
     for i = 1, weapons[wIdx].pellets do
         local sx = (seededRand(seed, i * 4) + seededRand(seed, i * 4 + 1)) * 0.5 * spread
@@ -191,7 +231,7 @@ function firePrimaryRound(w, a, burstContinuation)
     end
     a.lastFire = clock
     if not burstContinuation then
-        local action = (a.clip == 0 and VIEW_DATA[viewOf(me.weapon)].clips.shootlast) and 'shootlast' or 'shoot'
+        local action = (a.clip == 0 and clipOf(me, 'shootlast')) and 'shootlast' or 'shoot'
         if w.burst and a.burstMode and a.clip > 0 and w.burstAnims then
             a.burstIndex = 1
             action = w.burstAnims[1] or action
@@ -204,7 +244,7 @@ function firePrimaryRound(w, a, burstContinuation)
         V.nextAttack = clock + ((w.scopedCycle and V.zoom > 0) and w.scopedCycle or
             (w.dual and (a.dualSide and w.cycleLeft or w.cycleRight) or w.cycle))
     elseif w.burst and w.burstAnims then
-        local action = (a.clip == 0 and VIEW_DATA[viewOf(me.weapon)].clips.shootlast) and 'shootlast' or w.burstAnims[a.burstIndex or 1]
+        local action = (a.clip == 0 and clipOf(me, 'shootlast')) and 'shootlast' or w.burstAnims[a.burstIndex or 1]
         if action then setAnimation(action) end
     end
     V.flashUntil = clock + 0.05
@@ -213,7 +253,7 @@ function firePrimaryRound(w, a, burstContinuation)
     local shotDamage = burst and not burstContinuation and w.burstDamage or w.damage
     ACH.fired(me.weapon)
     fireShot(me.sid, me.team, me.weapon, me.x, me.y, eyeZ, yaw, pitch, spread, seed, shotDamage, burst and w.burstRangeMod or nil)
-    playCsSound(w.sound)
+    playCsSound(gunSound(w))
     net(string.format('F|%d|%d|%d|%.4f|%d|%d|%.4f|%.4f|%d|%d', me.weapon, floor(me.x), floor(me.y), yaw, floor(nowMs()), seed,
         pitch, spread, floor(eyeZ), shotDamage))
 
@@ -238,7 +278,7 @@ function firePrimaryRound(w, a, burstContinuation)
 end
 
 function primaryAttack()
-    local w, a = weapons[me.weapon], ammo[me.weapon]
+    local w, a = gunOf(me, me.weapon), ammo[me.weapon]
     if w.kind then return end
     if clock < V.nextAttack then return end
     if isReloading() then
@@ -261,7 +301,7 @@ function primaryAttack()
 end
 
 function updateBurstFire()
-    local w, a = weapons[me.weapon], ammo[me.weapon]
+    local w, a = gunOf(me, me.weapon), ammo[me.weapon]
     if not (w and w.burst and a and (a.burstLeft or 0) > 0 and clock >= (a.burstNext or math.huge)) then return end
     if a.clip <= 0 then a.burstLeft = 0 return end
     a.burstIndex = (a.burstIndex or 1) + 1
@@ -316,17 +356,17 @@ function plantBomb(x, y, z)
     setBombCarrier(nil)                                       -- the planter's C4 is used up (and he switches to his best weapon)
     bomb.dropped = nil
     bomb.planted, bomb.defused, bomb.x, bomb.y, bomb.plantMs, bomb.freqInt = true, false, x, y, nowMs(), nil
-    pushFeed('THE BOMB HAS BEEN PLANTED')
+    centerMsg('The bomb has been planted!')
     aiNoise(x, y, z or 0, 1800, 0, 'plant')
     playCsSound('cstrike/weapons/c4_plant')
     SFX.bombPlanted()
 end
 
-function defuseBomb()
+function defuseBomb(sid)
     if not bomb.planted or bomb.defused then return end
-    bomb.defused = true
+    bomb.defused, bomb.defuser = true, sid
     if CH then CH.bombDefused(AI.bombLeft()) end
-    pushFeed('THE BOMB HAS BEEN DEFUSED')
+    centerMsg('The bomb has been defused!')
     playCsSound('cstrike/weapons/c4_disarmed')
     SFX.bombDefused()
 end
@@ -339,7 +379,7 @@ end
 
 function botDefuse(b)
     if not bomb.planted or bomb.defused then return end
-    defuseBomb()
+    defuseBomb(b.sid)
     b.kills = b.kills + 3
-    net('D|1')
+    net('D|' .. b.sid)
 end

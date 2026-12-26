@@ -199,7 +199,7 @@ def _map_add(args, mod):
 # ======================================================== window ===================================================================
 # what a map can be used for: (value, text in the window). 'gamemode' means "another gamemode": its id goes in the box next to it.
 USE_CHOICES = [('auto', 'Automatic (from what the map contains)'), ('bomb', 'Counter-Strike: bomb defusal'), ('hostage', 'Counter-Strike: hostage rescue'),
-               ('vip', 'Counter-Strike: VIP assassination'), ('elim', 'Counter-Strike: team elimination'), ('sandbox', 'Sandbox (free play, no rounds)'),
+               ('vip', 'Counter-Strike: VIP assassination'), ('escape', 'Counter-Strike: escape'), ('elim', 'Counter-Strike: team elimination'), ('sandbox', 'Sandbox (free play, no rounds)'),
                ('gamemode', 'Another gamemode (an addon brings it)…')]
 
 
@@ -613,7 +613,7 @@ def gui(run=True):
         def use_help(v):
             return {'auto': 'It plays as that. A map with none of Counter-Strike\'s objectives and spawns becomes a sandbox.',
                     'bomb': 'Terrorists plant, Counter-Terrorists defuse.', 'hostage': 'Counter-Terrorists rescue the hostages.',
-                    'vip': 'Assassination: protect or kill the VIP.', 'elim': 'Rounds are won by killing the other team (no objective).',
+                    'vip': 'Assassination: protect or kill the VIP.', 'escape': 'Escape: the terrorists have to get out.', 'elim': 'Rounds are won by killing the other team (no objective).',
                     'sandbox': 'No rounds, no score: respawn, free buying and a pile of commands (/help).',
                     'gamemode': 'The id of a gamemode folder (gamemodes/<id>/) that your addon brings along.'}.get(v, '')
 

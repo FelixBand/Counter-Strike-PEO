@@ -66227,3 +66227,31 @@ B 1292 2672 -40 1772 3040 24
 4540 4575 0.0502732
 @mode
 bomb
+@rooms
+@logic
+break n_glass 2
+break n_glass 3
+break n_glass 4
+break n_glass 5
+break n_glass 6
+break n_glass 7
+break n_glass 8
+break n_glass 9
+break n_glass 10
+break n_pot 14
+break n_pot 15
+break n_pot 16
+break n_pot 17
+break n_pot 26
+break n_pot 27
+break n_pot 28
+break n_pot 29
+break n_pot 30
+break n_pot 31
+break n_pot 32
+break n_pot 33
+break n_pot 34
+break n_pot 35
+break n_glass 36
+bomb 3452 1592 0 3820 1984 64 n_pot
+bomb 1292 2672 -40 1772 3040 24 n_glass

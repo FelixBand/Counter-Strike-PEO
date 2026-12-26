@@ -37,8 +37,10 @@ end
 -- thrower's team too, with the damage falling off to nothing at the edge.
 function worldExplosion(x, y, z, magnitude)
     local radius = magnitude * 3.5                               -- RadiusDamage(pev, pev, magnitude): radius = damage * 3.5
+    GM.call('explosion', x, y, z, 1)
     aiNoise(x, y, z, 1500, -1, 'nade')
     playAt('cstrike/weapons/hegrenade-1', x, y, 6000)
+    nades[#nades + 1] = { kind = W_HE, dead = true, x = x, y = y, z = z, boomAt = clock, boomUntil = clock + 1.6 }      -- the fireball
     if game.phase == PH_LIVE then
         for _, t in ipairs(order) do
             if t.alive and (t.isLocal or (t.isBot and isBotAuthority())) and t.x > -400 then
@@ -57,6 +59,7 @@ function explodeNade(n)
     n.dead = true
     local x, y, z = n.x, n.y, n.z + 2
     if n.kind == W_HE then aiNoise(x, y, z, 1500, n.team, 'nade') end
+    if n.kind ~= W_SMOKE then GM.call('explosion', x, y, z, n.kind == W_HE and 1 or 0) end
     if n.kind == W_HE then
         playAt('cstrike/weapons/hegrenade-1', x, y, 6000)
         n.boomAt, n.boomUntil = clock, clock + 1.6                 -- the fireball (zerogxplode, 15 frames at 15 fps) and the steam after it
@@ -69,6 +72,10 @@ function explodeNade(n)
                         hurt(t, max(1, 100 * (1 - d / 350)), 1.0, 'chest', n.owner, W_HE)
                     end
                 end
+            end
+            for _, h in ipairs(hosts) do
+                local d = sqrt((h.x - x) ^ 2 + (h.y - y) ^ 2 + (h.jumpZ + 30 - z) ^ 2)
+                if h.state < 2 and d < 350 and BSP.los(x, y, z + 6, h.x, h.y, h.jumpZ + 36) then HOST.hit(h, 100 * (1 - d / 350), n.owner, true) end
             end
             if me and me.alive and sqrt((me.x - x) ^ 2 + (me.y - y) ^ 2) < 500 then V.punchUp = V.punchUp + 4 V.dmg = max(V.dmg, 0.3) end
         end
@@ -152,7 +159,7 @@ function updateNades(dt)
         if clock > sm.untilT then table.remove(smokes, i)
         elseif sm.trails < 22 and clock - sm.born > 0.1 + sm.trails then             -- SG_Smoke: a small dark puff every second
             sm.trails = sm.trails + 1
-            sm.trail[sm.trails % 2 + 1] = { x = sm.nade.x, y = sm.nade.y, z = sm.nade.z, t = clock, a = sm.trails * PI / 6 }
+            sm.trail[sm.trails % 2 + 1] = { x = sm.nade.x, y = sm.nade.y, z = sm.nade.z, t = clock, a = sm.trails * PI / 6, pic = math.random(4) }
         end
     end
 end

@@ -14,11 +14,11 @@ SB = {
 }
 
 -- ===== console variables =====
--- CV[name] = { get = fn, set = fn(v), def = value, server = true (host-only, shared with everyone in the room), help = 'text' }
-CV, CV_ORDER = {}, {}
+-- SBCV[name] = { get = fn, set = fn(v), def = value, server = true (host-only, shared with everyone in the room), help = 'text' }
+SBCV, SBCV_ORDER = {}, {}
 local function add(name, def, server, help, get, set)
-    CV[name] = { name = name, def = def, server = server, help = help, get = get, set = set }
-    CV_ORDER[#CV_ORDER + 1] = name
+    SBCV[name] = { name = name, def = def, server = server, help = help, get = get, set = set }
+    SBCV_ORDER[#SBCV_ORDER + 1] = name
 end
 local function field(name, t, key, def, lo, hi, help)         -- a number kept in a table
     add(name, def, true, help, function() return t[key] end, function(v) t[key] = max(lo, min(hi, v)) end)
@@ -58,8 +58,8 @@ add('cl_showpos', 0, false, 'show position and speed (0)', function() return V.s
 
 function cvarServerList()                                 -- 'name=value,name=value' of every shared setting
     local out = {}
-    for _, name in ipairs(CV_ORDER) do
-        local c = CV[name]
+    for _, name in ipairs(SBCV_ORDER) do
+        local c = SBCV[name]
         if c.server then out[#out + 1] = name .. '=' .. string.format('%.5g', c.get()) end
     end
     return table.concat(out, ',')
@@ -67,13 +67,13 @@ end
 
 function cvarServerApply(text)
     for name, value in string.gmatch(text, '([%w_]+)=([^,]+)') do
-        local c, v = CV[name], tonumber(value)
+        local c, v = SBCV[name], tonumber(value)
         if c and c.server and v then c.set(v) end
     end
 end
 
 function cvarDefaults()
-    for _, name in ipairs(CV_ORDER) do CV[name].set(CV[name].def) end
+    for _, name in ipairs(SBCV_ORDER) do SBCV[name].set(SBCV[name].def) end
 end
 
 -- ===== the rules the sandbox changes =====

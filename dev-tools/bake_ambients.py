@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refresh only the @ambients sections of already-converted maps from their original GoldSrc BSPs.
+"""Refresh only the @ambients and @rooms sections of already-converted maps from their original GoldSrc BSPs.
 
     python3 dev-tools/bake_ambients.py [folder containing .bsp files]
 
@@ -15,19 +15,19 @@ import bsp2port as conv
 HERE = Path(__file__).resolve().parent
 
 
-def ambient_section(rows):
-    return ['@ambients', *(' '.join(conv.num(value) for value in row) for row in rows)]
+def section(name, rows):
+    return [name, *(' '.join(conv.num(value) for value in row) for row in rows)]
 
 
-def replace_ambient_section(world_path: Path, rows):
+def replace_section(world_path: Path, name, rows):
     lines = world_path.read_text(encoding='utf-8').splitlines()
-    replacement = ambient_section(rows)
+    replacement = section(name, rows)
     out = []
     i = 0
     replaced = False
 
     while i < len(lines):
-        if lines[i].strip() == '@ambients':
+        if lines[i].strip() == name:
             if not replaced:
                 out.extend(replacement)
                 replaced = True
@@ -76,8 +76,10 @@ def main():
             x0, _, _, _, y1, _ = bsp.models[0][:6]
             ox, oy = 64 - x0, y1 + 64
             rows = conv.ambient_rows(bsp, ox, oy)
-            replace_ambient_section(world_path, rows)
-            print(f'{name}: wrote {len(rows)} ambient_generic emitters')
+            rooms = conv.room_rows(bsp, ox, oy)
+            replace_section(world_path, '@ambients', rows)
+            replace_section(world_path, '@rooms', rooms)
+            print(f'{name}: wrote {len(rows)} ambient_generic emitters, {len(rooms)} env_sound rooms')
             updated += 1
         except Exception as exc:
             print(f'{name}: ERROR: {exc}', file=sys.stderr)

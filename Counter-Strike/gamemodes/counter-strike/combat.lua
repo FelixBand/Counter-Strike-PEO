@@ -3,13 +3,10 @@ local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, 
 
 -- ===== combat ===============================================================================================================
 function feedLine(killer, victim, wIdx, headshot)
+    if victim == me then V.killer = killer ~= me and killer or nil end                -- (the death camera turns to him)
     ACH.death(killer, victim, wIdx, headshot)
     if CH then CH.onKill(killer, victim, wIdx) end
-    local head = (killer and killer.name or '?') .. '  [' .. (weapons[wIdx] and weapons[wIdx].name or (bomb.exploded and 'C4' or 'world')) ..
-        (headshot and ' HS' or '') .. ']  '
-    local spans = { { #head + 1, #head + #victim.name, teamColor(victim.team) } }          -- the names in their team's colour
-    if killer then table.insert(spans, 1, { 1, #(killer.name or '?'), teamColor(killer.team) }) end
-    pushFeed(head .. victim.name, spans)
+    deathNotice(killer, victim, wIdx, headshot)
 end
 
 function markDead(s, headshot)
@@ -17,7 +14,8 @@ function markDead(s, headshot)
     if s.alive then SFX.death(s) end
     s.alive, s.hp = false, 0
     s.deadAt, s.headshot = clock, headshot
-    s.jumpZ = BSP.floorUnder(s.x, s.y, s.jumpZ + 4)
+    local z = BSP.floorUnder(s.x, s.y, s.jumpZ + 4)
+    s.fall, s.jumpZ = max(0, s.jumpZ - z), z                -- (the body falls that far, bodyZ)
     s.jumpVZ, s.onGround, s.vx, s.vy = 0, true, 0, 0
     if bomb.carrier == s.sid then dropBomb(s) end
 end
@@ -58,7 +56,7 @@ function dropBomb(s, silent)
     removeBomb(s)
     bomb.carrier = nil
     bomb.dropped = { x = x, y = y, z = oz, vx = fx * BOMB_TOSS, vy = fy * BOMB_TOSS, vz = 0, ground = false, age = 0 }
-    if me and me.team == 0 and not silent then pushFeed('THE BOMB HAS BEEN DROPPED') end
+    if me and me.team == 0 and not silent then centerMsg((s.name or '?') .. ' dropped the bomb') end
 end
 
 function pickupBomb(s)
@@ -66,7 +64,7 @@ function pickupBomb(s)
     setBombCarrier(s.sid)
     bomb.dropped = nil
     if CH then CH.bombPickedUp(s) end
-    if me and me.team == 0 then pushFeed(s == me and 'YOU HAVE THE BOMB' or ('THE BOMB IS CARRIED BY ' .. string.upper(s.name or '?'))) end
+    if me and me.team == 0 then centerMsg(s == me and 'You picked up the bomb!' or (s.name or '?') .. ' picked up the bomb') end
     if s.isLocal then playCsSound('cstrike/weapons/clipin1') end
 end
 
@@ -75,7 +73,7 @@ function assignBombCarrier()                      -- the same pick on every clie
     bomb.carrier, bomb.dropped = nil, nil
     local pick
     if game.mode == 'bomb' or not BSP then
-        local fresh = game.round <= 1 or game.scoreT + game.scoreCT == 0
+        local fresh = game.fresh
         local keeper = (not fresh) and prev and ships[prev]               -- a Terrorist who lived with the bomb keeps it
         if keeper and keeper.team == 0 then
             pick = keeper
@@ -124,7 +122,8 @@ end
 
 function weaponSlotFree(s, id)
     local want = weapons[id]
-    if not s or not want or (want.slot ~= 1 and want.slot ~= 2) then return false end
+    if not s or not want or (want.slot ~= 1 and want.slot ~= 2) or VIP and VIP.is(s) then return false end
+    if flagOn(s, FLAG.shield) and (want.slot == 1 or want.dual or flagOn(s, FLAG.shieldUp)) then return false end      -- no hand free
     for owned, w in ipairs(weapons) do
         if w.slot == want.slot and s.inv and s.inv[owned] then return false end
     end
@@ -156,7 +155,7 @@ local function removeDroppedWeapon(uid)
 end
 
 -- Apply the same authoritative drop event on the owner and every other client.
-function applyWeaponDrop(uid, ownerSid, id, nextWeapon, clip, x, y, z, vx, vy, vz, yaw, death, spare)
+function applyWeaponDrop(uid, ownerSid, id, nextWeapon, clip, x, y, z, vx, vy, vz, yaw, death, spare, silenced)
     if droppedWeaponIds[uid] then return true end
     local owner, w = ships[ownerSid], weapons[id]
     if not owner or not w or not canDropWeapon(id) then return false end
@@ -171,6 +170,7 @@ function applyWeaponDrop(uid, ownerSid, id, nextWeapon, clip, x, y, z, vx, vy, v
         if owner.alive and not death then deploy(selected) end
         owner.clip = (ammo[selected] and ammo[selected].clip) or weapons[selected].mag
         owner.reserve = (ammo[selected] and ammo[selected].reserve) or weapons[selected].reserve or 0
+    elseif owner.isBot then AI.load(owner)
     else
         owner.clip = weapons[selected].mag or 0
         owner.reserve = weapons[selected].reserve or 0
@@ -180,7 +180,7 @@ function applyWeaponDrop(uid, ownerSid, id, nextWeapon, clip, x, y, z, vx, vy, v
     droppedWeapons[#droppedWeapons + 1] = {
         uid = uid, owner = ownerSid, weapon = id, clip = max(0, min(w.mag or clip or 0, clip or 0)),
         x = x, y = y, z = z, vx = vx or 0, vy = vy or 0, vz = vz or 0,
-        ang = yaw or 0, ground = false, age = 0, spare = spare or 0
+        ang = yaw or 0, ground = false, age = 0, spare = spare or 0, silenced = silenced
     }
     return true
 end
@@ -191,11 +191,12 @@ function dropCurrentWeapon(s, death)
     if not s or not s.alive then return false end
     local id = death and (botHasSlot(s, 1) or botHasSlot(s, 2)) or s.weapon
     local w = weapons[id]
-    if not canDropWeapon(id) or not s.inv[id] then return false end
+    if not canDropWeapon(id) or not s.inv[id] or not death and VIP and VIP.is(s) then return false end
 
     local a = s == me and ammo[id] or nil
-    local clip = floor(max(0, min(w.mag or 0, (a and a.clip) or (id == s.weapon and s.clip) or w.mag or 0)))
-    local spare = death and (a and a.reserve or w.reserve) or 0          -- (bots do not count their spare ammo)
+    local clip = floor(max(0, min(w.mag or 0, (a and a.clip) or (id == s.weapon and s.clip) or (s.mags and s.mags[id]) or w.mag or 0)))
+    local spare = death and (a and a.reserve or s.isBot and AI.spare(s, id) or w.reserve) or 0
+    local silenced = s.sil and s.sil[id] or false
     local selected = bestWeaponExcept(s, id)
     local ang = s.ang or 0
     local fx, fy = cos(ang), sin(ang)
@@ -217,10 +218,10 @@ function dropCurrentWeapon(s, death)
 
     droppedWeaponSerial = droppedWeaponSerial + 1
     local uid = tostring(s.sid) .. ':' .. tostring(droppedWeaponSerial)
-    local ok = applyWeaponDrop(uid, s.sid, id, selected, clip, x, y, z, vx, vy, vz, ang, death == true, spare)
+    local ok = applyWeaponDrop(uid, s.sid, id, selected, clip, x, y, z, vx, vy, vz, ang, death == true, spare, silenced)
     if not ok then return false end
-    net(string.format('W|D|%s|%s|%d|%d|%d|%.2f|%.2f|%.2f|%.2f|%.2f|%.2f|%.4f|%d|%d',
-        uid, tostring(s.sid), id, selected, clip, x, y, z, vx, vy, vz, ang, death and 1 or 0, spare))
+    net(string.format('W|D|%s|%s|%d|%d|%d|%.2f|%.2f|%.2f|%.2f|%.2f|%.2f|%.4f|%d|%d|%d',
+        uid, tostring(s.sid), id, selected, clip, x, y, z, vx, vy, vz, ang, death and 1 or 0, spare, silenced and 1 or 0))
     if s == me and not death then sendState() end
     return true
 end
@@ -240,6 +241,7 @@ function applyDroppedWeaponPickup(uid, whoSid, selected, trusted)
 
     local oldReserve = s == me and ammo[d.weapon] and ammo[d.weapon].reserve
     if not giveWeapon(s, d.weapon) then return false end
+    SIL.set(s, d.weapon, d.silenced)
     if s == me then
         local a = ammo[d.weapon]
         a.clip = min(weapons[d.weapon].mag or d.clip, d.clip or 0)
@@ -250,7 +252,12 @@ function applyDroppedWeaponPickup(uid, whoSid, selected, trusted)
         playCsSound('cstrike/weapons/clipin1')
     else
         if weapons[selected] then s.weapon = selected end
-        if s.weapon == d.weapon then s.clip = d.clip end
+        if s.isBot then
+            s.mags = s.mags or {}
+            s.mags[d.weapon] = d.clip
+            AI.addSpare(s, d.weapon, d.spare or 0)
+            AI.load(s)
+        elseif s.weapon == d.weapon then s.clip = d.clip end
     end
     removeDroppedWeapon(uid)
     return true
@@ -295,11 +302,13 @@ function clearDroppedWeapons()
         if BSP and BSP.hideDropWeapon then BSP.hideDropWeapon(d.uid) end
     end
     droppedWeapons, droppedWeaponIds = {}, {}
+    SHIELD.clearItems()
 end
 
 function die(victim, killerSid, wIdx, headshot)
     -- Pack the best gun before death removes C4 (which has its own drop path).
     dropCurrentWeapon(victim, true)
+    if victim == me then SHIELD.drop(true) end
     markDead(victim, headshot)
     victim.deaths = victim.deaths + 1
     local killer = ships[killerSid]
@@ -308,9 +317,7 @@ function die(victim, killerSid, wIdx, headshot)
         net(string.format('X|%s|%s|%d|%d', victim.sid, tostring(killerSid), wIdx or 0, headshot and 1 or 0))
     end
     if killer and killer ~= victim and (killer.isLocal or (killer.isBot and isBotAuthority()) or not online) then
-        killer.kills = killer.kills + 1
-        if killer == me then ST.kill(victim) end
-        killer.money = min(MAX_MONEY, killer.money + 300)
+        killReward(killer, victim)
     end
     if victim == me then
         V.zoom, V.resumeZoom, V.nade, V.nadeSpawned = 0, 0, nil, false

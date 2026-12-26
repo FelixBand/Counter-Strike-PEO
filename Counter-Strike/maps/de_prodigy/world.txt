@@ -27658,3 +27658,22 @@ B 2168 2388 -480 2576 2564 -448
 4296 2852 0.0535382
 @mode
 bomb
+@rooms
+@logic
+door 1 0 11 3
+break n_target2 7
+break n_target1 8
+break n_target2 9
+break n_target2 10
+break n_target2 11
+break n_target2 12
+break n_target2 14
+break n_target1 15
+break n_target1 16
+hurt 4032 644 -908 4256 2220 -832 999
+hurt 4032 660 -832 4256 964 -648 999999
+hurt 4216 2084 -832 4256 2220 -32 999999
+bomb 2472 1012 -416 2888 1564 -384 n_target1
+bomb 2168 2388 -480 2576 2564 -448 n_target2
+bomb 2424 1156 -416 2472 1564 -384 n_target1
+bomb 2888 1156 -416 2968 1560 -384 n_target1

@@ -31,14 +31,14 @@ W, H, FOCAL = 1280, 720, 640.0          # tan(horizontal fov / 2) = 1, i.e. defa
 # ------------------------------------------------------------------ first-person clips
 # weapon -> (clip name, sequence, sampled frames per second; 0 = single frame)
 VIEW = {
-    'usp': [('idle', 'idle_unsil', 0), ('shoot', 'shoot1_unsil', 30), ('shootlast', 'shootlast_unsil', 24), ('reload', 'reload_unsil', 22), ('draw', 'draw_unsil', 24)],
+    'usp': [('idle', 'idle', 0), ('shoot', 'shoot1', 30), ('shootlast', 'shootlast', 24), ('reload', 'reload', 22), ('draw', 'draw', 24), ('attach', 'add_silencer', 15), ('detach', 'detach_silencer', 15)],
     'ak47': [('idle', 'idle1', 0), ('shoot', 'shoot1', 30), ('reload', 'reload', 22), ('draw', 'draw', 24)],
     'm3': [('idle', 'idle', 0), ('shoot', 'shoot1', 24), ('draw', 'draw', 24), ('reloadStart', 'start_reload', 24), ('reloadInsert', 'insert', 24), ('reloadEnd', 'after_reload', 22)],
     'awp': [('idle', 'idle1', 0), ('shoot', 'shoot1', 24), ('reload', 'reload', 20), ('draw', 'draw', 24)],
     'glock18': [('idle', 'idle1', 0), ('shoot', 'shoot', 30), ('shoot2', 'shoot2', 30), ('shoot3', 'shoot3', 30), ('shootlast', 'shoot_empty', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
     'deagle': [('idle', 'idle1', 0), ('shoot', 'shoot1', 30), ('shootlast', 'shoot_empty', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
     'mp5': [('idle', 'idle1', 0), ('shoot', 'shoot1', 30), ('reload', 'reload', 22), ('draw', 'draw', 24)],
-    'm4a1': [('idle', 'idle', 0), ('shoot', 'shoot1', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
+    'm4a1': [('idle', 'idle', 0), ('shoot', 'shoot1', 24), ('reload', 'reload', 22), ('draw', 'draw', 24), ('attach', 'add_silencer', 15), ('detach', 'detach_silencer', 15)],
     'knife': [('idle', 'idle', 0), ('draw', 'draw', 24), ('shoot', 'midslash1', 24), ('shoot2', 'midslash2', 24), ('stab', 'stab', 24)],
     'hegrenade': [('idle', 'idle', 0), ('draw', 'deploy', 24), ('pullpin', 'pullpin', 24), ('throw', 'throw', 24)],
     'flashbang': [('idle', 'idle', 0), ('draw', 'deploy', 24), ('pullpin', 'pullpin', 24), ('throw', 'throw', 24)],
@@ -61,6 +61,20 @@ VIEW = {
     'm249': [('idle', 'idle1', 0), ('shoot', 'shoot1', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)],
     'c4': [('idle', 'idle1', 0), ('draw', 'draw', 24), ('place', 'drop', 24), ('arm', 'arm', 24)],
 }
+# the two weapons with a silencer: the bone it hangs on. Their clips above are the silenced ones; the sequences without it (*_unsil) are the
+# "off" clips. Where those move the gun exactly like the silenced ones (most do) they use the same baked frames, with the silencer hidden.
+SILENCER = {'usp': 'Bone56', 'm4a1': 'Bone48'}
+# the tactical shield has a view model per weapon that can be held with it (models/shield/v_shield_<weapon>.mdl), unlike the others built right-handed
+SHIELD_WEAPONS = ['usp', 'glock18', 'deagle', 'p228', 'fiveseven', 'knife', 'hegrenade', 'flashbang', 'smokegrenade']
+for _w in SHIELD_WEAPONS:
+    _up = [('up', 'shield_up', 30), ('upIdle', 'shield_idle', 0), ('down', 'shield_down', 30)]
+    if _w == 'knife': _own = [('idle', 'idle', 0), ('draw', 'deploy', 24), ('shoot', 'slash', 24), ('shoot2', 'hit', 24)]
+    elif _w in ('hegrenade', 'flashbang', 'smokegrenade'): _own = [('idle', 'idle1', 0), ('draw', 'draw', 24), ('pullpin', 'pullpin', 24), ('throw', 'throw', 24)]
+    else: _own = [('idle', 'idle1', 0), ('shoot', 'shoot1', 24), ('shootlast', 'shoot_empty', 24), ('reload', 'reload', 22), ('draw', 'draw', 24)]
+    VIEW['shield_' + _w] = _own + _up
+
+def view_model(key):
+    return Mdl(MODELS/(f'shield/v_{key}.mdl' if key.startswith('shield_') else f'v_{key}.mdl'))
 
 def view_project(p):
     side = p[:, 1]              # v_ models are built left-handed; mirroring = cl_righthand 1
@@ -95,31 +109,54 @@ def clip_frames(m, key):
         first += count
     return out
 
+def off_clips(m, key):
+    """[(action, first frame, count, sequence, fresh)] of the clips without the silencer. fresh: these frames differ from the silenced ones and
+    have to be baked, after all the others."""
+    if key not in SILENCER: return []
+    clips = clip_frames(m, key)
+    keep = sorted({int(b) for _, ms in m.bodyparts for b in ms[0]['vbone'] if m.bones[int(b)][0] != SILENCER[key]})
+    out, end = [], clips[-1][1] + clips[-1][2]
+    for action, first, count, seq in clips:
+        try: un = m.seq(seq['name'] + '_unsil')
+        except KeyError: continue                           # (attaching and detaching)
+        same = un['frames'] == seq['frames'] and all(
+            np.abs(np.array(m.world(*m.pose(un, k)))[keep] - np.array(m.world(*m.pose(seq, k)))[keep]).max() < 0.005 for k in range(seq['frames']))
+        out.append((action, first if same else end, count, un, not same))
+        if not same: end += count
+    return out
+
 def bake_views():
     """The clip table of every weapon for the script (VIEW_DATA) and the sounds its events name."""
     data, sounds = {}, set()
     for name in VIEW:
-        m = Mdl(MODELS/f'v_{name}.mdl')
-        info = {}
-        for action, first, count, seq in clip_frames(m, name):
+        m = view_model(name)
+        side = -1 if name.startswith('shield_') else 1
+        info, off = {}, {}
+        for action, first, count, seq, table in [c + (info,) for c in clip_frames(m, name)] + [c[:4] + (off,) for c in off_clips(m, name)]:
             dur = (seq['frames'] - 1)/seq['fps']
             events, muzzle = [], None
             for fr, ev, opt in seq['events']:
                 if ev == 5004:
                     snd = Path(opt).stem; sounds.add(snd)
                     events.append((round(fr/seq['fps'], 3), snd))
-            if action.startswith('shoot') and m.attachments:    # where the muzzle flash sprite goes (screen pixels, first frame of the clip)
-                bones = m.world(*m.pose(seq, 0))
-                bone, org = m.attachments[0]
-                p = bones[bone][:, :3] @ org + bones[bone][:, 3]
-                muzzle = [int(round(v)) for v in view_project(p[None])[0]]
-            info[action] = dict(first=first, count=count, dur=round(dur, 3), events=events, muzzle=muzzle)
+                elif ev in (5001, 5011, 5021, 5031) and action.startswith('shoot') and not muzzle:
+                    # The muzzle flash: { x, y, size, sprite }. x, y: screen pixels, first frame of the clip. The event number says at which
+                    # attachment (with or without silencer, left or right pistol), its option "SI" the scale S/10 and the sprite I.
+                    bones = m.world(*m.pose(seq, 0))
+                    bone, org = m.attachments[(ev - 5001)//10]
+                    p = bones[bone][:, :3] @ org + bones[bone][:, 3]
+                    scale, sprite = int(opt) // 10 or 5, int(opt) % 10
+                    size = MUZZLE_CELL*scale/10*FOCAL/p[0]
+                    muzzle = [int(round(v)) for v in view_project(p[None]*[1, side, 1])[0]] + [int(round(size)), sprite]
+            table[action] = dict(first=first, count=count, dur=round(dur, 3), events=events, muzzle=muzzle)
         data[name] = dict(clips=info)
+        if off: data[name]['off'] = off
         print(f'  v_{name}: {sum(c["count"] for c in info.values())} frames')
     return data, sounds
 
 # ------------------------------------------------------------------ players (the pose list, see bake_meshes.py)
 WEAPONS = ['usp', 'ak47', 'm3', 'awp', 'glock18', 'deagle', 'mp5', 'm4a1', 'knife', 'hegrenade', 'flashbang', 'smokegrenade', 'p228', 'fiveseven', 'elite', 'xm1014', 'tmp', 'mac10', 'ump45', 'p90', 'galil', 'famas', 'sg552', 'aug', 'scout', 'sg550', 'g3sg1', 'm249', 'c4']
+VIEW_KEYS = WEAPONS + ['shield_' + w for w in SHIELD_WEAPONS]        # the order of VIEW_DATA and of VM_KEYS in maps/bsp_world.lua
 TORSO_GUNS = ['usp', 'ak47', 'm3', 'awp']       # third-person weapon classes 0-3 (pistol, rifle, shotgun, sniper); 4 = knife, 5 = grenade
 DEATH_FRAMES = 5
 # Set by bake_meshes.py while it pre-bakes the GoldSrc pitch blend at each sample.
@@ -259,15 +296,23 @@ def bake_team(key, cfg):
     return leg_dz
 
 # ------------------------------------------------------------------ extras
+MUZZLE_CELL = 72        # the largest of the flash sprites; the others are centred in a cell of this size
+
 def bake_muzzle():
-    n = 256
-    y, x = (np.mgrid[0:n, 0:n] - (n - 1)/2)/(n/2)
-    r, a = np.hypot(x, y), np.arctan2(y, x)
-    rays = 0.45 + 0.55*np.abs(np.cos(a*2.5 + 0.4))**6 + 0.2*np.abs(np.cos(a*4.5))**12
-    core = np.exp(-(r/0.20)**2); flame = np.clip(1 - r/(0.9*rays), 0, 1)**1.3
-    alpha = np.clip(core + flame, 0, 1)
-    rgb = np.stack([np.full_like(r, 255), 150 + 105*np.clip(core + flame*0.8, 0, 1), 40 + 190*core], -1)
-    Image.fromarray(np.dstack([rgb, alpha*255]).astype(np.uint8)).save(OUT/'fx/muzzle.png')
+    """The muzzle flashes of the view models: a sheet of 3 x 2 cells, the three frames of muzzleflash2.spr and of muzzleflash3.spr (number 1 and
+    2 of the engine's list, the only ones the models ask for)."""
+    from bake_sprites import read_spr
+    n = MUZZLE_CELL
+    sheet = np.zeros((2*n, 3*n, 4), np.uint8)
+    for row in range(2):
+        _, _, pal, frames = read_spr(MODELS.parent/'sprites'/f'muzzleflash{row + 2}.spr')
+        for col, idx in enumerate(frames[:3]):
+            rgb = pal[idx].astype(float)
+            a = rgb.max(-1, keepdims=True)                  # additive: the brightness goes into the alpha, the colour stays full
+            h, w = idx.shape
+            y, x = row*n + (n - h)//2, col*n + (n - w)//2
+            sheet[y:y + h, x:x + w] = np.concatenate([rgb*255/np.maximum(a, 1), a], -1)
+    Image.fromarray(sheet).save(OUT/'fx/muzzle.png', optimize=True)
 
 EXTRA_SOUNDS = ['glock18-1', 'deagle-1', 'mp5-1', 'm4a1-1', 'knife_slash1', 'knife_slash2', 'knife_stab', 'knife_hit1', 'knife_hit2', 'knife_hit3', 'knife_hit4', 'knife_hitwall1', 'knife_deploy1', 'hegrenade-1', 'hegrenade-2', 'flashbang-1', 'flashbang-2', 'sg_explode', 'pinpull', 'he_bounce-1', 'grenade_hit1', 'grenade_hit2', 'grenade_hit3', 'ric_metal-1', 'ric_metal-2', 'ric_conc-1', 'ric_conc-2', 'mp5_clipin', 'mp5_clipout', 'mp5_slideback', 'm4a1_clipin', 'm4a1_clipout', 'm4a1_boltpull', 'm4a1_deploy', 'glock18-2', 'deagle-2', 'mp5-2', 'clipin1', 'clipout1', 'slideback1', 'sliderelease1', 'de_clipin', 'de_clipout', 'usp_unsil-1', 'zoom', 'dryfire_pistol', 'dryfire_rifle', 'headshot2', 'c4_beep1', 'c4_beep2', 'c4_beep3', 'c4_beep4', 'c4_beep5', 'c4_click', 'c4_plant', 'c4_disarm', 'c4_disarmed', 'c4_explode1', 'p228-1', 'fiveseven-1', 'elite_fire', 'xm1014-1', 'tmp-1', 'mac10-1', 'ump45-1', 'p90-1', 'galil-1', 'famas-1', 'sg552-1', 'aug-1', 'scout_fire-1', 'sg550-1', 'g3sg1-1', 'm249-1']
 
@@ -276,9 +321,9 @@ def convert_sounds(names):
         print('  ffmpeg not found: sounds skipped'); return
     for n in sorted(names | set(EXTRA_SOUNDS)):
         src = MODELS.parent/'sound'/'weapons'/f'{n}.wav'
-        if not src.exists(): raise FileNotFoundError(src)
         dst = ROOT/'sounds/cstrike/weapons'/f'{n}.ogg'
         if dst.exists(): continue
+        if not src.exists(): raise FileNotFoundError(src)
         subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(src), '-ar', '44100', '-c:a', 'libvorbis',
                         '-q:a', '4', str(dst)], check=True)
 
@@ -308,7 +353,7 @@ def main():
     bake_muzzle()
     print('sounds'); convert_sounds(sounds); convert_player_sounds()
     block = ('-- BEGIN GENERATED (dev-tools/bake_assets.py)\n'
-             f"VIEW_DATA = {lua([views[w] for w in WEAPONS])}\n"
+             f"VIEW_DATA = {lua([views[w] for w in VIEW_KEYS])}\n"
              f"LEG_DZ = {{ [0] = {lua(dz['t'])}, [1] = {lua(dz['ct'])} }}\n"
              '-- END GENERATED')
     text = SCRIPT.read_text()

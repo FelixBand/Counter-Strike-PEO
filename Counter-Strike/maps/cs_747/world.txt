@@ -28762,3 +28762,10 @@
 4160 5184 0.0443673
 @mode
 hostage
+@logic
+spark 2368 3240 96 2
+sound n_jet 1984 2688 576 10 100 1 ambience/jetflyby1
+sound n_dog 2320 3472 -48 9 100 34 ambience/dog3
+trigger 2208 3336 16 2384 3440 32 4 100 0 n_jet -
+trigger 2256 3328 -112 2544 3664 -80 4 4 0 n_dog -
+@rooms

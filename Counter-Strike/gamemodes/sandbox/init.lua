@@ -11,7 +11,13 @@ GM.register('sandbox', {
     title = 'Sandbox',
     modules = {
         cs .. 'rules', cs .. 'sounds', cs .. 'weapons', cs .. 'state', cs .. 'economy', cs .. 'grenades', cs .. 'rounds', cs .. 'combat',
-        cs .. 'results', cs .. 'achievements', cs .. 'damage', cs .. 'hostages', cs .. 'ai', cs .. 'net', cs .. 'hooks',
+        cs .. 'results', cs .. 'achievements', cs .. 'damage', cs .. 'hostages', cs .. 'ai', cs .. 'net', cs .. 'hooks', cs .. 'hud',
+        cs .. 'source_look',
+        cs .. 'silencer',
+        cs .. 'shield',
+        cs .. 'presets',
+        cs .. 'scoreboard',
+        cs .. 'notices',
         dir .. 'rules', dir .. 'hooks', dir .. 'commands',
     },
 })

@@ -34,7 +34,8 @@ SPRITES = [
     'steam1',           # smoke that rises after an explosion
     'glow01',           # the flashbang
     'gas_puff_01',      # the smoke grenade
-    'black_smoke1',     # dark smoke over the bomb's crater
+    'black_smoke1',     # dark smoke over the bomb's crater, and one of the puffs that come out of the smoke grenade
+    'black_smoke2', 'black_smoke3',     # the other puffs (the game's black_smoke4 is the same picture as black_smoke3)
 ]
 ADDITIVE, INDEXALPHA, ALPHATEST = 1, 2, 3
 

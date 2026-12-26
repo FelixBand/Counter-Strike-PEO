@@ -41,21 +41,24 @@ function giveWeapon(s, id)                       -- returns false when it does n
     end
     if w.slot == 1 or w.slot == 2 then                 -- a new primary / pistol replaces the old one
         for oid, ow in ipairs(weapons) do if ow.slot == w.slot then s.inv[oid] = nil end end
+        if s == me and (w.slot == 1 or w.dual) then SHIELD.drop() end
     end
+    SIL.set(s, id, false)
     s.inv[id] = true
     if s == me then
         local a = ammo[id]
         a.clip, a.accuracy, a.shots = w.mag, w.accuracy, 0
         if not CFG.buyAmmo then a.reserve = max(a.reserve, w.reserve) end
         a.burstMode, a.burstLeft, a.dualSide = w.defaultBurst or false, 0, false
-    end
+    elseif s.mags then s.mags[id] = nil end                  -- (a bot's new gun is loaded)
     return true
 end
 
 function giveKit(s)                              -- what you have at the start of a match or after dying
     s.inv = { [W_KNIFE] = true }
     s.inv[s.team == 1 and W_USP or W_GLOCK] = true
-    s.armor, s.helmet, s.kit = 0, false, false
+    s.armor, s.helmet, s.kit, s.nvg, s.sil = 0, false, false, false, nil
+    SHIELD.clear(s)
     if s == me then
         for id, w in ipairs(weapons) do if w.kind == 'nade' then ammo[id].clip = 0 end end
         resetLocalAmmo(true)
@@ -63,7 +66,11 @@ function giveKit(s)                              -- what you have at the start o
             for _, a in ipairs(ammo) do a.reserve = 0 end
             if s.team == 1 then ammo[W_USP].reserve = 24 else ammo[W_GLOCK].reserve = 40 end
         end
+    elseif s.isBot then
+        s.mags, s.spare = {}, {}
+        AI.addSpare(s, s.team == 1 and W_USP or W_GLOCK, s.team == 1 and 24 or 40)
     end
+    if VIP and VIP.is(s) then s.armor, s.helmet = 200, true end
     s.weapon = bestWeapon(s)
 end
 
@@ -76,26 +83,30 @@ BUY_TREE = {
     { label = 'Machine Guns', items = { W_M249 } },
     { label = 'Primary Ammo', ammo = 1, items = {} },
     { label = 'Secondary Ammo', ammo = 2, items = {} },
-    { label = 'Equipment', items = { 'kevlar', 'helmet', 'defuser', W_HE, W_FLASH, W_SMOKE } },
+    { label = 'Equipment', items = { 'kevlar', 'helmet', 'defuser', 'nvg', W_HE, W_FLASH, W_SMOKE, 'shield' } },
 }
 EQUIP = { kevlar = { name = 'Kevlar Vest', price = 650 }, helmet = { name = 'Kevlar + Helmet', price = 1000 },
-          defuser = { name = 'Defuse Kit', price = 200, team = 1 } }      -- halves the 10 s it takes to defuse the bomb
+          defuser = { name = 'Defuse Kit', price = 200, team = 1 },      -- halves the 10 s it takes to defuse the bomb
+          nvg = { name = 'Night Vision', price = 1250 },
+          shield = { name = 'Tactical Shield', price = 2200, team = 1 } }
 
 -- may this team buy this (a weapon's or an item's `team` field)? A gamemode can replace this.
 function teamAllows(want, team) return want == nil or want == team end
 
--- can `me` open the buy menu right now? returns inZone, inTime (a gamemode can replace this)
+-- can `me` open the buy menu right now? returns inZone, inTime and, for some, why not (a gamemode can replace this)
 function buyAllowed()
     local inTime = (game.phase == PH_FREEZE) or (game.phase == PH_LIVE and nowMs() < game.phaseMs + CFG.buyTime * 1000)
+    if VIP and VIP.is(me) then return false, inTime, VIP.NO_BUY end
     local inZone = me.alive and BSP.inBuyZone(me.x, me.y, me.jumpZ, me.team)
     return inZone, inTime
 end
 
--- may `attacker` (team, sid) hurt `target` with a bullet or a grenade? Teammates are safe in Counter-Strike (no friendly fire here)
+-- may `attacker` (team, sid) hurt `target` with a bullet or a grenade? Teammates are safe unless mp_friendlyfire is on (teamrules.lua)
 -- (your own grenade does hurt you)
 function canHurt(team, owner, target, isNade)
     if target.sid == owner then return isNade == true end
-    return target.team ~= team
+    if target.sid == owner then return isNade == true end      -- (your own grenade always hurts you)
+    return target.team ~= team or CV.mp_friendlyfire == 1
 end
 
 local function equipPrice(s, id)
@@ -116,6 +127,7 @@ end
 
 -- returns true on success, or false and the reason
 function buyItem(s, id)
+    if VIP and VIP.is(s) then return false, VIP.NO_BUY end
     local price = EQUIP[id] and equipPrice(s, id) or weapons[id].price
     if s.money < price then return false, 'Not enough money' end
     if id == 'defuser' then
@@ -124,6 +136,13 @@ function buyItem(s, id)
         s.kit, s.money = true, s.money - price
         return true
     end
+    if id == 'nvg' then
+        if s.nvg then return false, 'You already have that' end
+        s.nvg, s.money = true, s.money - price
+        if s == me then playCsSound('cstrike/items/equip_nvg', 0.8) end
+        return true
+    end
+    if id == 'shield' then return SHIELD.buy(price) end
     if EQUIP[id] then
         local wantHelmet = id == 'helmet'
         if s.armor >= 100 and (s.helmet or not wantHelmet) then return false, 'You already have that' end
@@ -133,6 +152,7 @@ function buyItem(s, id)
         local w = weapons[id]
         if not teamAllows(w.team, s.team) then return false, 'Not for your team' end
         if s.inv[id] and w.kind ~= 'nade' then return false, 'You already have that' end
+        if w.dual and flagOn(s, FLAG.shield) then return false, 'Not with a shield' end
         if not giveWeapon(s, id) then return false, 'You cannot carry more' end
         if s == me and w.buyReserve ~= nil then ammo[id].reserve = w.buyReserve end
     end
@@ -146,6 +166,7 @@ local AMMO_CLIP = { ['338'] = { 10, 125 }, ['357sig'] = { 13, 50 }, ['45acp'] = 
 
 -- ammo for your gun in this slot (1 primary, 2 pistol): one clip, or as much as you can pay for and carry
 function buyAmmo(slot, all)
+    if VIP and VIP.is(me) then return false, VIP.NO_BUY end
     local id = botHasSlot(me, slot)
     if not id then return false, 'You have no such weapon' end
     local w, a = weapons[id], ammo[id]
@@ -274,6 +295,17 @@ function botReloadDuration(w, clip)
 end
 -- END CS SOURCE-STYLE BOT AI
 
+function botBuyAmmo(b, slot)                     -- as much for this gun as he can pay for and carry, at the player's prices
+    local id = botHasSlot(b, slot)
+    if not id or not CFG.buyAmmo then return end
+    local w = weapons[id]
+    local clip = AMMO_CLIP[w.ammo or w.bullet] or AMMO_CLIP['556']
+    while b.money >= clip[2] and AI.spare(b, id) < (w.reserve or 0) do
+        AI.addSpare(b, id, clip[1])
+        b.money = b.money - clip[2]
+    end
+end
+
 function botBuy(b) -- CS-style: preferences first for harder bots, otherwise choose from the team's legal buy pool
     if AI then AI.init(b) end
     local startingMoney = b.money
@@ -282,9 +314,8 @@ function botBuy(b) -- CS-style: preferences first for harder bots, otherwise cho
 
     -- ReGameDLL's BuyState refuses purchases outside a buy zone.
     if BSP and BSP.inBuyZone and not BSP.inBuyZone(b.x, b.y, b.jumpZ, b.team) then
-        b.weapon = bestWeapon(b)
-        b.clip = weapons[b.weapon].mag
-        b.reserve = weapons[b.weapon].reserve or 0
+        b.weapon = AI.bestGun(b)
+        AI.load(b)
         return
     end
 
@@ -311,6 +342,8 @@ function botBuy(b) -- CS-style: preferences first for harder bots, otherwise cho
         end
     end
 
+    botBuyAmmo(b, 1)
+
     -- Buy armor after the primary, matching the CS bot buy sequence.
     if (b.armor or 0) < 100 then
         if b.money >= 1000 then try('helmet')
@@ -328,6 +361,7 @@ function botBuy(b) -- CS-style: preferences first for harder bots, otherwise cho
     if pistolChance > 0 and getRandomInt(1, 100) <= pistolChance then
         try(botPickPistol(b))
     end
+    botBuyAmmo(b, 2)
 
     -- ReGameDLL buys one grenade with a 33.3% chance; avoid flashes beside humans.
     local allBots, hasGrenade = true, false
@@ -346,30 +380,42 @@ function botBuy(b) -- CS-style: preferences first for harder bots, otherwise cho
         try(grenade)
     end
 
-    b.weapon = bestWeapon(b)
-    b.clip = weapons[b.weapon].mag
-    b.reserve = weapons[b.weapon].reserve or 0
+    b.weapon = AI.bestGun(b)
+    AI.load(b)
 end
 
 
--- CHalfLifeMultiplay: what the winners get, by the way the round ended
+-- one kill for the killer, on the client that answers for him: frags and money, a teammate and the VIP counted as the game does
+function killReward(killer, victim)
+    local mate = TR ~= nil and victim.team == killer.team
+    killer.kills = killer.kills + (mate and -1 or 1)
+    local gain = mate and -3300 or VIP and VIP.is(victim) and 2500 or 300
+    killer.money = max(0, min(MAX_MONEY, killer.money + gain))
+    if mate then TR.teamKill(killer) elseif killer == me then ST.kill(victim) end
+end
+
+-- CHalfLifeMultiplay: what the winners get, by the way the round ended (everything that is not in the list: 3250)
+ROUND_MONEY = {
+    ['The bomb detonated'] = 3500, ['All hostages have been rescued'] = 2500,
+    ['The VIP has escaped!'] = 3500, ['The terrorists have escaped!'] = 3150, ['The terrorists have not escaped!'] = 0,
+    ['The CTs have prevented most of the terrorists from escaping!'] = 3500,
+}
 local function winMoney(reason)
-    if reason == 'The bomb detonated' then return 3500 end
-    if reason == 'All hostages have been rescued' then return 2500 + 750 * rescuedCount() end
-    if game.mode ~= 'bomb' and reason:find('eliminated') then return 3000 end
-    return 3250
+    local gain = ROUND_MONEY[reason] or (game.mode ~= 'bomb' and reason:find('^All .* eliminated') and 3000) or 3250
+    if game.mode == 'escape' and ESC and game.winner == 1 then gain = floor(gain * (1 - ESC.ratio())) end     -- less for every one that got away
+    return gain
 end
 
 -- round results, applied to everybody on every client (each client only trusts its own money)
 function awardRound(winner, reason)
     if AI then AI.hist.tLost = (winner ~= 0) end
-    if winner ~= 0 and winner ~= 1 then return end
+    if winner ~= 0 and winner ~= 1 then return end             -- a draw pays nobody
     local lost, loser = game.streak, 1 - winner
     -- the losers' bonus: 1400, then 500 more for every lost round in a row up to 3400; ending a losing streak brings it back to 1500
     if lost[winner] > 1 then game.loserBonus = 1500 end
     lost[winner], lost[loser] = 0, lost[loser] + 1
     if lost[loser] > 1 and game.loserBonus < 3000 then game.loserBonus = game.loserBonus + 500 end
-    local touched = 0
+    local touched, rescued = 0, rescuedCount()
     for _, h in ipairs(hosts) do if h.used then touched = touched + 1 end end
     for _, s in ipairs(order) do
         local gain
@@ -377,11 +423,14 @@ function awardRound(winner, reason)
             gain = winMoney(reason)
         elseif s.alive and ((reason == 'Time ran out' and s.team == 0) or reason == 'The hostages were not rescued') then
             gain = 0                                         -- sat the round out without going for the objective
+        elseif game.mode == 'escape' and s.team == 0 then
+            gain = 0                                         -- (escape maps have no bonus for the terrorists)
         else
             gain = game.loserBonus
             if s.team == 0 and reason == 'Bomb has been defused' then gain = gain + 800 end      -- at least it was planted
         end
-        if s.team == 1 then gain = gain + 100 * touched end
+        if s.team == 1 then gain = gain + 100 * touched + 750 * rescued end
+        if reason == 'The VIP has escaped!' and VIP and VIP.is(s) then gain = gain + 2500 end
         s.money = min(MAX_MONEY, s.money + gain)
     end
 end

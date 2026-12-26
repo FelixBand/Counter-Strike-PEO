@@ -18057,3 +18057,8 @@ B 2336 864 0 2608 1216 80
 2944 2944 0.078125
 @mode
 bomb
+@logic
+hurt 96 96 -640 2912 2912 -512 10000
+trigger 96 96 -512 2912 2912 -320 0 4 0 n_fall_scream -
+sound n_fall_scream 2400 2528 96 10 100 49 ambience/fallscream
+@rooms

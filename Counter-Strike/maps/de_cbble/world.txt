@@ -28389,7 +28389,6 @@ B 4576 4640 -256 5120 5248 -64
 2640 1786 -192 2672 1788 192 1 -1 12 361
 @doors
 @usables
-@breakables
 @water
 @ambients
 256 3456 128 8 100 52 ambience/sheep
@@ -28407,3 +28406,74 @@ B 4576 4640 -256 5120 5248 -64
 5824 6592 0.0348908
 @mode
 bomb
+@rooms
+3840 1600 -192 512 0
+1536 5760 64 512 0
+@breakables
+60 1 4 1 1 255 0 0
+61 1 4 1 2 255 0 0
+75 1 1 1 3 255 0 300
+76 1 1 1 4 255 0 300 1003
+77 1 1 1 5 255 0 300
+78 1 1 1 6 255 0 300 1005
+@logic
+break n_bomb_b 1
+break n_bomb_a 2
+break n_bomb_b_boxes 3
+break n_bomb_b_boxes 4
+break n_bomb_a_boxes 5
+break n_bomb_a_boxes 6
+bomb 704 5344 32 1248 5952 224 n_bomb_a
+bomb 4576 4640 -256 5120 5248 -64 n_bomb_b
+sound n_snd_sheep 256 3456 128 8 100 52 ambience/sheep
+trigger 896 3328 -64 1216 3584 128 0 120 13 n_snd_sheep -
+sound n_snd_cow 240 3952 128 8 100 52 ambience/cow
+trigger 704 4288 -64 1024 4544 128 0 131 19 n_snd_cow -
+sound n_snd_crow 4448 3968 320 8 100 52 ambience/crow
+sound n_snd_crow2 4288 1216 224 8 100 52 ambience/crow
+sound n_snd_sparrow 3168 1376 320 8 100 52 ambience/sparrow
+trigger 4224 4096 -128 4544 4480 64 0 91 6 n_snd_crow -
+trigger 3968 1408 -128 4160 1792 128 0 93 14 n_snd_crow2 -
+trigger 2944 960 -64 3136 1344 192 0 140 21 n_snd_sparrow -
+sound n_snd_crow3 1056 2112 224 8 100 52 ambience/crow
+sound n_snd_sparrow3 2432 2560 392 8 100 52 ambience/sparrow
+trigger 1920 1856 -128 2240 2816 128 0 140 21 n_snd_sparrow3 -
+trigger 768 1088 -128 1280 2624 128 0 151 8 n_snd_crow3 -
+sound n_snd_cow 5240 5576 304 8 100 52 ambience/cow
+sound n_snd_sheep 4136 3120 272 8 100 52 ambience/sheep
+sound n_snd_crow 1680 5248 152 8 100 52 ambience/crow
+sound n_snd_crow 2320 1256 584 8 100 52 ambience/crow
+boom n_bomb_b_e3 4800 4896 0 2000
+boom n_bomb_a_e1 1088 5856 96 2200
+boom n_bomb_a_e2 1152 5600 192 1400
+boom n_bomb_a_e1 1024 5312 96 1400
+boom n_bomb_a_e2 880 5520 192 1400
+boom n_bomb_a_e3 1312 5760 64 1800
+boom n_bomb_a_e3 1088 5408 64 1800
+relay n_bomb_a 3.7 n_bomb_a_e2
+relay n_bomb_a 3.1 n_bomb_a_e1
+relay n_bomb_a 1.9 n_bomb_a_e2
+relay n_bomb_a 2.1 n_bomb_a_e3
+relay n_bomb_a 0 n_bomb_a_boxes
+relay n_bomb_a 1.2 n_bomb_a_e3
+relay n_bomb_a 0.4 n_bomb_a_e2
+relay n_bomb_a 0 n_bomb_a_e1
+boom n_bomb_a_e3 1056 5248 64 1800
+boom n_bomb_a_e3 1344 5696 64 1800
+boom n_bomb_a_e2 1088 5536 192 1400
+boom n_bomb_a_e1 992 5632 96 2200
+boom n_bomb_b_e1 4544 4768 96 1000
+boom n_bomb_b_e2 4480 4992 0 1400
+boom n_bomb_b_e2 4608 5216 -64 1400
+boom n_bomb_b_e3 4864 5216 0 2000
+boom n_bomb_b_e1 4992 4896 -64 1400
+boom n_bomb_b_e1 5024 5088 0 1000
+boom n_bomb_b_e2 5088 4768 0 1400
+relay n_bomb_b 3.1 n_bomb_b_e1
+relay n_bomb_b 3.7 n_bomb_b_e2
+relay n_bomb_b 2.1 n_bomb_b_e2
+relay n_bomb_b 2.8 n_bomb_b_e3
+relay n_bomb_b 0 n_bomb_b_boxes
+relay n_bomb_b 0.5 n_bomb_b_e2
+relay n_bomb_b 1.6 n_bomb_b_e3
+relay n_bomb_b 0 n_bomb_b_e1

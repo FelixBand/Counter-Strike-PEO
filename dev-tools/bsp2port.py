@@ -38,6 +38,7 @@ INVISIBLE = {'aaatrigger', 'clip', 'null', 'origin', 'hint', 'skip', 'bevel'}
 SOLID_ENTS = {'func_wall', 'func_breakable', 'func_door', 'func_door_rotating', 'func_button', 'func_pushable'}
 DOOR_ENTS = {'func_door', 'func_door_rotating'}
 DRAWN_ENTS = SOLID_ENTS | {'func_illusionary', 'func_water'}
+EXTRA_ENTS = {'func_rotating', 'func_tracktrain', 'func_pendulum', 'func_rot_button', 'func_conveyor'}      # drawn from a texture page of their own
 BRK_BASE = 1000                                            # mesh tag of breakable n is BRK_BASE + n (doors use 1 .. n)
 FALLBACK = {'black': (0, 0, 0), 'white': (235, 232, 215)}
 
@@ -274,7 +275,8 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
          the texture times OVERBRIGHT and then the lightmap multiplied over it (the same triangles, so the depth matches)."""
     drawn = [(0, 0)]                                           # (model, door id; 0 = part of the static map)
     door_of = {int(e['model'][1:]): n for n, e in door_entities(bsp)}
-    door_of.update({int(e['model'][1:]): BRK_BASE + n for n, e in breakable_entities(bsp)})
+    door_of.update({int(e['model'][1:]): tag for _, e, tag in breakable_entities(bsp)})
+    door_of.update({int(e['model'][1:]): n for n, e, _ in mover_entities(bsp)})
     for e in bsp.entities:
         m = e.get('model', '')
         if m.startswith('*') and e.get('classname') in DRAWN_ENTS:
@@ -418,6 +420,29 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
                 add(3 if ft else 2, pg, door, rows, fa)     # kind 2: translucent water, kind 3: glass (never lightmapped), a material per alpha
             else:
                 add(1 if i in lmx else 0, pg, door, rows)
+
+    # ---- brushes that turn or fly, and a few small ones: a last page with a baked tile per face (texture x light)
+    extra = []
+    for e in bsp.entities:
+        if e.get('classname') in EXTRA_ENTS and e.get('model', '').startswith('*'):
+            model = int(e['model'][1:])
+            first, num = bsp.models[model][14:16]
+            for f in bsp.faces[first:first + num]:
+                if textures[bsp.texinfo[f[4]][8]][0] not in INVISIBLE | {'sky'}:
+                    face = Face(bsp, f, textures)
+                    extra.append((face, model, door_of.get(model, 0), vec3(e.get('origin')), min(1.0, 500.0 / max(face.span.max(), 1.0))))
+    if extra:
+        sizes = [tuple(face.size(d)) for face, _, _, _, d in extra]
+        _, eside, eplaces, _ = best_side(sizes, (64, 128, 256, 512, 1024, 2048), 1) or _fail('the moving brushes do not fit one texture page')
+        eh = min(eside, (max(y + h for (w, h), (_, x, y) in zip(sizes, eplaces)) + 3) // 4 * 4)
+        atlases.append(np.zeros((eh, eside, 4), np.uint8))
+        for (face, model, door, at, d), (_, x, y) in zip(extra, eplaces):
+            tile = bake_face(bsp, face, d)
+            atlases[-1][y:y + tile.shape[0], x:x + tile.shape[1]] = tile
+            sx, sy, sz = (0, 0, 0) if door else (at[0] + ox, at[1] - oy, at[2])          # (the ones that move are placed by the game, like doors)
+            add(3 if model in trans else 0, len(atlases) - 1, door, [
+                [round(float(p[0] + sx), 2), round(float(p[2] + sz), 2), round(float(p[1] + sy), 2), round((x + 1 + (st[0] - face.lo[0]) * d) / eside, 5),
+                 round((y + 1 + (st[1] - face.lo[1]) * d) / eh, 5), 0, 0] for p, st in zip(face.pts, face.st)], trans.get(model, 0))
     sky_chunks = [([], [])]
     for pts in sky:
         v, idx = sky_chunks[-1]
@@ -525,7 +550,7 @@ def render_models(bsp):
     out = {}
     for e in bsp.entities:
         m = e.get('model', '')
-        if not m.startswith('*') or e.get('classname') not in DRAWN_ENTS or e.get('classname') == 'func_water':
+        if not m.startswith('*') or e.get('classname') not in DRAWN_ENTS | EXTRA_ENTS or e.get('classname') == 'func_water':
             continue
         try:
             mode, amt = int(e.get('rendermode', '0')), int(float(e.get('renderamt', '255')))
@@ -717,12 +742,42 @@ def door_entities(bsp):
 
 
 def breakable_entities(bsp):
-    """[(n, entity)]: every func_breakable a bullet can break (not "unbreakable glass", not "only trigger"); n starts at 1."""
+    """[(n, entity, mesh tag)]: every func_breakable that can break (not "unbreakable glass"); n starts at 1. The ones only a trigger or
+    the bomb breaks come last; those with the same name go together, so they share a mesh tag (fewer meshes to draw)."""
+    out, late, tags = [], [], {}
+    for e in bsp.entities:
+        if e.get('classname') == 'func_breakable' and e.get('model', '').startswith('*') and e.get('material') != '7':
+            (late if int(float(e.get('spawnflags', 0) or 0)) & 1 else out).append(e)
+    n = len(out)
+    out = [(i + 1, e, BRK_BASE + i + 1) for i, e in enumerate(out)]
+    for i, e in enumerate(e for e in late if e.get('targetname')):      # (one without a name never breaks: a wall)
+        out.append((n + i + 1, e, tags.setdefault(e['targetname'], BRK_BASE + n + i + 1)))
+    return out
+
+
+def crate_stuck(bsp, e):
+    """Can this func_pushable never move? It moves as a crouched body laid in its lowest corner, and one that starts in the world stays
+    there (the stools of cs_havana: three of their legs belong to the map)."""
+    at = [bsp.models[int(e['model'][1:])][k] + float(o) + h for k, (o, h) in enumerate(zip(e.get('origin', '0 0 0').split(), (16, 16, 19)))]
+    num = bsp.models[0][12]
+    while num >= 0:
+        p, front, back = bsp.clip[num]
+        nx, ny, nz, d = bsp.planes[p]
+        num = front if nx * at[0] + ny * at[1] + nz * at[2] - d >= 0 else back
+    return num == -2
+
+
+def mover_entities(bsp):
+    """[(id, entity, kind)]: the brushes that move and are no doors; the ids go on after the doors'. kind 1: func_pushable (not a stuck one). 2: func_rotating
+    about the vertical axis. 3: a func_tracktrain nobody can touch (a bird on its round).
+    shortcut: fans about another axis stand still, and a train you can ride is not there; do those when a map needs them."""
+    kinds, n = {'func_pushable': 1, 'func_rotating': 2, 'func_tracktrain': 3}, len(door_entities(bsp))
     out = []
     for e in bsp.entities:
-        if e.get('classname') == 'func_breakable' and e.get('model', '').startswith('*') and e.get('material') != '7' \
-                and not int(float(e.get('spawnflags', 0) or 0)) & 1:
-            out.append((len(out) + 1, e))
+        kind, flags = kinds.get(e.get('classname')), int(float(e.get('spawnflags', 0) or 0))
+        if kind and e.get('model', '').startswith('*') and not (kind == 2 and flags & 12) and not (kind == 3 and not flags & 8) \
+                and not (kind == 1 and crate_stuck(bsp, e)):
+            out.append((n + len(out) + 1, e, kind))
     return out
 
 
@@ -741,18 +796,48 @@ def solid_rows(bsp, ox, oy):
 
 
 def breakable_rows(bsp, ox, oy):
-    """@breakables. Row: model row (in @models) health material flags id alpha directed magnitude. alpha is the renderamt (255 unless
+    """@breakables. Row: model row (in @models) health material flags id alpha directed magnitude (mesh tag, when it isn't 1000 + id). alpha is the renderamt (255 unless
     it is drawn see-through), directed 1 when the shards fly relative to the attack (explosion "directed"), magnitude the explosion it
     makes (explodemagnitude)."""
     rows, rowno = solid_rows(bsp, ox, oy)
     trans = render_models(bsp)
     out = []
-    for n, e in breakable_entities(bsp):
+    for n, e, tag in breakable_entities(bsp):
         alpha = trans.get(int(e["model"][1:]), 255)
         directed = 1 if str(e.get('explosion', '')).lower() == 'directed' else 0
         out.append((rowno[int(e['model'][1:])], max(1.0, float(e.get('health', 1) or 1)), int(e.get('material', 0) or 0),
-                    int(float(e.get('spawnflags', 0) or 0)), n, alpha, directed, int(float(e.get('explodemagnitude', 0) or 0))))
+                    int(float(e.get('spawnflags', 0) or 0)), n, alpha, directed, int(float(e.get('explodemagnitude', 0) or 0)))
+                   + ((tag,) if tag != BRK_BASE + n else ()))
     return out
+
+
+def mover_rows(bsp, ox, oy):
+    """@movers and @paths. A mover: id kind (see mover_entities) h0 h1 h2 h3 px py pz (its origin) ox oy (the shift planes were given) x0 y0 z0 x1 y1 z1
+    (its box) speed row health material. speed: kind 1 the fastest it slides, 2 degrees a second, 3 units a second. row: its place in @models,
+    0 = not there. health: 0 = it can't be broken. A path row: id x y z target, the corners of a train's round (target goes off there, or -)."""
+    rows, paths, rowno = [], [], solid_rows(bsp, ox, oy)[1]
+    tracks = {e['targetname']: e for e in bsp.entities if e.get('classname') == 'path_track' and e.get('targetname')}
+    for n, e, kind in mover_entities(bsp):
+        i, num = int(e['model'][1:]), lambda k, d=0.0: float(e.get(k) or d)
+        (x, y, z), flags = vec3(e.get('origin')), int(num('spawnflags'))
+        x0, y0, z0, x1, y1, z1 = bsp.models[i][:6]
+        speed = 400 - min(num('friction'), 399) if kind == 1 else num('speed')
+        if kind == 2:
+            speed = 0 if not flags & 1 else -speed if flags & 2 else speed         # (one that waits for a trigger stands still)
+            r = max(math.hypot(a, b) for a in (x0, x1) for b in (y0, y1))
+            x0, y0, x1, y1 = -r, -r, r, r
+        at, seen = e.get('target'), []
+        while kind == 3 and at in tracks and at not in seen:
+            seen.append(at)
+            t = tracks[at]
+            tx, ty, tz = vec3(t.get('origin'))
+            fire = t.get('message')                                # (it rides 4 units above the track)
+            paths.append((n, round(tx + ox, 2), round(oy - ty, 2), round(tz + num('height', 4), 2), 'n_' + re.sub(r'\s+', '_', fire) if fire else '-'))
+            at = t.get('target')
+        rows.append((n, kind, *bsp.models[i][9:13], round(x + ox, 2), round(oy - y, 2), round(z, 2), round(ox, 2), round(oy, 2),
+                     *(round(v, 2) for v in (x0 + x + ox, oy - y1 - y, z0 + z, x1 + x + ox, oy - y0 - y, z1 + z)), speed, rowno.get(i, 0),
+                     max(1.0, num('health', 1)) if kind == 1 and flags & 128 else 0, int(num('material'))))
+    return rows, paths
 
 
 def patch_water(bsp, ox, oy, path):
@@ -798,6 +883,75 @@ def patch_breakables(bsp, ox, oy, path):
             out.append(ln)
     path.write_text('\n'.join(out))
     return f'{len(breakable_rows(bsp, ox, oy))} breakables written to world.txt'
+
+
+# materials.txt lists textures by name; without that file a name's first matching part decides (order matters: "metalcrate" is metal)
+MATERIAL_WORDS = [('V', 'duct vent'), ('G', 'grate grill flrgrt'), ('Y', 'glass window'), ('P', 'comp monitor'), ('N', 'snow'),
+                  ('M', 'metal steel iron galv pipe fence chain ladder rail truck tank barrel locker'),
+                  ('W', 'wood plank crate crt door_w'), ('T', 'tile lino'), ('D', 'dirt mud gravel grass')]
+
+
+def load_materials(bsp_path, path=None):
+    """{texture name: letter} out of the game's sound/materials.txt ("TYPE NAME" lines): the one given, else the one of the game folder the
+    .bsp is in, else None (then the names are guessed)."""
+    game = Path(bsp_path).resolve().parent.parent
+    found = [Path(path)] if path else [f for f in (game / 'sound/materials.txt', game.parent / 'valve/sound/materials.txt') if f.exists()]
+    if not found:
+        return None
+    if not found[0].exists():
+        _fail(f'No materials list at {found[0]}.')
+    out = {}
+    for line in found[0].read_text(encoding='latin1').splitlines():
+        t = line.split('//')[0].split()
+        if len(t) >= 2 and len(t[0]) == 1 and t[0].isalpha():
+            out.setdefault(t[1].lower()[:12], t[0].upper())        # like the game: only the first 12 characters count
+    return out
+
+
+def material_of(name, table):
+    """The material letter of a texture: C (concrete) unless it is known to be something else."""
+    n = name.lower()
+    n = n[2:] if n[:1] in ('-', '+') else n                        # -0 random tiling, +0 animated
+    n = n[1:] if n[:1] in ('{', '!', '~', ' ') else n
+    if table is not None:
+        m = table.get(n[:12], 'C')
+        return m if m in 'MDVGTSWPYFN' else 'C'                    # X (grass) has no sounds of its own in the game: concrete
+    return next((m for m, words in MATERIAL_WORDS if any(w in n for w in words.split())), 'C')
+
+
+def material_rows(bsp, table, ox, oy):
+    """maps/<name>/materials.txt: every solid face that isn't concrete, a line each: the letter (+ the id of the door or mover, the points are then relative
+    to its origin, as in mesh.txt), then x y z of its corners in whole units. A flat box along the axes is only its two corners."""
+    lump = bsp.raw(2)
+    names = [decode_miptex(lump, o)[0] for o in struct.unpack_from(f'<{struct.unpack_from("<i", lump)[0]}i', lump, 4)]
+    mats = [None if n in INVISIBLE or n == 'sky' or n[:1] == '!' else material_of(n, table) for n in names]
+    doors = {int(e['model'][1:]): n for n, e, *_ in door_entities(bsp) + mover_entities(bsp)}
+    models = [0] + [int(e['model'][1:]) for e in bsp.entities if e.get('model', '').startswith('*') and e.get('classname') in SOLID_ENTS]
+    rows = []
+    for m in models:
+        door = doors.get(m, 0)
+        first, num = bsp.models[m][14:16]
+        for f in bsp.faces[first:first + num]:
+            mat = mats[bsp.texinfo[f[4]][8]]
+            if mat in (None, 'C'):
+                continue
+            pts = [(round(x + (0 if door else ox)), round((0 if door else oy) - y), round(z)) for x, y, z in bsp.face_points(f).tolist()]
+            pts = [p for i, p in enumerate(pts) if p != pts[i - 1]]
+            lo, hi = [min(c) for c in zip(*pts)], [max(c) for c in zip(*pts)]
+            if len(pts) < 3 or sum(a == b for a, b in zip(lo, hi)) > 1:
+                continue                                           # thinner than a unit
+            if all(all(c in (a, b) for c, a, b in zip(p, lo, hi)) for p in pts) and any(a == b for a, b in zip(lo, hi)) and len(set(pts)) == 4:
+                pts = [lo, hi]
+            rows.append(mat + str(door or '') + ' ' + ' '.join(str(c) for p in pts for c in p))
+    return sorted(set(rows))
+
+
+def write_materials(bsp, bsp_path, path, ox, oy, materials=None):
+    table = load_materials(bsp_path, materials)
+    rows = material_rows(bsp, table, ox, oy)
+    path.write_text('\n'.join(rows) + '\n')
+    how = 'from the materials list of the game' if table is not None else 'guessed from the texture names: no sound/materials.txt found'
+    LOG(f'materials.txt: {len(rows)} faces that are not concrete ({how})')
 
 
 def vec3(s, default=(0.0, 0.0, 0.0)):
@@ -911,6 +1065,110 @@ def ambient_rows(bsp, ox, oy):
     return rows
 
 
+def room_rows(bsp, ox, oy):
+    """@rooms: the env_sound entities, the echo of the place you are in. Row: x y z radius roomtype (0 none ... 28, see engine/reverb.lua)."""
+    rows = []
+    for e in bsp.entities:
+        if e.get('classname') == 'env_sound':
+            x, y, z = vec3(e.get('origin'))
+            rows.append((round(x + ox, 1), round(oy - y, 1), round(z, 1), int(float(e.get('radius', 0) or 0)), int(float(e.get('roomtype', 0) or 0))))
+    return rows
+
+
+def logic_rows(bsp, ox, oy):
+    """@logic: what the map's triggers do besides working doors. The first word of a row says what it is; names are n_<targetname>.
+    trigger x0 y0 z0 x1 y1 z1 flags wait delay target message(or -)      a volume a body touches (trigger_multiple / once)
+    button  x0 y0 z0 x1 y1 z1 flags wait delay target sound              a button that works no door (those are in @usables)
+    relay   name delay target             multi_manager and trigger_relay: `target` goes off `delay` seconds after `name`
+    start   delay target                  trigger_auto: goes off with the round
+    bomb    x0 y0 z0 x1 y1 z1 target      goes off when the bomb explodes in this bomb site
+    broken  breakable target              goes off when that breakable (id in @breakables) breaks
+    break   name breakable                a breakable that something breaks (the walls and crates of a bomb site)
+    sound   name x y z volume pitch flags wav        an ambient_generic that something sets off
+    view    name x y z yaw pitch seconds  trigger_camera: whoever set it off sees through this camera (radians, pitch up)
+    boom    name x y z magnitude          env_explosion
+    hurt    x0 y0 z0 x1 y1 z1 damage      trigger_hurt (damage a second)
+    spark   x y z maxdelay                env_spark that is on from the start
+    door    id damage locked unlocked     a door that crushes, or has a lock sound (ButtonSound numbers)"""
+    rows, num = [], lambda e, k, d=0.0: float(e.get(k) or d)
+    name = lambda s: 'n_' + re.sub(r'\s+', '_', s)
+    flags = lambda e: int(num(e, 'spawnflags'))
+
+    def box(e):
+        x0, y0, z0, x1, y1, z1 = bsp.models[int(e['model'][1:])][:6]
+        x, y, z = vec3(e.get('origin'))
+        return tuple(round(v, 2) for v in (x0 + x + ox, oy - y1 - y, z0 + z, x1 + x + ox, oy - y0 - y, z1 + z))
+
+    def at(e):
+        x, y, z = vec3(e.get('origin'))
+        return round(x + ox, 1), round(oy - y, 1), round(z, 1)
+    doors = {e['targetname'] for _, e in door_entities(bsp) if e.get('targetname')}
+    named = {e['targetname']: e for e in bsp.entities if e.get('targetname')}
+    for n, e in door_entities(bsp):
+        extra = [int(num(e, k)) for k in ('dmg', 'locked_sound', 'unlocked_sound')]
+        if any(extra):
+            rows.append(('door', n, *extra))
+    for n, e, _ in breakable_entities(bsp):
+        if e.get('target'):
+            rows.append(('broken', n, name(e['target'])))
+        if e.get('targetname'):
+            rows.append(('break', name(e['targetname']), n))
+    passed = {r[4] for r in mover_rows(bsp, ox, oy)[1]}         # (what a train sets off on its round)
+    for e in bsp.entities:
+        cls, target, brush = e.get('classname'), e.get('target'), e.get('model', '').startswith('*')
+        if cls in ('trigger_multiple', 'trigger_once') and brush and target and target not in doors and not flags(e) & 2:
+            rows.append(('trigger', *box(e), flags(e), -1 if cls == 'trigger_once' else num(e, 'wait', 0.2), num(e, 'delay'), name(target),
+                         re.sub(r'\s+', '_', (e.get('message') or '').strip()) or '-'))
+        elif cls in ('func_button', 'func_rot_button') and brush and target not in doors:
+            rows.append(('button', *box(e), flags(e), num(e, 'wait', 1), num(e, 'delay'), name(target) if target else '-', int(num(e, 'sounds'))))
+        elif cls == 'multi_manager' and e.get('targetname'):
+            for k, v in e.items():
+                if k not in ('classname', 'targetname', 'origin', 'spawnflags', 'angles', 'angle', 'wait'):
+                    try:
+                        rows.append(('relay', name(e['targetname']), float(v), name(k.split('#')[0])))
+                    except ValueError:
+                        pass
+        elif cls == 'trigger_relay' and e.get('targetname') and target:
+            rows.append(('relay', name(e['targetname']), num(e, 'delay'), name(target)))
+        elif cls == 'trigger_auto' and target:
+            rows.append(('start', num(e, 'delay'), name(target)))
+        elif cls == 'func_bomb_target' and brush and target:
+            rows.append(('bomb', *box(e), name(target)))
+        elif cls == 'ambient_generic' and e.get('targetname'):
+            for r in ambient_rows(argparse.Namespace(entities=[e]), ox, oy):
+                rows.append(('sound', name(e['targetname']), *r))
+        elif cls == 'trigger_camera' and e.get('targetname'):
+            (x, y, z), look = vec3(e.get('origin')), named.get(target)
+            dx, dy, dz = (b - a for a, b in zip((x, y, z), vec3(look.get('origin')))) if look else (1.0, 0.0, 0.0)
+            rows.append(('view', name(e['targetname']), *at(e), round(-math.atan2(dy, dx), 3), round(math.atan2(dz, math.hypot(dx, dy)), 3), num(e, 'wait', 10)))
+        elif cls == 'env_explosion' and e.get('targetname'):
+            rows.append(('boom', name(e['targetname']), *at(e), int(num(e, 'iMagnitude'))))
+        elif cls == 'trigger_hurt' and brush and num(e, 'dmg') > 0:
+            rows.append(('hurt', *box(e), num(e, 'dmg')))
+        elif cls == 'env_spark' and (not e.get('targetname') or flags(e) & 64):
+            rows.append(('spark', *at(e), num(e, 'MaxDelay')))
+    # what nothing listens to is left out (lights, sprites and the like that this port does not switch)
+    goes = {'trigger': 10, 'relay': 3, 'start': 2, 'bomb': 7, 'broken': 2}
+
+    def ends(rows):                                            # the names that lead to something, through any number of relays
+        live = {r[1] for r in rows if r[0] in ('sound', 'view', 'boom', 'break')} | {name(d) for d in doors}
+        while True:
+            more = {r[1] for r in rows if r[0] == 'relay' and r[3] in live} - live
+            if not more:
+                return live
+            live |= more
+    rows = [r for r in rows if r[0] != 'relay' or r[1] != r[3]]        # (a manager that calls its own name is still busy: nothing happens)
+    heard = ends(rows)
+    while True:
+        keep = [r for r in rows if r[0] not in goes or r[goes[r[0]]] in heard or (r[0] == 'trigger' and r[11] != '-')]
+        fired = {r[goes[r[0]]] for r in keep if r[0] in goes} | {r[10] for r in keep if r[0] == 'button'} | {name(e['target']) for _, e in door_entities(bsp) if e.get('target')} | passed
+        keep = [r for r in keep if r[0] not in ('relay', 'sound', 'view', 'boom', 'break') or r[1] in fired]        # (and what nothing sets off)
+        heard = ends(keep)
+        if len(keep) == len(rows):
+            return keep
+        rows = keep
+
+
 # Spawn entities. Counter-Strike 1.6: info_player_deathmatch = Terrorist, info_player_start = Counter-Terrorist. Other games / mods
 # use other names; those are collected too, so a map that is not a CS map still gets somewhere to spawn.
 SPAWN_T = ('info_player_deathmatch', 'info_player_terrorist', 'info_player_team1')
@@ -1005,7 +1263,7 @@ def floor_cells(bsp, cell=32):
                  nez=r[2], swz=r[2], place='', attr=0, links=[], id=0) for r, gy in out]
 
 
-USES = ('auto', 'bomb', 'hostage', 'vip', 'elim', 'sandbox')   # what a map is used for ("gamemode:<id>" picks a gamemode of an addon)
+USES = ('auto', 'bomb', 'hostage', 'vip', 'escape', 'elim', 'sandbox')   # what a map is used for ("gamemode:<id>" picks a gamemode of an addon)
 
 
 def parse_use(use):
@@ -1031,6 +1289,21 @@ def world_sections(text, names):
         elif cur and ln.strip():
             found[cur].append(ln.strip())
     return found
+
+
+def objective_rows(bsp, ox, oy):
+    """The sections of assassination and escape maps: VIP safety zones and escape zones as boxes, and the VIP's own spawn point."""
+    rows = {'vipzone': [], 'vipstart': [], 'escapezone': []}
+    for e in bsp.entities:
+        cls, m = e.get('classname'), e.get('model', '')
+        if cls in ('func_vip_safetyzone', 'func_escapezone') and m.startswith('*'):
+            x0, y0, z0, x1, y1, z1 = bsp.models[int(m[1:])][:6]
+            rows['vipzone' if cls == 'func_vip_safetyzone' else 'escapezone'].append((x0 + ox, oy - y1, z0, x1 + ox, oy - y0, z1))
+        elif cls == 'info_vip_start' and 'origin' in e:
+            x, y, z = map(float, e['origin'].split())
+            yaw = float(e.get('angles', f"0 {e.get('angle', 0)} 0").split()[1])
+            rows['vipstart'].append((x + ox, oy - y, z - 36, -math.radians(yaw)))
+    return rows
 
 
 def write_world(bsp, areas, ox, oy, path, radar_scale, use=None):
@@ -1084,7 +1357,11 @@ def write_world(bsp, areas, ox, oy, path, radar_scale, use=None):
     section('rescue', rescue)
     buyrows = buy_zone_rows(bsp, ox, oy)
     section('buyzones', buyrows)
-    vip = any(e.get('classname') == 'info_vip_start' for e in bsp.entities)
+    objective = objective_rows(bsp, ox, oy)
+    for name, zone in objective.items():
+        if zone:
+            section(name, zone)
+    vip, escape = objective['vipstart'], objective['escapezone']
 
     # bomb sites: named A / B after the nav places inside them
     named = []
@@ -1136,13 +1413,18 @@ def write_world(bsp, areas, ox, oy, path, radar_scale, use=None):
     drows = door_rows(bsp, ox, oy)
     section('doors', drows)
     section('breakables', breakable_rows(bsp, ox, oy))
+    for name, rows in zip(('movers', 'paths'), mover_rows(bsp, ox, oy)):
+        if rows:
+            section(name, rows)
     section('usables', use_rows(bsp, ox, oy, {e['targetname'] for _, e in door_entities(bsp) if e.get('targetname')}))
     section('ambients', ambient_rows(bsp, ox, oy))
+    section('rooms', room_rows(bsp, ox, oy))
+    section('logic', logic_rows(bsp, ox, oy))
     w = bsp.models[0][3] + ox
     h = oy - bsp.models[0][1]
     section('meta', [(float(w), float(h), radar_scale)])
     # what the entities say: a map with none of Counter-Strike's objectives and no proper set of CS spawns is not a CS map: sandbox
-    detected = 'bomb' if sites else 'hostage' if (hostages or rescue) else 'vip' if vip else 'elim' if (cs_spawns or buyrows) else 'sandbox'
+    detected = 'bomb' if sites else 'hostage' if (hostages or rescue) else 'vip' if vip else 'escape' if escape else 'elim' if (cs_spawns or buyrows) else 'sandbox'
     mode, gamemode = detected, ''
     if use == 'auto':
         gamemode = (old.get('gamemode') or [''])[0] or ('sandbox' if detected == 'sandbox' else '')
@@ -1152,13 +1434,13 @@ def write_world(bsp, areas, ox, oy, path, radar_scale, use=None):
         mode, gamemode = 'sandbox', 'sandbox'
     else:                                                       # a Counter-Strike objective the map has to be able to play
         need = {'bomb': (sites, 'bomb sites (func_bomb_target)'), 'hostage': (hostages, 'hostages (hostage_entity)'),
-                'vip': (vip, 'a VIP start (info_vip_start)')}
+                'vip': (vip, 'a VIP start (info_vip_start)'), 'escape': (escape, 'an escape zone (func_escapezone)')}
         if use in need and not need[use][0]:
             _fail(f'This map has no {need[use][1]}, so it cannot be used as "{use}". It is {detected} as it stands: pick that, "elim" or "sandbox".')
         mode = use
     if gamemode:
         out += ['@gamemode', gamemode]
-    out += ['@uses', ' '.join(m for m, ok in (('bomb', sites), ('hostage', hostages), ('vip', vip), ('elim', True), ('sandbox', True)) if ok)]   # (for Studio's "use as")
+    out += ['@uses', ' '.join(m for m, ok in (('bomb', sites), ('hostage', hostages), ('vip', vip), ('escape', escape), ('elim', True), ('sandbox', True)) if ok)]   # (for Studio's "use as")
     if old.get('weapons'):
         out += ['@weapons', *old['weapons']]
     out.append('@mode')
@@ -1196,7 +1478,7 @@ def draw_radar(areas, ox, oy, scale, size, path, factor=1):   # factor 4 = the b
     img.resize(size, Image.LANCZOS).save(path)
 
 
-GOLDSRC_VERSION = 9      # written into every chart as "GoldSrcVersion". Hosts and players whose charts differ are offered a verify/repair of the mod,
+GOLDSRC_VERSION = 11      # written into every chart as "GoldSrcVersion". Hosts and players whose charts differ are offered a verify/repair of the mod,
                          # which is how an update gets forced. Bump it with dev-tools/bump_chart_version.py (it keeps this number in step).
 
 
@@ -1296,10 +1578,10 @@ def inspect_bsp(path):
     sites = sum(1 for c in classes if c == 'func_bomb_target' or c == 'info_bomb_target')
     hostages = sum(1 for c in classes if c == 'hostage_entity')
     rescue = sum(1 for c in classes if c in ('func_hostage_rescue', 'info_hostage_rescue'))
-    vip = 'info_vip_start' in classes
-    detected = 'bomb' if sites else 'hostage' if (hostages or rescue) else 'vip' if vip else 'elim' if (cs or buy_zone_rows(bsp, 0, 0)) else 'sandbox'
-    kind = {'bomb': 'bomb defusal', 'hostage': 'hostage rescue', 'vip': 'VIP assassination', 'elim': 'elimination', 'sandbox': 'sandbox (not a CS map)'}[detected]
-    can = ['auto', *(m for m, ok in (('bomb', sites), ('hostage', hostages), ('vip', vip)) if ok), 'elim', 'sandbox']     # what this map can be used as
+    vip, escape = 'info_vip_start' in classes, 'func_escapezone' in classes
+    detected = 'bomb' if sites else 'hostage' if (hostages or rescue) else 'vip' if vip else 'escape' if escape else 'elim' if (cs or buy_zone_rows(bsp, 0, 0)) else 'sandbox'
+    kind = {'bomb': 'bomb defusal', 'hostage': 'hostage rescue', 'vip': 'VIP assassination', 'escape': 'escape', 'elim': 'elimination', 'sandbox': 'sandbox (not a CS map)'}[detected]
+    can = ['auto', *(m for m, ok in (('bomb', sites), ('hostage', hostages), ('vip', vip), ('escape', escape)) if ok), 'elim', 'sandbox']     # what this map can be used as
     return dict(wads=bsp_wads(path), spawns=len(spawns), cs_spawns=cs, bomb_sites=sites, hostages=hostages, mode=kind, detected=detected, uses=can,
                 doors=sum(1 for c in classes if c in DOOR_ENTS), breakables=classes.count('func_breakable'), name=Path(path).stem)
 
@@ -1309,7 +1591,7 @@ def clean_name(text):
 
 
 def convert(bsp_path, name=None, wads=(), nav=None, out=None, title=None, pages=3, world_only=False, graphics_only=False,
-            week=None, game_root=None, log=None, use=None):
+            week=None, game_root=None, log=None, use=None, materials=None, materials_only=False):
     """Convert one map into the mod folder `out` (default: this repo's Counter-Strike mod). The same thing the command line does.
     nav: a .nav path, or None to look next to the .bsp (no file: the map works without bots). Raises ConvertError for anything the person
     can fix. Returns a dict: name, mode, sites, nav_areas, missing_textures, wads_missing."""
@@ -1321,12 +1603,12 @@ def convert(bsp_path, name=None, wads=(), nav=None, out=None, title=None, pages=
     if log:
         LOG = log
     try:
-        return _convert(Path(bsp_path), clean_name(name or Path(bsp_path).stem), list(wads), nav, title, pages, world_only, graphics_only, week, use)
+        return _convert(Path(bsp_path), clean_name(name or Path(bsp_path).stem), list(wads), nav, title, pages, world_only, graphics_only, week, use, materials, materials_only)
     finally:
         OUT, LOG, ROOT = old
 
 
-def _convert(bsp_path, name, wads, nav, title, pages, world_only, graphics_only, week, use=None):
+def _convert(bsp_path, name, wads, nav, title, pages, world_only, graphics_only, week, use=None, materials=None, materials_only=False):
     use = parse_use(use)                                       # (before the slow part)
     if use != 'auto' and not use.startswith('gamemode:'):
         info = inspect_bsp(bsp_path) if bsp_path.exists() else None
@@ -1343,6 +1625,9 @@ def _convert(bsp_path, name, wads, nav, title, pages, world_only, graphics_only,
         _fail(f'No nav mesh at {nav}.')
 
     bsp = Bsp(bsp_path)
+    if materials_only:
+        write_materials(bsp, bsp_path, OUT / 'maps' / name / 'materials.txt', 64 - bsp.models[0][0], bsp.models[0][4] + 64, materials)
+        return dict(name=name, out=OUT)
     textures, missing = load_textures(bsp, wads)
     areas = read_nav(nav) if nav.exists() else []
     if not areas:
@@ -1381,6 +1666,7 @@ def _convert(bsp_path, name, wads, nav, title, pages, world_only, graphics_only,
     for m in meshes:                                           # kind 0: plain, 1: lit (texture x overbright, then the lightmap layer), 2: translucent water, 3: glass (alpha 0-255 in the 6th number)
         out += [f"{m['tex']} {len(m['v']) // 7} {len(m['i'])} {m['door']} {m['kind']} {m['alpha']}", ' '.join(num(x) for x in m['v']), ' '.join(map(str, m['i']))]
     (OUT / 'maps' / name / 'mesh.txt').write_text('\n'.join(out) + '\n')
+    write_materials(bsp, bsp_path, OUT / 'maps' / name / 'materials.txt', ox, oy, materials)
     try:                                                       # the sky box (worldspawn's skyname -> gfx/env/<sky>{rt,bk,lf,ft,up,dn}.tga); optional
         import bake_skies
         bake_skies.bake_sky(bsp, name, OUT, game_dir=bsp_path.resolve().parent.parent, log=LOG)
@@ -1399,7 +1685,7 @@ def _convert(bsp_path, name, wads, nav, title, pages, world_only, graphics_only,
     draw_radar(ra, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar.png')
     draw_radar(ra, ox, oy, scale, (math.ceil(w * scale), math.ceil(h * scale)), img / 'radar_hi.png', 4)
     wk = add_song(name, title, week)
-    LOG(f'done: "{name}" added to {OUT.name} ({wk.name}). Mode: {mode}{', gamemode ' + gamemode if gamemode else ''}. Bomb sites: {", ".join(s[0] for s in sites) or "none"}; {len(areas) or "no"} nav areas{"" if areas else " (bots off)"}.')
+    LOG(f'done: "{name}" added to {OUT.name} ({wk.name}). Mode: {mode}{", gamemode " + gamemode if gamemode else ""}. Bomb sites: {", ".join(s[0] for s in sites) or "none"}; {len(areas) or "no"} nav areas{"" if areas else " (bots off)"}.')
     result.update(mode=mode, gamemode=gamemode, sites=[s[0] for s in sites], week=wk.name)
     have = {Path(w).name.lower() for w in wads}
     result['wads_missing'] = [w for w in bsp_wads(bsp_path) if w not in have] if missing else []
@@ -1419,6 +1705,8 @@ def main():
     ap.add_argument('--name', help='map name (default: the bsp file name)')
     ap.add_argument('--world-only', action='store_true', help='only rewrite maps/<name>/world.txt (collision, nav, ladders...), not the textures')
     ap.add_argument('--graphics-only', action='store_true', help='rewrite only the textures, lightmap and mesh.txt, and add the @breakables section to world.txt (keeps a hand-edited world.txt)')
+    ap.add_argument('--materials', help='the game\'s sound/materials.txt (default: the one of the game folder the bsp is in)')
+    ap.add_argument('--materials-only', action='store_true', help='only write maps/<name>/materials.txt (footstep and impact materials) of a map that is already converted')
     ap.add_argument('--pages', type=int, default=3, help='maximum texture pages (default 3)')
     ap.add_argument('--pack', help='write into this mod folder (an addon) instead of the Counter-Strike mod')
     ap.add_argument('--title', help='a new addon\'s display name (default: the folder name)')
@@ -1426,7 +1714,8 @@ def main():
     ap.add_argument('--use', default='auto', help='what the map is used for: ' + ', '.join(USES) + ', or gamemode:<id> (default: auto, from what the map contains)')
     args = ap.parse_args()
     try:
-        convert(args.bsp, args.name, args.wad, args.nav, args.pack, args.title, args.pages, args.world_only, args.graphics_only, args.week, use=args.use)
+        convert(args.bsp, args.name, args.wad, args.nav, args.pack, args.title, args.pages, args.world_only, args.graphics_only, args.week, use=args.use,
+                materials=args.materials, materials_only=args.materials_only)
     except ConvertError as e:
         sys.exit(str(e))
 

@@ -15,7 +15,7 @@ function H.spawnBots(myTeam)
     end
 end
 function H.net(sid, body) return handleNet(sid, body) end
-function H.suicide(s) die(s, s.sid, 0, false) end
+function H.suicide(s) s.kills = s.kills - 1 die(s, s.sid, 0, false) end
 function H.teamChanging(s) if bomb.carrier == s.sid then dropBomb(s, true) end end
 function H.notAlive()
     plantProg, defuseProg = 0, 0
@@ -51,14 +51,14 @@ function H.input(dt)
             runHaxeCode("game.variables.set('csFree', false); game.variables.remove('csLX'); game.variables.remove('csWait');")
         end
     end
-    local inZone, inTime = buyAllowed()
+    local inZone, inTime, whyNot = buyAllowed()
     local canBuyNow = inTime and inZone
     V.inBuyZone, V.canBuy = inZone, canBuyNow
     if tapped('B') then
         if V.buy ~= nil then V.buy = nil
         elseif canBuyNow then V.buy, V.buyMsg = 0, ''
         elseif me.alive then
-            V.buyNote = inTime and 'You are not in a buy zone.' or 'The buy time has expired.'
+            V.buyNote = whyNot or (inTime and 'You are not in a buy zone.' or 'The buy time has expired.')
             V.buyNoteUntil = clock + 2
         end
     end
@@ -83,6 +83,7 @@ function H.input(dt)
             if row then
                 local count = (V.buy == 0) and #BUY_TREE or #buyOptions(me, V.buy)
                 if row <= count then buyPress(row)
+                elseif V.buy == 0 and row == count + 1 then V.buy, V.buyMsg = 'presets', ''
                 elseif row == count + 2 then V.buy = (V.buy ~= 0) and 0 or nil end          -- the Back / Exit row
             end
         end
@@ -182,7 +183,7 @@ function H.actions(dt, live, len, holding)
             if d then
                 net(string.format('I|0|%d|%d|%d|%s|%d|%d|%d', floor(d.x), floor(d.y), floor(d.z), me.sid, floor(d.vx), floor(d.vy), floor(d.vz)))
             end
-        elseif not dropCurrentWeapon(me, false) then
+        elseif not SHIELD.drop() and not dropCurrentWeapon(me, false) then
             playFlat('cstrike/common/wpn_denyselect', 0.4)
         end
     end
@@ -199,7 +200,7 @@ function H.actionsPost(dt, len)
         defuseProg = defuseProg + dt
         aiNoise(bomb.x, bomb.y, bomb.z, 700, 1, 'defuse')
         if defuseProg >= defuseTime(me) then
-            defuseBomb()
+            defuseBomb(me.sid)
             me.kills = me.kills + 3                          -- frags for the defuser
             ACH.defused()
             net('D|1')
@@ -249,14 +250,19 @@ function H.songEnded() ST.finish() end
 
 -- ===== 3D objects =====
 function H.drawSoldiers(ct)
-    for i = 1, 4 do                                         -- hostages use slots 20-23
+    for i = 1, HOST.SLOTS do                                -- hostages use the slots after the 20 of the players
         local h = hosts[i]
         if h and h.state ~= 2 then
             local moving = h.drawX and (abs(h.x - h.drawX) + abs(h.y - h.drawY) > 0.3)
             h.drawX, h.drawY = h.x, h.y
             if moving then h.walkUntil = clock + 0.25 end
-            local pose                                      -- 0-5 crouched and waiting, 6-9 standing, 10-17 walking
-            if BSP.hostageBlends() then
+            local pose                                      -- 0-5 crouched and waiting, 6-9 standing, 10-17 walking, 18-23 dying, 24-27 flinching
+            local flinch = clock - (h.flinchAt or -9)
+            if h.state == 3 then
+                local f = (clock - (h.deadAt or 0)) * 3.2
+                pose = BSP.hostageBlends() and BL.pose(BL.host[4], f) or 18 + min(5, floor(f))
+            elseif flinch < HOST.FLINCH and clock >= (h.walkUntil or 0) then pose = 24 + floor(flinch / HOST.FLINCH * 4)
+            elseif BSP.hostageBlends() then
                 if h.state == 0 then pose = BL.pose(BL.host[1], clock * 9.8)
                 elseif clock < (h.walkUntil or 0) then pose = BL.pose(BL.host[3], clock * 9.4)
                 else pose = BL.pose(BL.host[2], clock * 2.4) end
@@ -276,7 +282,7 @@ function H.drawObjects(ct)
     if bomb.dropped and not bomb.planted then BSP.bomb(true, bomb.dropped.x, bomb.dropped.y, bomb.dropped.z, false, true)
     else BSP.bomb(bomb.planted and not bomb.defused and not bomb.exploded, bomb.x, bomb.y, bomb.z, clock < V.beepUntil) end
     for _, d in ipairs(droppedWeapons) do
-        BSP.dropWeapon(d.uid, viewOf(d.weapon) - 1, d.x, d.y, d.z, d.ang, ct.x, ct.y)
+        BSP.dropWeapon(d.uid, SIL.model(d.weapon, d.silenced), d.x, d.y, d.z, d.ang, ct.x, ct.y)
     end
     local ni, bi = 0, 0
     for _, n in ipairs(nades) do
@@ -323,7 +329,6 @@ function H.radar(place)
 end
 function H.createHud()
     mkText('csScore', '', 0, 10, VIEW_W, 22, 'FFFFFF', 'center')
-    mkText('csTimer', '', 0, VIEW_H - 62, VIEW_W, 34, HUD_COLOR, 'center')
     for i = 1, 4 do                                           -- who is talking on the radio (bots), bottom right
         local y = VIEW_H - 150 - i * 30
         mkRect('csVoiceBG' .. i, VIEW_W - 250, y, 220, 26, '000000', 0)
@@ -331,9 +336,10 @@ function H.createHud()
         mkText('csVoice' .. i, '', VIEW_W - 238, y + 3, 200, 17, 'FFFFFF', 'left')
     end
     mkText('csBanner', '', 0, 200, VIEW_W, 32, 'FFFFFF', 'center')
-    mkText('csMoney', '', VIEW_W - 428, VIEW_H - 100, 400, 30, 'FFD060', 'right')
     -- the buy menu, in the style of the CS 1.6 text menu: a translucent panel on the left, orange entries, grey when unaffordable
     mkRect('csBuyBG', BUY.x, BUY.y, BUY.w, BUY.bgH, '000000', 0.55)
+    mkRect('csBuyHot', BUY.x + 6, BUY.y, BUY.w - 12, BUY.rowH, 'C01C00', 0.55)        -- the entry under the pointer, in the Source look
+    setProperty('csBuyHot.visible', false)
     mkText('csBuyT', '', BUY.x + 14, BUY.y + 10, BUY.w - 28, 20, 'FFFFFF', 'left')
     mkText('csBuyM', '', BUY.x + 14, BUY.y + 10, BUY.w - 28, 20, 'FFD060', 'right')
     for i = 1, BUY.rows do
@@ -341,7 +347,6 @@ function H.createHud()
         mkText('csBuyP' .. i, '', BUY.x + BUY.w - 114, BUY.y + 42 + (i - 1) * BUY.rowH, 100, 18, BUY.on, 'right')
     end
     mkText('csBuyNote', '', 0, VIEW_H / 2 + 90, VIEW_W, 20, 'FF5A5A', 'center')
-    mkText('csBuyZone', '', 28, VIEW_H - 100, 300, 16, '40E040', 'left')
     setProperty('csBuyBG.visible', false)
     mkRect('csBarBG', VIEW_W / 2 - 150, 520, 300, 14, '000000', 0.6)
     mkRect('csBar', VIEW_W / 2 - 150, 520, 1, 14, 'FFA000', 1)
@@ -352,21 +357,6 @@ function H.createHud()
 end
 function H.hud(dt, t)
     if CH then CH.hud() end
-    local timerText = ''
-    if game.phase == PH_FREEZE then
-        timerText = string.format('0:%02d', ceil(max(0, (game.phaseMs + (CFG.freeze * 1000) - t) / 1000)))
-    elseif game.phase == PH_LIVE then
-        if bomb.planted and not bomb.defused then
-            timerText = 'BOMB PLANTED'
-        elseif isPractice(#teamMembers(0), #teamMembers(1)) then
-            timerText = ''                                   -- nothing to count down to
-        else
-            local left = max(0, (game.phaseMs + (CFG.round * 1000) - t) / 1000)
-            timerText = string.format('%d:%02d', floor(left / 60), floor(left % 60))
-        end
-    end
-    setText('csTimer', timerText)
-    setText('csMoney', string.format('$ %d', floor(me.money)))
     -- the buy menu
     if not me.alive then V.radio = nil end
     local open = V.buy ~= nil or V.radio ~= nil
@@ -379,58 +369,63 @@ function H.hud(dt, t)
             rows[#rows + 1] = { byInput('Close  (' .. RADIO_KEYS[V.radio] .. ')', 'Close'), '', true }
         elseif V.buy == 0 then
             for i, page in ipairs(BUY_TREE) do rows[#rows + 1] = { i .. '. ' .. page.label, '', true, true } end
-            rows[#rows + 1] = { '', '', true }
+            rows[#rows + 1] = { byInput('P. ', '') .. BUY_TREE.presets.label, '', true, true }
             rows[#rows + 1] = { byInput('Exit  (Esc)', 'Exit'), '', true, true }
         else
             title = BUY_TREE[V.buy].label
-            for i, o in ipairs(buyOptions(me, V.buy)) do rows[#rows + 1] = { i .. '. ' .. o.name, '$' .. o.price, me.money >= o.price, true } end
+            local options, at = buyOptions(me, V.buy), buyRowAt()
+            V.buyItem = options[at] or V.buyPage == V.buy and V.buyItem or options[1]       -- (the picture next to the menu)
+            V.buyPage = V.buy
+            for i, o in ipairs(options) do rows[#rows + 1] = { i .. '. ' .. o.name, o.price and '$' .. o.price or '', me.money >= (o.price or 0), true } end
             rows[#rows + 1] = { '', '', true }
             rows[#rows + 1] = { byInput('Back  (Backspace)', 'Back'), '', true, true }
             if V.buyMsg and V.buyMsg ~= '' then rows[#rows + 1] = { '', '', true } rows[#rows + 1] = { V.buyMsg, '', true } end
         end
         setText('csBuyT', title)
         setText('csBuyM', money)
-        local hover = buyRowAt()
+        local hover, hot = buyRowAt(), false
         for i = 1, BUY.rows do
             local r = rows[i]
             setText('csBuyL' .. i, r and r[1] or '')
             setText('csBuyP' .. i, r and r[2] or '')
             local color = (r and r[3]) and BUY.on or BUY.off
-            if r and r[3] and r[4] and hover == i then color = 'FFFFFF' end                     -- the entry under the pointer
+            if r and r[3] and r[4] and hover == i then                                          -- the entry under the pointer
+                color, hot = 'FFFFFF', CV.cl_hud == 1
+                setProperty('csBuyHot.y', BUY.y + 39 + (i - 1) * BUY.rowH)
+            end
             if V['buyColor' .. i] ~= color then
                 V['buyColor' .. i] = color
                 setTextColor('csBuyL' .. i, color)
                 setTextColor('csBuyP' .. i, color)
             end
         end
+        setProperty('csBuyHot.visible', hot)
         -- the panel is as tall as the page needs; scale about the top edge
         local want = 42 + #rows * BUY.rowH + 14
         local k = want / BUY.bgH
         setProperty('csBuyBG.scale.y', k)
         setProperty('csBuyBG.y', BUY.y - BUY.bgH / 2 * (1 - k))
     else
+        setProperty('csBuyHot.visible', false)
+        V.buyPage = nil
         for _, tag in ipairs({ 'csBuyT', 'csBuyM' }) do setText(tag, '') end
         for i = 1, BUY.rows do setText('csBuyL' .. i, '') setText('csBuyP' .. i, '') end
     end
     setProperty('csBuyBG.visible', open)
     setText('csBuyNote', (V.buyNote and clock < (V.buyNoteUntil or 0)) and V.buyNote or '')
-    setText('csBuyZone', (V.canBuy and me.alive) and byInput('BUY ZONE  (B)', '') or '')
     local prog, label = 0, ''
-    if plantProg > 0 then prog, label = min(1, plantProg / PLANT_TIME), byInput('PLANTING THE BOMB  (keep the mouse button down)', 'PLANTING THE BOMB  (keep holding FIRE)') end
-    if defuseProg > 0 then prog, label = min(1, defuseProg / defuseTime(me)), (me.kit and 'DEFUSING WITH THE DEFUSE KIT' or 'DEFUSING WITHOUT A DEFUSE KIT') .. byInput('  (hold E)', '  (keep holding USE)') end
+    if plantProg > 0 then prog, label = min(1, plantProg / PLANT_TIME), byInput('PLANTING THE BOMB  (keep the mouse button down)', 'PLANTING THE BOMB  (keep holding FIRE)', 'PLANTING THE BOMB  (keep holding RT)') end
+    if defuseProg > 0 then prog, label = min(1, defuseProg / defuseTime(me)), (me.kit and 'DEFUSING WITH THE DEFUSE KIT' or 'DEFUSING WITHOUT A DEFUSE KIT') .. byInput('  (hold E)', '  (keep holding USE)', '  (keep holding X)') end
     setProperty('csBarBG.visible', prog > 0)
     setProperty('csBar.visible', prog > 0)
     if prog > 0 then setGraphicSize('csBar', max(1, floor(300 * prog)), 14) updateHitbox('csBar') end
     if me.alive and game.phase == PH_LIVE and me.team == 0 and not bomb.planted and plantProg == 0 and siteAt(me) and bomb.carrier == me.sid then
-        label = me.weapon == W_C4 and byInput('HOLD THE MOUSE BUTTON TO PLANT THE BOMB', 'HOLD FIRE TO PLANT THE BOMB') or byInput('YOU ARE AT A BOMB SITE   (5: take out the C4)', 'YOU ARE AT A BOMB SITE   (tap C4)')
-    end
-    if label == '' and me.alive and game.phase == PH_LIVE and me.team == 0 and not bomb.planted and BSP then
-        if bomb.carrier == me.sid then label = byInput('YOU HAVE THE BOMB   (5: take it out, G: drop)', 'YOU HAVE THE BOMB')
-        elseif bomb.dropped then label = 'THE BOMB IS ON THE GROUND' end
+        label = me.weapon == W_C4 and byInput('HOLD THE MOUSE BUTTON TO PLANT THE BOMB', 'HOLD FIRE TO PLANT THE BOMB', 'HOLD RT TO PLANT THE BOMB') or byInput('YOU ARE AT A BOMB SITE   (5: take out the C4)', 'YOU ARE AT A BOMB SITE   (tap C4)', 'YOU ARE AT A BOMB SITE   (Y: take out the C4)')
     end
     if game.mode == 'hostage' and me.alive and me.team == 1 and game.phase == PH_LIVE and nearestHostage(me.x, me.y, me.jumpZ, 110) then
-        label = byInput('PRESS E TO USE THE HOSTAGE', 'PRESS USE FOR THE HOSTAGE')
+        label = byInput('PRESS E TO USE THE HOSTAGE', 'PRESS USE FOR THE HOSTAGE', 'PRESS X FOR THE HOSTAGE')
     end
+    if label == '' and VIP and ESC then label = VIP.label() or ESC.label() or '' end
     setText('csBarT', label)
 end
 function H.hudSlow()
@@ -470,7 +465,7 @@ function H.command(cmd, arg, words, ctx)
     elseif cmd == 'restart' then
         if online and authoritySid() ~= meSid then say('Only the host can restart') return end
         game.scoreT, game.scoreCT = 0, 0
-        setPhase(PH_FREEZE, game.round + 1)
+        setPhase(PH_FREEZE, game.round + 1, -1, 'Restart')
     elseif cmd == 'mp_maxrounds' or cmd == 'mp_winlimit' or cmd == 'mp_timelimit' or cmd == 'mp_roundtime' or cmd == 'mp_freezetime'
         or cmd == 'mp_startmoney' or cmd == 'mp_buytime' or cmd == 'mp_c4timer' then
         if online and authoritySid() ~= meSid then say('Only the host can change match rules') return end
@@ -548,7 +543,9 @@ function H.command(cmd, arg, words, ctx)
         end
         local added = min(count, MAX_BOTS - botCount())
         if added < 1 then say('Bot limit reached (' .. MAX_BOTS .. ')') return end
+        if team and TR then added = TR.allow(team, added, say) end
         for _ = 1, added do createBot(team or autoBotTeam()) end
+        if (CV.bot_quota or -1) >= 0 then cvarSet('bot_quota', botCount()) end          -- (or the quota would undo it)
         broadcastBots()
         say('Added ' .. added .. (added == 1 and ' bot' or ' bots'))
     elseif cmd == 'bot_kick' then
@@ -562,6 +559,7 @@ function H.command(cmd, arg, words, ctx)
             return
         end
         local removed = kickBots(team)
+        if (CV.bot_quota or -1) >= 0 then cvarSet('bot_quota', botCount()) end
         broadcastBots()
         say('Removed ' .. removed .. (removed == 1 and ' bot' or ' bots'))
     elseif cmd == 'bot_status' then
@@ -629,6 +627,8 @@ function updateBomb(t)
     end
     if bomb.exploded and not bomb.blasted then
         bomb.blasted, bomb.blastAt = true, clock
+        GM.call('explosion', bomb.x, bomb.y, bomb.z, 2)
+        if BSP and BSP.bombed then BSP.bombed(bomb.x, bomb.y, bomb.z) end      -- what the map does with it (more explosions, steam)
         for _, s in ipairs(order) do
             local d = sqrt((s.x - bomb.x) ^ 2 + (s.y - bomb.y) ^ 2 + (s.jumpZ - bomb.z) ^ 2)
             if s.alive and (s.isLocal or (s.isBot and isBotAuthority())) and d < BOMB_RADIUS

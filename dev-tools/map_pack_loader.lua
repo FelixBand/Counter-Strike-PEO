@@ -19,7 +19,8 @@ addHaxeLibrary('Mods', 'backend')
 if hasGame('Counter-Strike') then
     game = 'Counter-Strike'
 else
-    for mod in string.gmatch(tostring(runHaxeCode("return Mods.getModDirectories().join('|');")), '[^|]+') do
+    runHaxeCode("game.variables.set('csModList', Mods.getModDirectories().join('|'));")      -- (what the code returns doesn't reach Lua)
+    for mod in string.gmatch(tostring(getVar('csModList') or ''), '[^|]+') do
         if hasGame(mod) then game = mod break end
     end
 end

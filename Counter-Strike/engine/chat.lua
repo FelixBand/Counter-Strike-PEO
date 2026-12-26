@@ -2,7 +2,7 @@
 local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
 
 -- The in-game chat: make it exist (also offline), keep it above the game view, and catch our own /commands.
-COMMANDS = 'help noclip god pos kill restart bot_add bot_kick bot_stop bot_status endround lobby leave sv_cheats sky mouse touch_sens lightmap exposure ambients bot_difficulty bot_info bot_chatter mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney mp_buytime mp_c4timer money give endmatch'
+COMMANDS = 'help noclip god pos kill restart bot_add bot_kick bot_stop bot_status endround lobby leave sv_cheats sky mouse lightmap exposure ambients bot_difficulty bot_info bot_chatter mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney mp_buytime mp_c4timer money give endmatch'
     -- the sandbox gamemode's own
     .. ' gamemode gm cvarlist sb_defaults echo impulse ammo armor helmet health sethealth heal respawn setpos tp savepos loadpos notarget'
     .. ' status cleanup bot_kill sv_gravity sv_friction sv_accelerate sv_airaccelerate sv_stopspeed sb_aircap sb_jump sv_maxspeed'
@@ -68,12 +68,14 @@ function runCommand(text)
         return not allowed
     end
     if cmd == 'help' then
-        say('BOTS  (host): /bot_add [count] [ct|t]  /bot_kick [ct|t|all]  /bot_stop [0|1]  /bot_status  /bot_difficulty 0-3  /bot_info  /bot_chatter normal|minimal|off', 190)
+        say('BOTS  (host): /bot_add [count] [ct|t]  /bot_kick [ct|t|all]  /bot_stop [0|1]  /bot_status  /bot_difficulty 0-3  /bot_info  /bot_chatter normal|minimal|off  /bot_quota N (-1: off)  /bot_defer_to_human 0|1', 190)
         say('PLAYER: /noclip  /god  /kill  /pos  /restart  /sv_cheats 0|1  /money N  /give <weapon>', 205)
         say('MATCH  (host): /mp_maxrounds N  /mp_winlimit N  /mp_timelimit MIN  /mp_roundtime SEC  /mp_freezetime SEC  /mp_startmoney N  /mp_buytime SEC  /mp_c4timer SEC  /endmatch  (0 = no limit)', 42)
         say('GAMEMODE: /gamemode [id]   switch while playing (host): counter-strike, sandbox', 145)
         say('GRAPHICS: /lightmap 0|1  /exposure TEXTURE_GAIN LIGHTMAP_GAIN (default 1.00 1.75)', 145)
-        if TOUCH then say('TOUCH: /touch_sens 0.2 - 5   how fast dragging turns you (default 1)', 145) end
+        say('PHONE (host): /mp_touchassist 0-2   phones may use: 0 nothing, 1 auto fire, 2 auto fire and aim assist', 145)
+        if TOUCH then say('TOUCH: the SETUP button or /touch_edit moves the buttons and has the settings (/touch_sens, /touch_tilt ...)   /cl_lowdetail 0|1', 145) end
+        if PAD.id then say('GAMEPAD: /pad_sens 0.2 - 5   how fast the stick turns you   /pad_invert 0|1', 145) end
         GM.call('help', say)
     elseif cmd == 'ambients' then
         if arg == 'retry' then
@@ -95,10 +97,6 @@ function runCommand(text)
         if arg == '1' then CHEATS.freeMouse = true end
         runHaxeCode("game.variables.set('csFree', " .. (CHEATS.freeMouse and 'true' or 'false') .. "); FlxG.mouse.visible = " .. (CHEATS.freeMouse and 'true' or 'false') .. ";")
         say('mouse capture ' .. (CHEATS.freeMouse and 'OFF (pointer free)' or 'ON'))
-    elseif cmd == 'touch_sens' then
-        if not TOUCH then say('/touch_sens is for the touch controls on phones') return end
-        if tonumber(arg) then touchSens(tonumber(arg)) end
-        say('touch look speed ' .. TOUCH.sens .. '   (/touch_sens 0.2 - 5)')
     elseif cmd == 'lightmap' then                           -- debugging: the lightmap layer of the map (on by default)
         if BSP and BSP.lightmap then BSP.lightmap(arg ~= '0') say('lightmaps ' .. (arg ~= '0' and 'ON' or 'OFF')) end
     elseif cmd == 'exposure' then                          -- independently tune texture and lightmap gains

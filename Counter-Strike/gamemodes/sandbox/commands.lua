@@ -65,7 +65,7 @@ local function sandboxCommand(cmd, arg, words, say, needCheats)
     end
 
     -- console variables: no value shows it, a value sets it
-    local c = CV[cmd]
+    local c = SBCV[cmd]
     if c then
         if not arg then say(string.format('%s = %.5g   (default %.5g)  %s', cmd, c.get(), c.def, c.help)) return true end
         local v = tonumber(arg)
@@ -78,7 +78,7 @@ local function sandboxCommand(cmd, arg, words, say, needCheats)
     end
 
     if cmd == 'cvarlist' then
-        for _, name in ipairs(CV_ORDER) do say(string.format('%s = %.5g  %s', name, CV[name].get(), CV[name].help)) end
+        for _, name in ipairs(SBCV_ORDER) do say(string.format('%s = %.5g  %s', name, SBCV[name].get(), SBCV[name].help)) end
     elseif cmd == 'sb_defaults' then
         if hostOnly() then return true end
         cvarDefaults()

@@ -49,7 +49,7 @@ function AMB.start()
                 elseif flags % 8 >= 4 then reach = 1000 / 1.25
                 elseif flags % 16 >= 8 then reach = 1000 / 0.8
                 else reach = 1000 / 1.25 end
-                playLoop(path, x, y, reach, volume, (pitch > 0 and pitch or 100) / 100)
+                playLoop(path, x, y, reach, volume, (pitch > 0 and pitch or 100) / 100, z)
                 ambientPaths[#ambientPaths + 1] = { path = path, volume = volume, pitch = (pitch > 0 and pitch or 100) / 100 }
                 n = n + 1
             else
@@ -70,7 +70,7 @@ function AMB.start()
             )
         end
         haxeLines[#haxeLines + 1] = "createCallback('csLoopStopAll', function() { for (record in csAmbientVoices.copy()) try { record.sound.stop(); } catch (e:Dynamic) {} csAmbientVoices = []; });"
-        haxeLines[#haxeLines + 1] = "createCallback('csAmbientFrame', function(updates:String) { for (entry in updates.split(';')) { var fields = entry.split(','); if (fields.length < 3) continue; var id = Std.parseInt(fields[0]); var record = csAmbientVoices[id - 1]; if (record != null && record.sound != null) { var v = Std.parseFloat(fields[1]); if (v <= 0.001) { if (record.sound.playing) record.sound.pause(); } else { if (!record.sound.playing) record.sound.resume(); record.sound.volume = v; record.sound.pan = Std.parseFloat(fields[2]); } } } });"
+        haxeLines[#haxeLines + 1] = "createCallback('csAmbientFrame', function(updates:String) { for (entry in updates.split(';')) { var fields = entry.split(','); if (fields.length < 3) continue; var id = Std.parseInt(fields[0]); var record = csAmbientVoices[id - 1]; if (record != null && record.sound != null) { var v = Std.parseFloat(fields[1]); if (v <= 0.001) { if (record.sound.playing) record.sound.pause(); } else { if (!record.sound.playing) { record.sound.resume(); var route = game.variables.get('csRoute'); if (route != null) route(record.sound); } record.sound.volume = v; record.sound.pan = Std.parseFloat(fields[2]); } } } });"
         haxeLines[#haxeLines + 1] = "game.variables.set('csAmbientStarted', csAmbientVoices.length);"
         runHaxeCode(table.concat(haxeLines, '\n'))
     end
@@ -104,10 +104,25 @@ function loadMap()
         end
         BSP.onExplode = worldExplosion
         BSP.onLand = function(s, v)                                    -- PM_CheckFalling and CHalfLifeMultiplay::FlPlayerFallDamage
-            WTR.play(v > 580 and 'cstrike/player/pl_fallpain3' or 'cstrike/player/pl_step' .. getRandomInt(1, 4), s, v > 580 and 1 or 0.85)
+            if v > 580 then WTR.play('cstrike/player/pl_fallpain3', s, 1) end
+            MAT.step(s, v > 580 and 1 or 0.85)
+            if s == me then V.punchRoll = v * 0.013 end                    -- (v.punchangle[2])
             if v > 500 and s.sid then hurt(s, (v - 500) * 100 / 600 * 1.25, 1, 'legs', s.sid, 0) end      -- 'legs': no armour
+            if v > 500 and s == me then V.punchUp = 0 end
         end
-        BSP.onTouchHurt = function(s, amount) hurt(s, amount, 1, 'chest', s.sid, 0) end
+        BSP.onTouchHurt = function(s, amount, zone) hurt(s, amount, 1, zone or 'chest', s.sid, 0) end      -- ('legs': no armour)
+        BSP.onSound = function(r, on)                                  -- a map sound that something set off (@logic): name x y z volume pitch flags wav
+            local path, x, y, volume, pitch, flags = 'cstrike/' .. r[9], r[3], r[4], min(1, r[6] / 10), r[7] % 256 / 100, r[8]      -- (the pitch travels as a byte: as_oilrig's -35 is 221)
+            if flags % 64 < 32 and toggleLoop(path, x, y, on) or on then return end
+            if not checkFileExists('sounds/' .. path .. '.ogg') then path = string.lower(path) end
+            if not checkFileExists('sounds/' .. path .. '.ogg') then return end
+            if flags % 2 == 1 then playFlat(path, volume, pitch)       -- heard everywhere; else by its size (attenuation 2, 1.25, 0.8)
+            else playAt(path, x, y, flags % 4 >= 2 and 500 or flags % 8 >= 4 and 800 or flags % 16 >= 8 and 1250 or 800, volume, pitch, r[5]) end
+        end
+        BSP.onMessage = function(text, who) if who == me then V.mapText, V.mapTextAt = text, clock end end
+        BSP.onView = function(r, who)                       -- a security camera on a monitor (trigger_camera), see SPEC.camera
+            if who == me then V.mapView = { x = r[3], y = r[4], z = r[5], yaw = r[6], pitch = r[7], untilT = clock + r[8] } end
+        end
     end
     if BSP and not BSP.mapMode then BSP.mapMode = BSP.mode end   -- (what the map file says; a gamemode may change BSP.mode)
     game.mode = BSP and BSP.mode or 'bomb'

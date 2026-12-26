@@ -333,6 +333,8 @@ end
 
 function CH.affirmative(b) local st = newStatement(b, 'ack', 3) addPhrase(st, 'Affirmative') addStatement(st) end
 
+function CH.negative(b) local st = newStatement(b, 'ack', 3) addPhrase(st, 'Negative') addStatement(st) end
+
 function CH.goingToPlant(b)
     if roundOver then return end
     local c = chat(b)
@@ -665,7 +667,7 @@ function CH.hud()
         setText('csVoice' .. i, s and s.name or '')
         setProperty('csVoiceBG' .. i .. '.alpha', s and 0.55 or 0)
         setProperty('csVoiceBar' .. i .. '.alpha', s and 1 or 0)
-        if s then tint('csVoiceBar' .. i, teamColor(it.e.team)) end
+        if s then s.radioUntil = it.e.untilT tint('csVoiceBar' .. i, teamColor(it.e.team)) end      -- (his dot on the radar blinks)
     end
 end
 
@@ -673,11 +675,12 @@ end
 function CH.tick(dt)
     if not init() or not isBotAuthority() then return end
     if game.phase ~= PH_LIVE and game.phase ~= PH_OVER then return end
+    local turns = 1 + floor(#order * dt / 0.3)                 -- looking around is a row of traces: spread over the frames, not all bots in one
     for _, b in ipairs(order) do
         if b.isBot and b.alive and b.ai and b.team then
             local c = chat(b)
-            if clock >= c.nextSense then
-                c.nextSense = clock + 0.3
+            if clock >= c.nextSense and turns > 0 then
+                c.nextSense, turns = clock + 0.3, turns - 1
                 sense(b)
                 planted(b)
                 local a = b.ai

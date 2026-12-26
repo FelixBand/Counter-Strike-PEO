@@ -7,7 +7,7 @@ hostage.mdl is a single model with two skin families; hostage01-08.mdl next to i
 Output, in the same format bake_meshes.py writes for the players:
     models/players3d/h0.txt, h1.txt                  one file per skin
     images/cstrike/generated/models/h0.png, h1.png   the skin textures
-Poses (single layer): 0-5 crouching and waiting, 6-9 standing idle, 10-17 walking.
+Poses (single layer): 0-5 crouching and waiting, 6-9 standing idle, 10-17 walking, 18-23 dying, 24-27 flinching.
 """
 import sys
 from pathlib import Path
@@ -19,12 +19,12 @@ from goldsrc_mdl import Mdl
 import goldsrc_raster as R
 
 ROOT = Path(__file__).resolve().parents[1] / 'Counter-Strike'
-POSES = [('crouch_idle', 6), ('idle1', 4), ('walk', 8)]
+POSES = [('crouch_idle', 6), ('idle1', 4), ('walk', 8), ('dieforward1', 6), ('flinch', 4)]
 
 
 def pose_triangles(m, seqname, k, count):
     seq = m.seq(seqname)
-    frame = k * seq['frames'] / count
+    frame = (k * (seq['frames'] - 1) / (count - 1) if seqname.startswith('die') else k * seq['frames'] / count)     # (dying ends on its last frame)
     bones = m.world(*m.pose(seq, frame))
     pelvis = next(i for i, b in enumerate(m.bones) if b[0].endswith('Pelvis'))
     root = bones[pelvis][:2, 3].copy()                    # keep every pose centred on the entity
@@ -76,4 +76,5 @@ if __name__ == '__main__':
     for fam in range(2):
         export(src, fam, f'h{fam}')
     import bake_blends                                   # in-between poses for smooth animation
-    bake_blends.main(Path(__file__).resolve().parents[1])
+    for fam in range(2):
+        bake_blends.blend_file(ROOT / f'models/players3d/h{fam}.txt', *bake_blends.HOSTAGE)

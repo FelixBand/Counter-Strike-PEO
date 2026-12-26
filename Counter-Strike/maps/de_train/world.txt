@@ -15395,7 +15395,6 @@ B 2008 3352 -360 2744 3576 -224
 1604 3808 -344 1608 3840 -64 0 1 101 393
 @doors
 @usables
-@breakables
 @water
 @ambients
 336 376 -124 10 100 4 ambience/tankidle1
@@ -15413,3 +15412,20 @@ B 2008 3352 -360 2744 3576 -224
 4224 4040 0.0544508
 @mode
 bomb
+@rooms
+@breakables
+29 1 2 1 1 255 0 0
+30 1 2 1 2 255 0 0
+@logic
+break n_target01 1
+break n_target02 2
+bomb 3040 2232 -232 3776 2456 -96 n_target01
+bomb 2008 3352 -360 2744 3576 -224 n_target02
+sound n_jet 2528 2128 340 3 100 33 ambience/jetflyby1
+trigger 1608 1448 -36 4152 2632 28 0 180 4 n_jet -
+sound n_bird1 2876 572 32 2 100 36 ambience/wren1
+trigger 2268 492 -168 3512 784 -156 0 90 2 n_bird1 -
+trigger 1832 2304 -224 2200 2384 -160 0 200 3 n_dog4 -
+sound n_dog4 2016 2344 -184 2 100 34 ambience/dog6
+sound n_dog5 2188 3208 -320 2 100 34 ambience/dog7
+trigger 2004 3168 -360 2372 3248 -296 0 200 3 n_dog5 -

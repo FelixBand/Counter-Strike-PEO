@@ -82,7 +82,7 @@ function ACH.roundStart()
     if not me then return end
     local enemy = 1 - me.team
     ACH.r = {
-        t0 = clock, pistol = (game.scoreT + game.scoreCT == 0), enemies = #teamMembers(enemy), mates = #teamMembers(me.team),
+        t0 = clock, pistol = game.fresh == true, enemies = #teamMembers(enemy), mates = #teamMembers(me.team),
         kills = 0, hs = 0, times = {}, killed = {}, teamDeaths = 0, enemyDeaths = 0, attackers = {}, nAttackers = 0, noisy = false,
         rescued = 0, killedMine = {}, camp = nil, mePlanted = false, bombFromDeath = false, pickedDead = false,
     }

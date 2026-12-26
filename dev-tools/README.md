@@ -64,7 +64,7 @@ python dev-tools/bake_assets.py
 
 No Blender needed. The baker writes:
 
-- `images/cstrike/generated/fx/muzzle.png`
+- `images/cstrike/generated/fx/muzzle.png` (three pictures of each of the two muzzle flash sprites; which one, how big and where is in `VIEW_DATA`)
 - the sounds the weapon animations name
 - the block between the `GENERATED` markers in `engine/generated.lua` (the first-person clip table `VIEW_DATA` and `LEG_DZ`;
   don't edit that block by hand)
@@ -125,11 +125,16 @@ room, and commands that change you need `sv_cheats 1` (the sandbox turns it on b
   `sb_speed` (a multiplier), `sb_jump` and `sb_aircap`. `host_timescale` speeds the game up or slows it down.
 - Rules: `mp_friendlyfire`, `sv_infinite_ammo 0|1|2`, `sb_money`, `sb_buyanywhere`, `sb_respawn SEC` (`-1` = never on your own),
   `sb_armor`. `sb_defaults` puts everything back.
-- Bots: `bot_add`, `bot_kick`, `bot_kill`, `bot_stop`, `bot_difficulty`, `bot_dont_shoot`, `bot_knives_only`, `bot_pistols_only`.
-- World: `cleanup` (grenades, smoke, tracers gone, doors shut), `restart`.
+- Bots: `bot_add`, `bot_kick`, `bot_kill`, `bot_stop`, `bot_difficulty`, `bot_dont_shoot`, `bot_knives_only`, `bot_pistols_only`,
+  `bot_quota N` (keep N bots, -1 = off), `bot_defer_to_human` (bots leave the bomb and the hostages to humans).
+- World: `cleanup` (grenades, smoke, tracers, props gone, doors shut), `restart`.
+- Props (host): `prop box|barrel|explosive`, `prop_remove` (the one you look at) or `prop_remove all`. They slide, fall and tumble when
+  somebody shoots them, blows something up next to them or walks against them. 24 at most, 8 moving at once (`engine/props.lua`). In the other
+  gamemodes the host switches them on with `sv_props 1`; there they are back in their place every round. Their picture is drawn by
+  `python dev-tools/bake_props.py`.
 
 What a map is used for is chosen when you convert it: GoldSrc Studio has "Use this map as" under the map list, and the command line has
-`studio.py map add my.bsp --use sandbox` (`auto` by default, `bomb`, `hostage`, `vip`, `elim`, `sandbox`, or `gamemode:<id>`). An installed
+`studio.py map add my.bsp --use sandbox` (`auto` by default, `bomb`, `hostage`, `vip`, `escape`, `elim`, `sandbox`, or `gamemode:<id>`). An installed
 map can be changed without converting it again: `studio.py map use my_map elim` or "Use as" on the Installed tab. Studio writes the
 `@gamemode` and `@mode` sections of `world.txt` (and an `@uses` line listing what the map can be: an objective needs its entities).
 `auto` follows the entities, and a map with no Counter-Strike objectives or spawns becomes a sandbox; a hand-edited `@gamemode` or
@@ -182,6 +187,15 @@ each animation frame are baked and the game copies one row into the vertex buffe
 those of `bake_assets.clip_frames` (the clips of `VIEW`, the same `first`/`count` as `VIEW_DATA`), which `updateViewModel` plays. The mesh
 sits at the eye and is scaled by 0.5, with the lens' near plane lowered to 1 while a 3D weapon is shown (so it does not poke through walls).
 
+**Silencers and the shield.** The USP, the M4A1 and the nine `shield/v_shield_*.mdl` have many more frames, so their files hold a matrix per
+bone and frame instead of every vertex (fifth number in the first line = bones; `vmSkin` in `maps/bsp_world.lua` works a frame out the first
+time it is shown). The clips without the silencer are the `off` table of `VIEW_DATA`; where the gun moves exactly as it does with it they share
+the frames. The last line lists the vertices of the silencer, which are pulled into one point to hide it. `bake_weapons.py` also adds three
+models after those of the weapons in `p_weapons.txt` (USP and M4A1 without silencer, the shield on the floor) and writes the
+Counter-Terrorist upper bodies with the shield (`models/players3d/ct_shield.txt`, `hands_shield.txt`): 8 stances (`SHIELD.pose` in
+`shield.lua`) standing and crouched, 5 pitches each. It needs `shield/v_shield_*.mdl`,
+`shield/p_shield_usp.mdl` and `w_shield.mdl` next to the other models.
+
 ## Smooth animation (in-between poses)
 
     python dev-tools/bake_blends.py
@@ -207,8 +221,25 @@ fixed radar picture is used.
     python dev-tools/bake_hostages.py <cstrike>/models/hostage.mdl
 
 Bakes the real hostage model (two skins, so hostages alternate between them) into `models/players3d/h0.txt`, `h1.txt` and
-`images/cstrike/generated/models/h0.png`, `h1.png`: 18 poses (crouching while waiting, standing idle, walking). Hostages are only
+`images/cstrike/generated/models/h0.png`, `h1.png`: 28 poses (crouching while waiting, standing idle, walking, dying, flinching). Hostages are only
 drawn as 3D models. `hostage01-08.mdl` are animation data and not needed.
+
+## The VIP, safety zones and escape zones
+
+    CS_MODELS=<cstrike>/models python dev-tools/bake_vip.py
+
+Bakes the real `player/vip/vip.mdl` into `models/players3d/vip.txt` and `images/cstrike/generated/models/vip.png`, in the format of the
+CT and T models. The game loads it only on maps whose `@mode` is `vip`.
+
+`bsp2port.py` writes three sections for assassination (`as_`) and escape (`es_`) maps, only when the map has the entities:
+
+| section | from | row |
+|---|---|---|
+| `@vipzone` | `func_vip_safetyzone` | box `x0 y0 z0 x1 y1 z1`: the VIP wins the round in one |
+| `@vipstart` | `info_vip_start` | `x y z yaw`: where the VIP spawns (the first row counts) |
+| `@escapezone` | `func_escapezone` | box: every terrorist has to reach one |
+
+A map converted before has none of them: its VIP then only has to survive. Convert it again, or add the lines by hand.
 
 ## The bomb (C4)
 
@@ -260,10 +291,16 @@ One global table `AI`.
   with one rescuer per hostage and escorts. Other modes: hold or hunt.
 - **Tasks** (`AI.runTask`): route, goto, hold, wait, plant, defuse, hostage, lead, escort, roam. Plans only hand out tasks; the team
   brain (`AI.tick`, 4x a second) releases staged groups, replaces a dead carrier or defuser and reacts to the bomb going down.
+- **The queue** (`AI.later`, `AI.routeFor`): anything that searches routes or looks for places waits there, one job or one search a frame,
+  also during freeze time. `routeFor(from, x, y, z, n, fn, bot)` calls `fn(bot, routes)` when they are ready; `AI.head` sends everybody
+  straight to the goal until then. A new round drops what is left. `BSP.routes` runs in a coroutine for this: nothing in it may call the game.
+- **VIP and escape maps**: `planGuards` (a column sweeps the way, then the VIP follows), `planBlock` (guard the zone, wait along the way,
+  one goes hunting), `planEscape`.
+- **Radio orders** (`orders.lua`): what a human says on the radio menu becomes a task for a few bots near him, with an answer.
 - **Senses**: field of view, `AI.noise` (hooked into gunfire, running footsteps, grenades, plant and defuse), radio sharing.
 - **Combat** (`AI.fight`): reaction time, aim error, burst control, counter-strafing, pistol swap, retreat to cover, all scaled by
   the bot's skill; `/bot_difficulty 0-3`.
-- **Navigation helpers** in `maps/bsp_world.lua`: `routes` (alternative routes by penalising used areas), `holdSpots` (places with a
+- **Navigation helpers** in `maps/bsp_world.lua`: `routes` (alternative routes by penalising used areas), `holdSpot` (a place with a
   view of a point), `coverSpot`, `siteSpots`, `randomSpot`, `pathDist`, and `markBad` (a stuck bot makes routes avoid that area).
 - **The bomb is an item**: one Terrorist carries it (picked at round start), `G` drops it, a dead carrier drops it where he died, any
   Terrorist (bots too) picks it up by walking over it, and only the carrier can plant. Bots pick up and re-plant a dropped bomb.
@@ -279,7 +316,18 @@ One global table `AI`.
   atlases. In game: doors without a name open when touched, `use only` doors and buttons open with E, named doors are opened by their
   button/trigger, `wait` closes them (-1 stays open), a door that hits somebody reverses, elevators carry whoever stands on them, bots
   use buttons when they get stuck. Every client simulates the doors itself; E presses go over the network (`O|U|...`) and the host sends a
-  snapshot every 2 s (`O|S|...`) to correct drift. Not done: door sounds, shoot-to-open doors, `multi_manager` chains (de_torn's pillar), pushables.
+  snapshot every 2 s (`O|S|...`) to correct drift. Not done: door sounds, shoot-to-open doors, `multi_manager` chains (de_torn's pillar).
+- **Crates, fans, the eagle**: `@movers` has a row per `func_pushable`, `func_rotating` (vertical axis) and flying `func_tracktrain`, with ids that
+  go on after the doors' and the same kind of mesh tag; `@paths` has the corners of the round a train flies. `engine/movers.lua` moves them:
+  crates by whoever walks into them (the host's `KM` message settles where they are), the other two by the shared clock. A pushable that
+  starts inside the world can't move in the original either (the stools of cs_havana) and stays a wall. Entities the first conversions left
+  out (fans, trains, pendulums, belts, levers) get their textures on one extra atlas page at the end, so the older pages stay as they are.
+- **What else the triggers do**: `@logic` holds the rest of the map's entity chains, one per row (the row types are explained at
+  `logic_rows` in `bsp2port.py`): triggers and buttons that lead to sounds (birds, thunder, "Seems to be locked."), `multi_manager` /
+  `trigger_relay` / `trigger_auto` chains, security cameras (`trigger_camera` behind a button), `env_explosion` and what the bomb site fires
+  when the bomb goes off, `trigger_hurt`, `env_spark`, and the damage and lock sounds of doors. Chains that end in something this port does
+  not switch (lights, sprites, `func_wall`) are left out, and so are `func_pushable`, `func_rotating` and `func_tracktrain`: they are
+  drawn as fixed parts of the map.
 - **Bots are the host's**: `/bot_add [n] [ct|t]`, `/bot_kick [ct|t|all]`, `/bot_stop [0|1]`, `/bot_status`, `/bot_difficulty 0-3`,
   `/bot_info`. The room's host simulates them and sends snapshots, shots, grenades and deaths to everybody else.
 - Known limits: no VIP logic, hostages cannot be shot.
@@ -298,9 +346,30 @@ grenade looks like; one that is missing is skipped (the smoke grenade then uses 
     python dev-tools/bake_sprites.py <cstrike>/sprites [<valve>/sprites]
 
 Packs the `.spr` files the effects use (HE fireball `zerogxplode`, bomb fireball `fexplo`, `steam1`, the smoke grenade's `gas_puff_01`, the flash
-`glow01`, `black_smoke1`) into `images/cstrike/generated/fx/sprites.png` and `models/fx/sprites.txt`. Without them the explosions and smoke are drawn as flat
+`glow01`, `black_smoke1` to `3`) into `images/cstrike/generated/fx/sprites.png` and `models/fx/sprites.txt`. Without them the explosions and smoke are drawn as flat
 coloured squares. Which sprite is drawn by which effect is in `maps/bsp_world.lua` (`W.blast`, `W.smoke`, `W.bombBlast`); the Studio task
-"Bake effect sprites" does the same after "Import game files".
+"Bake effect sprites and HUD pictures" does the same after "Import game files".
+
+## HUD pictures
+
+    python dev-tools/bake_hud.py <cstrike>/sprites [<valve>/sprites] [--source "<Counter-Strike Source>/cstrike"]
+
+Cuts the digits, the icons on the left, the death notice, weapon list and ammo icons, the pain marks and the radar dots out of the `640hud*.spr`
+files (`hud.txt` and `weapon_*.txt` say where they are) into `images/cstrike/generated/fx/hud.png` and `hud.xml`. They are white, so that the
+game can colour them. `--source` adds the look of Counter-Strike: Source (`hud_source.py`, names with `S_` in front). `mkIcon(tag, name, x, y, color, scale)` and `setIcon(tag, name)` in `engine/helpers.lua` show one; `ICONS[name]` is its size.
+A weapon of a map pack uses the icons of the weapon it looks like. A module adds an icon to the left side with `table.insert(STATUS_ICONS, ...)`
+(`gamemodes/counter-strike/hud.lua`).
+
+## Bullet holes, blood, shells and lights
+
+    python dev-tools/bake_effects.py <cstrike>
+
+Packs what `engine/fx.lua` draws into `images/cstrike/generated/fx/effects.png` and `models/fx/effects.txt`: the decals of `decals.wad`
+(`{shot`, `{break`, `{bproof`, `{blood`, `{scorch`), the wall puff, the blood spray, sparks and round light spots in eight strengths (fading is
+picking a weaker one, so nothing has to be blended by the script), and the triangles of the four `*shell.mdl` models. `flashlight.png` is the HUD
+icon. A line of `effects.txt` is `name x y w h`, or `shell name` followed by a line of corners `x y z u v`. Everything that uses the sheet is one
+mesh per kind (decals, lights, puffs) with a fixed number of quads. Without the two files the game runs without these effects. The Studio task
+"Bake decals, puffs and shells" does the same after "Import game files".
 
 ## Textures and lightmaps (format 2)
 
@@ -314,7 +383,21 @@ you have edited by hand, e.g. `python dev-tools/bsp2port.py de_dust.bsp --wad cs
 
 ## Breakables (func_breakable)
 
-Vent grates, window glass and crates are `func_breakable` brushes. The converter writes each one that bullets can break (not "unbreakable glass", not "only trigger") into `@breakables` in `world.txt` (model row in `@models`, health, material, flags, id) and tags its mesh faces `1000 + id` in `mesh.txt`. The game damages them with bullets, the knife and HE grenades, hides the mesh and drops the collision when one breaks, and puts them all back each round. `--graphics-only` adds the section to an existing `world.txt` (it refuses if that file's `@models` differ from the BSP).
+Vent grates, window glass and crates are `func_breakable` brushes. The converter writes each one that bullets can break (not "unbreakable glass") into `@breakables` in `world.txt` (model row in `@models`, health, material, flags, id) and tags its mesh faces `1000 + id` in `mesh.txt`. The game damages them with bullets, the knife and HE grenades, hides the mesh and drops the collision when one breaks, and puts them all back each round. The ones only a trigger or the bomb breaks ("only trigger") come last in the list; bullets don't hurt them, a `break <name> <id>` row in `@logic` does. Those with the same name share one mesh tag, which is then the row's 9th column. `--graphics-only` adds the section to an existing `world.txt` (it refuses if that file's `@models` differ from the BSP).
+
+## Surface materials (`maps/<map>/materials.txt`)
+
+What a wall or floor is made of decides the footsteps, the sound of a bullet in it, and how much of the bullet comes out at the other side
+(`engine/materials.lua`: `MAT.at` for the floor under a point, `MAT.hit` for a trace result, the `impact` hook for every bullet in a wall).
+Every conversion writes the file: one line per face that is not concrete, the letter (and the door id, whose faces are relative to the
+door's origin) and the corners in whole units; a flat box along the axes is only two corners. The letters come from the texture names and
+the game's `sound/materials.txt`: found by itself when the `.bsp` is in the `maps` folder of the game, else give it with `--materials`.
+Without it the names are guessed (about three in four right). To add the file to a map that is already converted, or to redo only that:
+
+    python dev-tools/bsp2port.py <game>/cstrike/maps/de_nuke.bsp --materials-only
+
+A map without the file works: everything is concrete, as before. de_dust, de_dust2 and de_storm really are all concrete in the original
+too (their textures are not in Valve's list), so their files are empty.
 
 ## Map packs (`--pack`)
 
@@ -343,6 +426,13 @@ Not done: the waving of the water texture, moving water (func_water that rises o
 Converts the WAVs of the game to `sounds/cstrike/<folder>/*.ogg` (mono; every folder, so the map ambience too, plus `sounds/cstrike/loops.txt`, the list of looping WAVs the map ambients play; the Half-Life `common`, `doors` and `buttons` come from a second run with `valve/sound`): `weapons`, `player` (steps of every surface, ladder, pain, death, hits), `radio`
 (the announcer), `hostage`, `items`. What the game plays and when is in `gamemodes/counter-strike/sounds.lua`; a missing file is skipped. The folder
 `radio/bot` (the bots' voice lines, 1100 files) is only converted with `--bots`. The Studio does the same with "Convert game sounds".
+
+**How they sound.** `engine/helpers.lua` mixes like GoldSrc: the volume falls in a straight line with the distance (up and down counts too)
+and left/right is the angle. 32 sounds with a place play at once; one more takes the voice of the quietest. Your own ones never make room.
+
+**Rooms.** `bsp2port.py` writes the `env_sound` entities as `@rooms` in `world.txt` (`x y z radius type`, GoldSrc's room types 0-28).
+Few Counter-Strike maps have them: `cs_siege` is full of them. `python dev-tools/bake_ambients.py` adds the section to maps you converted
+earlier. `engine/reverb.lua` plays the echo with OpenAL's reverb, `/room_off 1` switches it off (for yourself).
 
 ## Achievements
 

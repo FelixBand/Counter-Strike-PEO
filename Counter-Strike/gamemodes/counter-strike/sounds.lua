@@ -29,12 +29,15 @@ end
 
 -- the whistle at the end of the freeze time: one of the three, like the game ("Alright, let's move out", "Let's go", "Lock and load")
 function SFX.roundStart()
-    SFX.announce(pick({ 'moveout', 'letsgo', 'locknload' }))
+    local ct = me and me.team == 1
+    if game.mode == 'vip' then SFX.announce(ct and 'vip' or 'locknload')
+    elseif game.mode == 'escape' then SFX.announce(ct and 'elim' or 'getout')
+    else SFX.announce(pick({ 'moveout', 'letsgo', 'locknload', 'go' })) end
 end
 
 -- who won: the bomb going off or being defused and the hostages being rescued come first, then the team that won
 function SFX.roundEnd(winner, reason)
-    local win = winner == 1 and 'ctwin' or 'terwin'
+    local win = winner == 1 and 'ctwin' or winner == 0 and 'terwin' or 'rounddraw'
     local delay = 0.4
     if reason == 'The bomb detonated' then delay = 1.6
     elseif reason == 'Bomb has been defused' then delay = 2.1                  -- bombdef itself plays at the defusing
@@ -51,7 +54,7 @@ function SFX.bombDefused() SFX.later(0.4, function() SFX.announce('bombdef') end
 -- a hostage starts or stops following somebody ("hostage/hos1-5": "I'm with you", "Let's go")
 function SFX.hostage(h)
     local path = 'cstrike/hostage/hos' .. getRandomInt(1, 5)
-    if has(path) then playAt(path, h.x, h.y, 1200, 1) end
+    if has(path) then playAt(path, h.x, h.y, 1250, 1, nil, h.jumpZ) end
 end
 
 -- a bullet hit a player (heard by everybody who sees the shot). CBasePlayer::Pain: a helmet, a head, a vest, or just flesh
@@ -65,14 +68,14 @@ function SFX.hit(target, zone, x, y)
         path = 'player/bhit_flesh-' .. getRandomInt(1, 3)
     end
     path = 'cstrike/' .. path
-    if has(path) then playAt(path, target.x, target.y, 1300, 1) end
+    if has(path) then playAt(path, target.x, target.y, 1250, 1, nil, target.jumpZ) end
 end
 
 -- CBasePlayer::DeathSound
 function SFX.death(s)
     local path = 'cstrike/player/' .. pick({ 'die1', 'die2', 'die3', 'death6' })
     if not has(path) then return end
-    if s == me then playCsSound(path, 0.9) else playAt(path, s.x, s.y, 1400, 1) end
+    if s == me then playCsSound(path, 0.9) else playAt(path, s.x, s.y, 1250, 1, nil, s.jumpZ) end
 end
 
 -- buying armor
@@ -90,6 +93,7 @@ RADIO = {
 }
 
 function SFX.radio(s, page, n)                               -- player s says line n of a page; only his team hears it
+    if ORD then ORD.hear(s, page, n) end                     -- the bots of his team listen too
     local line = RADIO[page] and RADIO[page][n]
     if not line or not s or not me or s.team ~= me.team then return end
     SFX.announce(line[2])

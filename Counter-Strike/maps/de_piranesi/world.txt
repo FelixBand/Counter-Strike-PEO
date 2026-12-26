@@ -62512,39 +62512,6 @@ B 1024 128 224 1536 704 256
 @doors
 0 6043 16636 16642 16648 3008 2816 0 3008 2816 94 -0 -0 0 100 4 0 864 544 456 1054 608 520 864 544 456 960 608 520 - n_roundreseter
 @usables
-@breakables
-7 120 1 0 1 255 0 0
-8 70 1 0 2 255 0 0
-26 70 1 0 3 255 0 0
-27 70 1 0 4 255 0 0
-28 50 1 0 5 255 0 0
-29 70 1 0 6 255 0 0
-30 70 1 0 7 255 0 0
-31 70 1 0 8 255 0 0
-32 45 1 0 9 255 0 0
-33 70 1 0 10 255 0 0
-34 80 1 0 11 255 0 0
-39 35 1 0 12 255 0 0
-40 50 1 0 13 255 0 0
-41 35 2 0 14 255 0 0
-42 50 1 0 15 255 0 0
-43 45 1 0 16 255 0 0
-44 45 1 0 17 255 0 0
-45 45 1 0 18 255 0 0
-46 30 1 0 19 255 0 0
-47 30 1 0 20 255 0 0
-57 15 0 0 21 64 0 0
-58 15 0 0 22 64 0 0
-59 15 0 0 23 64 0 0
-74 35 2 0 24 255 0 0
-76 30 1 0 25 255 0 0
-77 30 1 0 26 255 0 0
-79 50 1 0 27 255 0 0
-80 45 1 0 28 255 0 0
-81 45 1 0 29 255 0 0
-82 80 1 0 30 255 0 0
-83 70 1 0 31 255 0 0
-84 180 1 0 32 255 0 0
 @water
 4832 -3 61 98 110 57 3712 576 32 5920 1408 102
 @ambients
@@ -62648,3 +62615,177 @@ B 1024 128 224 1536 704 256
 6048 3840 0.0380291
 @mode
 bomb
+@rooms
+@breakables
+7 120 1 0 1 255 0 0
+8 70 1 0 2 255 0 0
+26 70 1 0 3 255 0 0
+27 70 1 0 4 255 0 0
+28 50 1 0 5 255 0 0
+29 70 1 0 6 255 0 0
+30 70 1 0 7 255 0 0
+31 70 1 0 8 255 0 0
+32 45 1 0 9 255 0 0
+33 70 1 0 10 255 0 0
+34 80 1 0 11 255 0 0
+39 35 1 0 12 255 0 0
+40 50 1 0 13 255 0 0
+41 35 2 0 14 255 0 0
+42 50 1 0 15 255 0 0
+43 45 1 0 16 255 0 0
+44 45 1 0 17 255 0 0
+45 45 1 0 18 255 0 0
+46 30 1 0 19 255 0 0
+47 30 1 0 20 255 0 0
+57 15 0 0 21 64 0 0
+58 15 0 0 22 64 0 0
+59 15 0 0 23 64 0 0
+74 35 2 0 24 255 0 0
+76 30 1 0 25 255 0 0
+77 30 1 0 26 255 0 0
+79 50 1 0 27 255 0 0
+80 45 1 0 28 255 0 0
+81 45 1 0 29 255 0 0
+82 80 1 0 30 255 0 0
+83 70 1 0 31 255 0 0
+84 180 1 0 32 255 0 0
+3 1 8 1 33 255 0 0
+4 1 8 1 34 255 0 0 1033
+48 100 1 1 35 255 0 0
+49 100 1 1 36 255 0 0 1035
+50 100 1 1 37 255 0 0 1035
+51 100 1 1 38 255 0 0 1035
+52 100 1 1 39 255 0 0 1035
+54 1 4 1 40 255 0 0 1033
+55 1 2 1 41 255 0 0 1033
+56 1 2 1 42 255 0 0 1033
+61 1 1 1 43 255 0 0 1033
+62 1 1 1 44 255 0 0 1033
+68 1 5 1 45 255 0 0 1033
+69 1 5 1 46 255 0 0 1035
+73 1 5 1 47 255 0 0 1035
+@logic
+break n_cratesb 33
+break n_cratesb 34
+break n_cratesa 35
+break n_cratesa 36
+break n_cratesa 37
+break n_cratesa 38
+break n_cratesa 39
+break n_cratesb 40
+break n_cratesb 41
+break n_cratesb 42
+break n_cratesb 43
+break n_cratesb 44
+break n_cratesb 45
+break n_cratesa 46
+break n_cratesa 47
+bomb 2576 3264 96 2960 3648 176 n_cratesa
+bomb 1024 128 224 1536 704 256 n_cratesb
+sound n_brdG 1633 448 544 6 100 36 ambience/sparrow
+relay n_snd1a 125 n_frmG
+relay n_snd1a 111 n_brdB
+relay n_snd1a 106 n_frmB
+relay n_snd1a 100 n_brdH
+relay n_snd1a 88 n_frmD
+relay n_snd1a 78 n_brdE
+relay n_snd1a 68 n_brdF
+relay n_snd1a 63 n_frmF
+relay n_snd1a 45 n_frmA
+relay n_snd1a 42 n_brdA
+relay n_snd1a 33 n_brdC
+relay n_snd1a 23 n_frmE
+relay n_snd1a 20 n_brdD
+relay n_snd1a 9 n_frmC
+relay n_snd1a 0 n_brdG
+relay n_snd1a 135 n_snd1b
+relay n_snd1b 2 n_snd1a
+start 0 n_snd1a
+sound n_brdF 1216 448 544 6 100 36 ambience/3dmeagle
+sound n_brdH 1216 800 544 6 100 36 ambience/crow
+sound n_brdD 1280 1120 544 6 100 36 ambience/Birds6
+sound n_brdA 1824 1120 544 6 100 36 ambience/Birds6
+sound n_brdB 2368 1088 608 6 100 36 ambience/Birds4
+sound n_brdC 2368 704 608 6 100 36 ambience/Birds4
+sound n_brdE 2304 416 616 6 100 36 ambience/Birds9
+sound n_frmA 1280 1088 544 6 100 36 ambience/cow
+sound n_frmB 1312 1088 544 6 100 36 ambience/sheep
+sound n_frmC 2080 448 576 6 100 36 ambience/dog1
+sound n_frmD 2080 480 576 6 100 36 ambience/dog2
+sound n_frmE 2112 480 576 6 100 36 ambience/dog3
+sound n_frmF 2112 448 576 6 100 36 ambience/dog4
+sound n_frmG 2144 448 576 6 100 36 ambience/dog5
+sound n_brdA 3136 3304 608 6 100 36 ambience/Birds6
+sound n_brdB 3744 3584 672 6 100 36 ambience/Birds4
+sound n_brdC 3840 3136 672 6 100 36 ambience/Birds4
+sound n_brdE 3808 2784 640 6 100 36 ambience/Birds9
+sound n_frmD 3896 2856 663 6 100 36 ambience/dog2
+sound n_frmC 3896 2824 663 6 100 36 ambience/dog1
+sound n_frmF 3928 2824 663 6 100 36 ambience/dog4
+sound n_frmE 3928 2856 663 6 100 36 ambience/dog3
+sound n_frmG 3960 2824 663 6 100 36 ambience/dog5
+sound n_brdG 3104 2784 752 6 100 36 ambience/sparrow
+sound n_brdF 2464 2720 752 6 100 36 ambience/3dmeagle
+sound n_brdH 2464 3136 640 6 100 36 ambience/crow
+sound n_frmB 2488 3688 504 6 100 36 ambience/sheep
+sound n_frmA 2456 3688 504 6 100 36 ambience/cow
+sound n_brdD 2456 3720 504 6 100 36 ambience/Birds6
+sound n_brdA 3192 1896 744 6 100 36 ambience/Birds6
+sound n_brdB 3616 2016 704 6 100 36 ambience/Birds4
+sound n_brdC 3392 1664 640 6 100 36 ambience/Birds4
+sound n_brdE 3552 1280 640 6 100 36 ambience/Birds9
+sound n_frmD 3656 1176 520 6 100 36 ambience/dog2
+sound n_frmC 3656 1144 520 6 100 36 ambience/dog1
+sound n_frmF 3688 1144 520 6 100 36 ambience/dog4
+sound n_frmE 3688 1176 520 6 100 36 ambience/dog3
+sound n_frmG 3720 1144 520 6 100 36 ambience/dog5
+sound n_brdG 3008 1224 576 6 100 36 ambience/sparrow
+sound n_brdF 2592 1184 576 6 100 36 ambience/3dmeagle
+sound n_brdH 2584 1664 632 6 100 36 ambience/crow
+sound n_frmB 2680 1192 568 6 100 36 ambience/sheep
+sound n_frmA 2648 1192 568 6 100 36 ambience/cow
+sound n_brdD 2688 1984 640 6 100 36 ambience/Birds6
+sound n_brdA 4992 2400 624 6 100 36 ambience/Birds6
+sound n_brdB 5440 2304 688 6 100 36 ambience/Birds4
+sound n_brdC 5408 1824 688 6 100 36 ambience/Birds4
+sound n_brdE 5344 1376 696 6 100 36 ambience/Birds9
+sound n_frmD 4984 744 631 6 100 36 ambience/dog2
+sound n_frmC 4984 712 631 6 100 36 ambience/dog1
+sound n_frmF 5016 712 631 6 100 36 ambience/dog4
+sound n_frmE 5016 744 631 6 100 36 ambience/dog3
+sound n_frmG 5048 712 631 6 100 36 ambience/dog5
+sound n_brdG 4769 1696 624 6 100 36 ambience/sparrow
+sound n_brdF 4360 1192 624 6 100 36 ambience/3dmeagle
+sound n_brdH 4360 1544 624 6 100 36 ambience/crow
+sound n_frmB 4728 2792 519 6 100 36 ambience/sheep
+sound n_frmA 4696 2792 519 6 100 36 ambience/cow
+sound n_brdD 4480 2208 624 6 100 36 ambience/Birds6
+sound n_frmB 1400 3112 616 6 100 36 ambience/sheep
+sound n_frmA 1368 3112 616 6 100 36 ambience/cow
+sound n_brdD 1368 3144 616 6 100 36 ambience/Birds6
+sound n_brdH 1088 3064 608 6 100 36 ambience/crow
+sound n_brdF 1088 2648 608 6 100 36 ambience/3dmeagle
+sound n_brdB 2208 3264 576 6 100 36 ambience/Birds4
+sound n_brdA 1536 3104 672 6 100 36 ambience/Birds6
+sound n_frmB 1464 2456 727 6 100 36 ambience/sheep
+sound n_brdD 1432 2488 727 6 100 36 ambience/Birds6
+sound n_frmA 1432 2456 727 6 100 36 ambience/cow
+sound n_brdH 1336 2072 648 6 100 36 ambience/crow
+sound n_brdF 1336 1720 648 6 100 36 ambience/3dmeagle
+sound n_brdG 1665 1697 640 6 100 36 ambience/sparrow
+sound n_brdA 1728 2528 735 6 100 36 ambience/Birds6
+sound n_frmC 2072 1752 680 6 100 36 ambience/dog1
+sound n_frmD 2072 1784 680 6 100 36 ambience/dog2
+sound n_frmF 2104 1752 680 6 100 36 ambience/dog4
+sound n_frmE 2104 1784 680 6 100 36 ambience/dog3
+sound n_frmG 2136 1752 680 6 100 36 ambience/dog5
+sound n_brdE 2048 1728 696 6 100 36 ambience/Birds9
+sound n_brdC 2048 1992 800 6 100 36 ambience/Birds4
+sound n_brdB 2016 2376 768 6 100 36 ambience/Birds4
+sound n_frmA 120 3128 624 6 100 36 ambience/cow
+sound n_frmB 152 3128 624 6 100 36 ambience/sheep
+sound n_brdD 120 3160 624 6 100 36 ambience/Birds6
+sound n_brdH 128 2656 616 6 100 36 ambience/crow
+sound n_brdF 256 2208 616 6 100 36 ambience/3dmeagle
+sound n_brdG 816 2256 552 6 100 36 ambience/sparrow
+sound n_brdB 792 3064 632 6 100 36 ambience/Birds4

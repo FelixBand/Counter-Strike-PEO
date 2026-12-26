@@ -8,9 +8,9 @@ function livingTeammates()
     for _, s in ipairs(order) do
         if s ~= me and (RP.replay or s.team == me.team) and s.alive and s.x > -400 then list[#list + 1] = s end
     end
-    if #list == 0 then                                      -- the whole team is dead: watch the opponents instead
+    if not RP.replay then                                   -- the opponents after your own team, if mp_forcecamera lets you
         for _, s in ipairs(order) do
-            if s ~= me and s.team ~= me.team and s.alive and s.x > -400 then list[#list + 1] = s end
+            if s ~= me and s.team ~= me.team and s.alive and s.x > -400 and SPEC.may(s) then list[#list + 1] = s end
         end
     end
     return list
@@ -34,9 +34,9 @@ function camTarget()
         V.specTarget = nil
         return me
     end
-    if RP.replay then                                       -- stay on the chosen player for a moment after he dies
+    do                                                      -- stay on the chosen player for a moment after he dies
         local want = ships[V.specSid or '']
-        if want and want.x > -400 and (want.alive or clock - (want.deadAt or -99) < 3) then
+        if want and want ~= me and want.x > -400 and SPEC.may(want) and (want.alive or clock - (want.deadAt or -99) < 3) then
             V.specTarget = want
             return want
         end
@@ -138,16 +138,7 @@ function updateMe(dt, live, frozen)
     end
     if not me.alive or game.phase == PH_MATCH then
         GM.call('notAlive')
-        if not me.alive and game.phase ~= PH_MATCH and clock - me.deadAt >= 2.0 then
-            if clicked('left') then
-                cycleSpectator(1)
-            elseif clicked('right') then
-                cycleSpectator(-1)
-            else
-                local wheel = (type(_G.csWheel) == 'function' and not CHEATS.typing) and (csWheel() or 0) or 0
-                if wheel ~= 0 then cycleSpectator(wheel > 0 and -1 or 1) end
-            end
-        end
+        if SPEC.watching() and game.phase ~= PH_MATCH then SPEC.input(dt, lx, ly) end
         return
     end
     local canMove = live or game.phase == PH_WAIT
@@ -170,7 +161,9 @@ function updateMe(dt, live, frozen)
 
     local w, a = weapons[me.weapon], ammo[me.weapon]
     if canMove then updateBurstFire() end
-    if w.scope and not menuWasOpen and clicked('right') and not isReloading() and clock >= V.nextAttack - w.cycle + 0.3 then
+    if not menuWasOpen and clicked('right') and GM.call('secondary') == true then
+        -- (the gamemode had something for it: silencers, the shield)
+    elseif w.scope and not menuWasOpen and clicked('right') and not isReloading() and clock >= V.nextAttack - w.cycle + 0.3 then
         V.zoom = (V.zoom + 1) % (#(w.zooms or ZOOM) + 1)
         V.resumeZoom = 0
         playCsSound('cstrike/weapons/zoom')
@@ -188,7 +181,7 @@ function updateMe(dt, live, frozen)
 
     local fw = (down('W') and 1 or 0) - (down('S') and 1 or 0)
     local st = (down('D') and 1 or 0) - (down('A') and 1 or 0)
-    if TOUCH then fw, st = touchMove(fw, st) end
+    fw, st = inputMove(fw, st)
     local len = sqrt(fw * fw + st * st)
     if GM.call('use') ~= true and me.alive and BSP.use and tapped('E') then
         local kind, id = BSP.use(me.x, me.y, me.jumpZ + (me.duck and EYE_DUCK or EYE_STAND), me.ang, me)      -- doors, buttons
@@ -200,11 +193,8 @@ function updateMe(dt, live, frozen)
     local busy = GM.call('actions', dt, live, len, holding)       -- the gamemode's hold-to-act things (plant, defuse...)
 
     local jump = canMove and (me.onGround or me.ladder) and not holding and tapped('SPACE') and not CHEATS.noclip
-    if jump and (me.waterlevel or 0) < 2 then               -- (in the water it is a stroke, not a jump: the movement plays that)
-        playCsSound('cstrike/player/pl_jump' .. getRandomInt(1, 2))
-    end
 
-    local maxSpeed = (w.scope and V.zoom > 0) and (w.scopedSpeed or 150) or w.speed
+    local maxSpeed = (w.scope and V.zoom > 0) and (w.scopedSpeed or 150) or flagOn(me, FLAG.shieldUp) and SHIELD.speed or w.speed
     maxSpeed = maxSpeed * (PHYS.speedMul or 1)              -- (sandbox cvars: sb_speed, sv_maxspeed)
     if PHYS.maxSpeed and maxSpeed > PHYS.maxSpeed then maxSpeed = PHYS.maxSpeed end
     -- BSP.move applies the stance speed after the collision-approved hull check.
@@ -241,13 +231,15 @@ function updateMe(dt, live, frozen)
     -- trigger
     local click = clicked('left')
     local held = mouseHeld('left') or down('J')
-    if w.kind == 'nade' then
+    if flagOn(me, FLAG.shieldUp) then
+        -- (behind a raised shield you do not fire)
+    elseif w.kind == 'nade' then
         if canMove and not busy and not menuOpen and not menuWasOpen then nadeInput(click, held) end
     elseif canMove and not busy and not menuOpen and not menuWasOpen then
         if w.kind == 'c4' then
             -- (the gamemode's actions hook arms the bomb while the trigger is held)
         elseif w.kind == 'knife' then
-            if click or held then meleeAttack(false) elseif clicked('right') then meleeAttack(true) end
+            if click or held then meleeAttack(false) elseif clicked('right') and not flagOn(me, FLAG.shield) then meleeAttack(true) end
         elseif click or (w.auto and held) then
             primaryAttack()
         end
@@ -280,12 +272,13 @@ function updateWorld(dt)
                 if not CHEATS.botStop then
                     s.wx, s.wy, s.wspeed, s.wjump, s.wduck, s.ladderWant = 0, 0, 0, false, false, 0
                     updateBot(s, dt)
-                    if BSP and s.alive then BSP.move(s, dt, s.wx, s.wy, s.wspeed, s.wduck, s.wjump) WTR.tick(s, dt) end
+                    if BSP and s.alive then BSP.move(s, dt, s.wx, s.wy, min(s.wspeed, s.topSpeed or 999), s.wduck, s.wjump) WTR.tick(s, dt) end
                 end
             else                                                  -- watching the host's bot: glide to its last snapshot
                 s.x, s.y = s.x + (s.tx - s.x) * k, s.y + (s.ty - s.y) * k
                 s.ang = s.ang + angDiff(s.ang, s.tAng) * k
                 s.jumpZ = s.jumpZ + (s.targetZ - s.jumpZ) * k
+                s.pitch = (s.pitch or 0) + ((s.targetPitch or 0) - (s.pitch or 0)) * k       -- (KS, engine/spectate.lua)
                 s.onGround = s.jumpZ < 2
                 if BSP then s.onGround = s.alive and s.jumpZ - BSP.floorUnder(s.x, s.y, s.jumpZ) < 4 end
             end
@@ -311,28 +304,7 @@ function updateWorld(dt)
             if d > 0.3 then s.moveYaw = atan2(dy, dx) end
             s.cycle = s.cycle + d
         end
-        -- footsteps: only running makes noise, like CS
-        local climbing = s.ladder and abs(s.jumpZ - (s.pz or s.jumpZ)) > 150 * dt
-        s.pz = s.jumpZ
-        s.stepWait = max(0, s.stepWait - dt)
-        if s.alive and (climbing or (s.onGround and s.speed > 150)) then
-            if s.stepWait <= 0 then                         -- PM_UpdateStepSound: a time per surface, whatever the speed
-                s.stepWait, s.leftFoot = 0.3, not s.leftFoot
-                if climbing then
-                    s.stepWait = 0.45
-                    WTR.play('cstrike/player/pl_ladder' .. getRandomInt(1, 4), s, 0.35)
-                elseif BSP.hasWater and BSP.pointContents(s.x, s.y, s.jumpZ + 14.4) == -3 then       -- knee deep (wade)
-                    s.stepWait = 0.6
-                    WTR.play('cstrike/player/pl_wade' .. getRandomInt(1, 4), s, 0.65)
-                elseif BSP.hasWater and BSP.pointContents(s.x, s.y, s.jumpZ + 1) == -3 then      -- feet in it (slosh)
-                    local sl = { 1, 3, 2, 4 }
-                    WTR.play('cstrike/player/pl_slosh' .. sl[getRandomInt(1, 4)], s, 0.5)
-                else
-                    playAt('cstrike/player/pl_step' .. (s.leftFoot and 2 or 1) + 2 * getRandomInt(0, 1), s.x, s.y, 1100)
-                end
-                aiNoise(s.x, s.y, s.jumpZ, 950, s.team, 'step')
-            end
-        end
+        if MAT.walk(s, dt) then aiNoise(s.x, s.y, s.jumpZ, 950, s.team, 'step') end      -- footsteps: only running makes noise, like CS
     end
     for _, b in ipairs(tracers) do
         if b.active then
@@ -378,7 +350,7 @@ do                                                       -- (no table.unpack: Ps
     local ch = BL.chains(66, { { 4, 8, 4, true }, { 12, 6, 6, true }, { 18, 6, 6, true }, { 52, 5, 4, false }, { 57, 5, 4, false } })
     BL.run, BL.duck, BL.walk, BL.die, BL.diehs = ch[1], ch[2], ch[3], ch[4], ch[5]
 end
-BL.host = BL.chains(18, { { 0, 6, 4, true }, { 6, 4, 4, true }, { 10, 8, 4, true } })
+BL.host = BL.chains(28, { { 0, 6, 4, true }, { 6, 4, 4, true }, { 10, 8, 4, true }, { 18, 6, 4, false } })
 
 -- chain position f (in keyframes, any real number) -> pose to show, plus the two keyframes it sits between and how far (0-1)
 function BL.pose(c, f)
@@ -446,39 +418,52 @@ function posesFor(s, blend)
         elseif since < 0.2 then torso = torso + 2
         elseif s.reloadUntil > clock then torso = torso + 3 + floor(clock * 2) % 2 end
     end
+    local shield = flagOn(s, FLAG.shield) and s.team == 1 and BSP.shields()
+    if shield then torso = SHIELD.pose(s, w, since) end
     -- upper bodies are baked at the height of standing or of crouched hips: move them to the hips of the legs shown below them
     -- (the knife and the grenades only have standing ones; in the air the legs are standing ones, also when you crouch)
     dz = dz or LEG_DZ[s.team][legs + 1]
     if s.duck then
         if s.onGround then dz = dz - BL.hipDrop[s.team] end
-        if w < 4 then dz = dz + BL.hipDrop[s.team] end
+        if w < 4 or shield then dz = dz + BL.hipDrop[s.team] end
     end
     return legs, torso, legYaw, dz
 end
 
 function updateCamera(dt)
     V.dmg = max(0, V.dmg - dt * 1.6)
-    local len = sqrt(V.punchUp * V.punchUp + V.punchSide * V.punchSide)     -- V_DropPunchAngle
+    local len = sqrt(V.punchUp * V.punchUp + V.punchSide * V.punchSide + V.punchRoll * V.punchRoll)     -- V_DropPunchAngle
     if len > 0 then
         local keep = max(0, len - (10 + len * 0.5) * dt) / len
-        V.punchUp, V.punchSide = V.punchUp * keep, V.punchSide * keep
+        V.punchUp, V.punchSide, V.punchRoll = V.punchUp * keep, V.punchSide * keep, V.punchRoll * keep
     end
+    if me.onGround and me.jumpZ > V.stairZ then             -- the end of V_CalcRefdef: up a step the view follows at 150 units a second
+        V.stairZ = max(me.jumpZ - 18, min(me.jumpZ, V.stairZ + dt * 150))
+    else V.stairZ = me.jumpZ end
     if not V.shader then return end
     V.drawMap()
 end
 
 function V.drawMap()
     local ct = camTarget()
-    local mine = (ct == me)
+    local cam = SPEC.camera(ct)                             -- not somebody's eye: the cameras of engine/spectate.lua
+    local at = cam or ct
+    local mine = (ct == me) and not cam
     local yaw = ct.ang + (mine and math.rad(V.punchSide) or 0)
     local pitch = mine and max(-1.55, min(1.55, V.pitch + math.rad(V.punchUp))) or (ct.pitch or 0)
     local eye = ct.eye or (ct.duck and EYE_DUCK or EYE_STAND)
     if not ct.alive then eye = max(10, eye - (clock - ct.deadAt) * 90) end
-    local zoom = mine and V.zoom or (ct.zoom or 0)
-    local ez = ct.jumpZ + eye
+    local zoom = cam and 0 or mine and V.zoom or (ct.zoom or 0)
+    local ez = (mine and V.stairZ or ct.jumpZ) + eye
+    local roll = 0
+    if mine then                                            -- a hard landing tilts the view, strafing does with cl_rollangle
+        local side = CV.cl_rollangle > 0 and (me.vy * cos(me.ang) - me.vx * sin(me.ang)) / 200 or 0
+        roll = V.punchRoll + max(-1, min(1, side)) * CV.cl_rollangle
+    end
     BSP.invalidate()                                        -- put the graphics state back after the 2D draws (HUD, chat), see w3Invalidate
     local fovTan = zoomTan(weapons[mine and me.weapon or ct.weapon], zoom)
-    BSP.camera(ct.x, ct.y, ez, yaw, pitch, fovTan)
+    if cam then yaw, pitch, ez = cam.ang, cam.pitch, cam.z end
+    BSP.camera(at.x, at.y, ez, yaw, pitch, fovTan, roll)
 
     local slots = 0
     local blend = BSP.blends()                              -- in-between poses baked? then animations run at the full frame rate
@@ -486,7 +471,7 @@ function V.drawMap()
     V.lastDrawAt = clock
     for _, s in ipairs(order) do
         local visible = s.alive or s.deadAt > 0
-        if not (s == ct and (s.alive or clock - s.deadAt < 2.0)) and visible and s.x > -400 and slots < NPL then
+        if (cam or not (s == ct and (s.alive or clock - s.deadAt < 2.0))) and visible and s.x > -400 and slots < NPL then
             local legs, torso, legYaw, dz = posesFor(s, blend)
             if legs >= 0 then                               -- the hips turn towards the way you run instead of snapping to it
                 if not s.legYawS or not s.legYawOn then s.legYawS = legYaw
@@ -494,24 +479,24 @@ function V.drawMap()
                 legYaw = s.legYawS
             end
             s.legYawOn = legs >= 0
-            BSP.soldier(slots, s.team, legs, torso, s.ang, legYaw, dz, s.x, s.y, s.jumpZ, ct.x, ct.y, s.pitch or 0,
-                        viewOf((s.weapon == W_STAB) and W_KNIFE or s.weapon or 1) - 1)
+            BSP.soldier(slots, s.team, legs, torso, s.ang, legYaw, dz, s.x, s.y, bodyZ(s), at.x, at.y, s.pitch or 0,
+                        SIL.model((s.weapon == W_STAB) and W_KNIFE or s.weapon or 1, flagOn(s, FLAG.silencer)), flagOn(s, FLAG.vip))
             slots = slots + 1
         end
     end
     for i = slots, V.lastSlots - 1 do BSP.hideSoldier(i) end
     V.lastSlots = slots
-    GM.call('drawSoldiers', ct)
+    GM.call('drawSoldiers', at)
 
     local nb = 0
     for _, b in ipairs(tracers) do
         if b.active and nb < 8 then
-            BSP.tracer(nb, b.x, b.y, b.z, b.endX, b.endY, b.endZ, ct.x, ct.y, ez)
+            BSP.tracer(nb, b.x, b.y, b.z, b.endX, b.endY, b.endZ, at.x, at.y, ez)
             nb = nb + 1
         end
     end
     for i = nb, 7 do BSP.hide('B' .. i) end
-    GM.call('drawObjects', ct)
+    GM.call('drawObjects', at)
 
     -- under water: the engine fogs everything with the colour of the water texture (GL_EXP, density from the texture). The 3D view
     -- has no fog, so the same thing is approximated: the view is cleared to the fog colour (what the sky would be) and tinted by
@@ -519,8 +504,8 @@ function V.drawMap()
     do
         local fr, fg, fb, dens
         if BSP.hasWater then
-            local eyeZ = ct.jumpZ + (ct.duck and EYE_DUCK or EYE_STAND)
-            fr, fg, fb, dens = BSP.waterFog(ct.x, ct.y, eyeZ)
+            local eyeZ = at.jumpZ + (at.duck and EYE_DUCK or EYE_STAND)
+            fr, fg, fb, dens = BSP.waterFog(at.x, at.y, eyeZ)
         end
         if fr then
             local hex = string.format('%02X%02X%02X', fr, fg, fb)
@@ -542,8 +527,8 @@ function V.drawMap()
         setProperty(csBar .. '.visible', showScopeOverlay)
     end
     setProperty('csScope.visible', showScopeOverlay)
-    local shade = ct.alive and (mine and V.dmg * 0.45 or 0) or 0.45
-    setProperty('csShade.color', ct.alive and getColorFromHex('C00000') or getColorFromHex('000000'))
+    local shade = at.alive and (mine and V.dmg * 0.45 or 0) or 0.45
+    setProperty('csShade.color', at.alive and getColorFromHex('C00000') or getColorFromHex('000000'))
     setProperty('csShade.alpha', shade)
 end
 
@@ -623,7 +608,9 @@ function updateRadar()
         end
         return
     end
-    local ct = camTarget()
+    local ct = SPEC.radarAt()
+    local big = SPEC.overview()
+    local bx, by, size, wide, ox, oy = SPEC.radarBox()      -- the spectator's overview (nil: the round one)
     local dt = min(0.1, max(0, clock - (R.t or clock)))
     R.t = clock
     -- zoom: out while you move, back in (a little slower) when you stop
@@ -631,17 +618,18 @@ function updateRadar()
     local want = max(0, min(1, (spd - 40) / 190))
     R.zoom = R.zoom + (want - R.zoom) * (1 - math.exp(-dt * (want > R.zoom and 2.6 or 1.3)))
     local rw = V.radarStill + (V.radarMove - V.radarStill) * R.zoom          -- map units from the middle to the rim
-    local a = ct.ang
+    if big then rw = wide else ox, oy = ct.x, ct.y end
+    local a = big and -PI / 2 or ct.ang                     -- (the overview does not turn)
     local ca, sa = cos(a), sin(a)
-    local half = V.radarD / 2
+    local half = (size or V.radarD) / 2
     local k = half / rw
-    setShaderFloatArray('csRadar', 'uA', { ct.x * MMS / BSP.radarW, ct.y * MMS / BSP.radarH, rw * MMS / BSP.radarW, rw * MMS / BSP.radarH })
-    setShaderFloatArray('csRadar', 'uB', { -sa, -ca, 0, 0 })
-    local cx, cy = MM_X + half, MM_Y + half
+    setShaderFloatArray('csRadar', 'uA', { ox * MMS / BSP.radarW, oy * MMS / BSP.radarH, rw * MMS / BSP.radarW, rw * MMS / BSP.radarH })
+    setShaderFloatArray('csRadar', 'uB', { -sa, -ca, big and 1 or 0, 0 })
+    local cx, cy = (bx or MM_X) + half, (by or MM_Y) + half
     local function place(tag, wx, wy, size, edge)           -- map position -> circle; keep the whole marker inside the rim
-        local dx, dy = wx - ct.x, wy - ct.y
+        local dx, dy = wx - ox, wy - oy
         local sx, sy = (-dx * sa + dy * ca) * k, (-dx * ca - dy * sa) * k
-        local d = sqrt(sx * sx + sy * sy)
+        local d = big and max(abs(sx), abs(sy)) or sqrt(sx * sx + sy * sy)
         -- Use the marker's actual hitbox. In particular, A/B are FlxText
         -- fields, not 20px square dots, and their full box must stay inside the circle.
         local markerW = tonumber(getProperty(tag .. '.width')) or 0
@@ -658,7 +646,7 @@ function updateRadar()
         return out
     end
     for _, s in ipairs(order) do
-        local show = s ~= ct and s.alive and s.x > -400 and isSpotted(s)
+        local show = (big and (ox ~= s.x or oy ~= s.y) and SPEC.may(s) or not big and s ~= ct and isSpotted(s)) and s.alive and s.x > -400
         setProperty(s.dot .. '.visible', show)
         if show then
             local out = place(s.dot, s.x, s.y, 3, 6)
@@ -668,51 +656,78 @@ function updateRadar()
     GM.call('radar', place)
 end
 
+-- the crosshair settings of the original's options page
+local CROSS_SIZE = { [0] = 1.5, 1.25, 1.6, 2 }
+local CROSS_COLOR = { [0] = '32FA32', 'FA3232', '3232FA', 'FAFA32', '32FAFA' }
+function paintCrosshair()
+    if not MADE.csX1 then return end                        -- (a saved setting is read before the crosshair is made)
+    for i = 1, 4 do
+        tint('csX' .. i, CROSS_COLOR[CV.cl_crosshair_color])
+        setProperty('csX' .. i .. '.alpha', CV.cl_crosshair_translucent ~= 0 and 0.75 or 1)
+    end
+end
+cvar('cl_crosshair_size', 0, { max = 3, own = true, help = '0 auto, 1 small, 2 medium, 3 large' })
+cvar('cl_crosshair_color', 0, { max = 4, own = true, changed = paintCrosshair, help = '0 green, 1 red, 2 blue, 3 yellow, 4 light blue' })
+cvar('cl_crosshair_translucent', 1, { own = true, changed = paintCrosshair, help = '1 = you see through it' })
+cvar('cl_dynamiccrosshair', 1, { own = true, help = '1 = it opens while you move and jump' })
+local function crossBar(tag, show, x, y, w, h)
+    setProperty(tag .. '.visible', show)
+    if not show then return end
+    setProperty(tag .. '.x', x)
+    setProperty(tag .. '.y', y)
+    setProperty(tag .. '.scale.x', w / 2)
+    setProperty(tag .. '.scale.y', h / 2)
+    updateHitbox(tag)
+end
+
 -- CHudAmmo::DrawCrosshair: the gap grows when moving, jumping and firing, and shrinks when crouched
 function updateCrosshair(dt)
     local w = weapons[me.weapon]
-    local show = me.alive and w.sp ~= 'sniper' and w.kind == nil
+    local show = me.alive and w.sp ~= 'sniper' and w.kind == nil and not flagOn(me, FLAG.shieldUp)
     local gap = w.cross[1]
     local speed = sqrt(me.vx * me.vx + me.vy * me.vy)
-    if not me.onGround then gap = gap * 2
+    if CV.cl_dynamiccrosshair == 0 then speed = 0
+    elseif not me.onGround then gap = gap * 2
     elseif me.duck then gap = gap * 0.5
     elseif speed >= (w.sp == 'rifle' and 140 or 5) then gap = gap * 1.5 end
-    if clock - me.shotAt < 0.05 then V.crossDist = min(15, V.crossDist + w.cross[2]) end
+    if V.crossShot ~= me.shotAt then V.crossShot, V.crossDist = me.shotAt, min(15, V.crossDist + w.cross[2]) end    -- once for every shot
     V.crossDist = max(gap, V.crossDist - (V.crossDist * 0.8 + 6) * dt)
-    local g, len = floor(V.crossDist * 1.5), floor(((V.crossDist - gap) * 0.5 + 5) * 1.5)
+    local size = CROSS_SIZE[CV.cl_crosshair_size]
+    local g, len = floor(V.crossDist * size), floor(((V.crossDist - gap) * 0.5 + 5) * size)
     local cx, cy = VIEW_W / 2, VIEW_H / 2
-    local parts = { { cx - g - len, cy - 1, len, 2 }, { cx + g, cy - 1, len, 2 }, { cx - 1, cy - g - len, 2, len }, { cx - 1, cy + g, 2, len } }
-    for i, p in ipairs(parts) do
-        local tag = 'csX' .. i
-        setProperty(tag .. '.visible', show)
-        setProperty(tag .. '.x', p[1])
-        setProperty(tag .. '.y', p[2])
-        setProperty(tag .. '.scale.x', p[3] / 2)
-        setProperty(tag .. '.scale.y', p[4] / 2)
-        updateHitbox(tag)
-    end
+    crossBar('csX1', show, cx - g - len, cy - 1, len, 2)
+    crossBar('csX2', show, cx + g, cy - 1, len, 2)
+    crossBar('csX3', show, cx - 1, cy - g - len, 2, len)
+    crossBar('csX4', show, cx - 1, cy + g, 2, len)
+end
+
+-- how far away body s is when you aim at it, or nil. Teammates are named from afar, an enemy only when he is close.
+local function aimedAt(s)
+    if s == me or not s.alive or s.x <= -400 then return end
+    local toX, toY = s.x - me.x, s.y - me.y
+    local along = toX * cos(me.ang) + toY * sin(me.ang)
+    if along <= 0 or along > (s.team == me.team and 2048 or 800) or toX * toX + toY * toY - along * along >= 15 * 15 then return end
+    local z = me.jumpZ + me.eye + along * tan(V.pitch) - s.jumpZ
+    if z > 0 and z < (s.duck and 49 or 63) and sees(me, s) then return along end
 end
 
 function updateTargetName()       -- "Friend: name" under the crosshair, CS's target ID
-    local text, color = '', 'FFFFFF'
-    if me.alive then
-        local dx, dy, best = cos(me.ang), sin(me.ang), 1600
+    local text, color, best = '', 'FFFFFF', 1e9
+    if me.alive and clock >= V.blindUntil then
         for _, s in ipairs(order) do
-            if s ~= me and s.alive and s.x > -400 then
-                local toX, toY = s.x - me.x, s.y - me.y
-                local along = toX * dx + toY * dy
-                if along > 0 and along < best and toX * toX + toY * toY - along * along < 15 * 15 then
-                    local z = me.jumpZ + me.eye + along * tan(V.pitch) - s.jumpZ
-                    if z > 0 and z < (s.duck and 49 or 63) and sees(me, s) then
-                        best = along
-                        if s.team == me.team then text = string.format('Friend: %s   Health: %d%%', s.name, max(0, floor(s.hp)))
-                        else text = 'Enemy: ' .. s.name end
-                        color = s.team == me.team and '40FF40' or 'FF4040'
-                    end
-                end
+            local far = aimedAt(s)
+            if far and far < best then
+                best = far
+                if s.team == me.team then text, color = string.format('Friend: %s   Health: %d%%', s.name, max(0, floor(s.hp))), '40FF40'
+                else text, color = 'Enemy: ' .. s.name, 'FF4040' end
             end
         end
+        for _, h in ipairs(hosts or {}) do
+            local far = h.state ~= 2 and aimedAt(h)
+            if far and far < best then best, text, color = far, 'Hostage', 'FFD060' end
+        end
     end
+    if text == '' and me.alive and clock - (V.mapTextAt or -9) < 2 then text = V.mapText end      -- a trigger's message ("Seems to be locked.")
     setText('csTarget', text)
     if text ~= '' and V.targetColor ~= color then
         V.targetColor = color
@@ -722,14 +737,9 @@ end
 
 function updateHud(dt, t)
     GM.call('hud', dt, t)
-    setText('csMy', me.alive and string.format('+ %d    AP %d', floor(max(0, me.hp)), floor(me.armor)) or '')
-    local a, cw = ammo[me.weapon], weapons[me.weapon]
-    local ammoText = string.format('%s   %d | %d', cw.name, a.clip, a.reserve)
-    if cw.burst then ammoText = cw.name .. (a.burstMode and '  [BURST]' or (cw.auto and '  [AUTO]' or '  [SEMI]')) .. string.format('   %d | %d', a.clip, a.reserve) end
-    if cw.kind == 'knife' or cw.kind == 'c4' then ammoText = cw.name elseif cw.kind == 'nade' then ammoText = cw.name .. '   x' .. a.clip end
-    setText('csAmmo', me.alive and ammoText or '')
     local specMode = not me.alive and game.phase ~= PH_MATCH and clock - me.deadAt >= 2.0
     local spec = specMode and V.specTarget or nil
+    V.specMode = specMode
     setProperty('csSpecBG.visible', specMode)
     if spec then
         local id = spec.weapon == W_STAB and W_KNIFE or spec.weapon
@@ -740,11 +750,11 @@ function updateHud(dt, t)
         elseif w.kind ~= 'knife' then
             ammoText = string.format('%d / %d', floor(spec.clip or 0), floor(spec.reserve or 0))
         end
-        setText('csSpecName', string.format('SPECTATING  |  %s  (%s)', spec.name, spec.team == 1 and 'CT' or 'T'))
+        setText('csSpecName', string.format('%s  |  %s  (%s)', SPEC.title(), spec.name, spec.team == 1 and 'CT' or 'T'))
         setText('csSpecInfo', string.format('%d HP    %s%s', floor(max(0, spec.hp or 0)), w.name,
             ammoText ~= '' and ('    ' .. ammoText) or ''))
-        setText('csSpecHelp', byInput('LEFT CLICK: NEXT PLAYER    RIGHT CLICK: PREVIOUS PLAYER    MOUSE WHEEL: CYCLE',
-            'TAP RIGHT: NEXT PLAYER    TAP LEFT: PREVIOUS'))
+        setText('csSpecHelp', byInput(SPEC.keys(),
+            'TAP RIGHT: NEXT PLAYER    TAP LEFT: PREVIOUS', 'RT: NEXT PLAYER    LT: PREVIOUS    A: CAMERA'))
     elseif specMode then
         setText('csSpecName', 'SPECTATING')
         setText('csSpecInfo', 'No living teammates available')
@@ -773,28 +783,6 @@ function updateHud(dt, t)
     timers.hud = 0
     updateTargetName()
     GM.call('hudSlow')
-    local lines = {}
-    if down('Z') or game.phase == PH_MATCH then
-        local list = {}
-        for _, s in ipairs(order) do table.insert(list, s) end
-        table.sort(list, function(x, y) if x.team ~= y.team then return x.team > y.team end return x.kills > y.kills end)
-        table.insert(lines, 'TEAM   PLAYER          KILLS / DEATHS')
-        for _, s in ipairs(list) do
-            table.insert(lines, string.format('%-4s   %-16s %3d / %d%s', s.team == 1 and 'CT' or 'T', s.name, floor(s.kills),
-                floor(s.deaths), s.alive and '' or '   DEAD'))
-        end
-        if online and game.phase == PH_WAIT and not RP.replay and type(_G.arenaWaitingPlayers) == 'function' then
-            local ok, waiting = pcall(arenaWaitingPlayers)
-            lines[#lines + 1] = ''
-            if ok and type(waiting) == 'string' and waiting ~= '' then
-                lines[#lines + 1] = 'WAITING FOR PLAYERS'
-                for row in string.gmatch(waiting, '[^\r\n]+') do
-                    lines[#lines + 1] = row
-                end
-            end
-        end
-    end
-    setText('csPlayers', table.concat(lines, '\n'))
     for i = #feed, 1, -1 do if feed[i].untilT < clock then table.remove(feed, i) end end
     local fl, marks, key, at = {}, {}, {}, 0                -- at: characters before this line (FlxText counts characters, not bytes)
     for _, f in ipairs(feed) do
@@ -827,7 +815,7 @@ end
 function RP.dispatch(idx, body)
     local sid = RP.sidAt[idx]
     if not sid then return end
-    local kind = string.sub(body, 1, 1)
+    local kind = string.match(body, '^%u%u|') or string.sub(body, 1, 1)
     if kind == 'B' then                                     -- a complete list of the bots
         RP.bm, RP.bo = {}, {}
         local _, recs = body:match('^B|(%d:?%d*)|(.*)$')
@@ -850,7 +838,7 @@ function RP.dispatch(idx, body)
         body = 'B|' .. stopped .. '|' .. table.concat(all, ';')
     end
     RP.cur = sid                                            -- "the authority" is whoever sent this
-    local ok, err = pcall(GM.net, sid, body)
+    local ok, err = pcall(netBody, sid, body)
     if not ok and RP.errors < 5 then
         RP.errors = RP.errors + 1
         debugPrint('replay: ' .. tostring(err))
@@ -887,7 +875,7 @@ function onUpdate(elapsed)
     setProperty('camZooming', false)
 
     updateChat()
-    if TOUCH then touchTick(dt) end
+    inputTick(dt)                                           -- touch buttons and gamepad (engine/touch.lua)
     if online and not V.started and type(_G.arenaAllReady) == 'function' then
         local ok, ready = pcall(arenaAllReady)
         if ok and ready == true then V.started = true end
@@ -903,6 +891,7 @@ function onUpdate(elapsed)
     GM.call('afterWorld', dt, t)
     updateCamera(dt)
     updateDirectionalAudio()
+    RV.tick()
     updateViewModel(dt)
     updateCrosshair(dt)
     updateNetwork(dt)
@@ -944,6 +933,7 @@ function onDestroy()
     ]==])
     if type(_G.csMouseBack) == 'function' then pcall(csMouseBack) end
     if type(_G.csLoopStopAll) == 'function' then pcall(csLoopStopAll) end
+    if type(_G.csRoomClose) == 'function' then pcall(csRoomClose) end
 end
 
 

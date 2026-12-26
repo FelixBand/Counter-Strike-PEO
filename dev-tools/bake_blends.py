@@ -17,7 +17,7 @@ from pathlib import Path
 
 # (first keyframe, count, steps per keyframe, wraps around)
 PLAYER = (66, [(4, 8, 4, True), (12, 6, 6, True), (18, 6, 6, True), (52, 5, 4, False), (57, 5, 4, False)])
-HOSTAGE = (18, [(0, 6, 4, True), (6, 4, 4, True), (10, 8, 4, True)])
+HOSTAGE = (28, [(0, 6, 4, True), (6, 4, 4, True), (10, 8, 4, True), (18, 6, 4, False)])
 FILES = {'t': PLAYER, 'ct': PLAYER, 'h0': HOSTAGE, 'h1': HOSTAGE}
 
 

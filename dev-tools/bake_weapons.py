@@ -9,11 +9,13 @@ geometry, so an M4A1 or an MP5 showed an AK-47.  Now the guns are separate meshe
   models/weapons3d/p_weapons.txt       every p_*.mdl in "hand space" (the Bip01 R Hand bone of the player model is the origin)
   models/weapons3d/hands_{t,ct}.txt    where the right hand is, for each torso pose and pitch sample
   images/cstrike/generated/models/p_weapons.png   one atlas for all the weapon textures
+  models/players3d/ct_shield.txt, hands_shield.txt, images/.../ct_shield.png   the upper bodies that carry the tactical shield (bake_shield)
 The renderer parents the weapon of the soldier's current weapon id to the torso mesh with the hand matrix of the torso pose.
 --strip removes the old class guns from the torso poses (their triangles are the tail of each pose's index list) and checks that the
 vertices it removes are exactly where the new weapon meshes will be, so nothing is lost.  bake_meshes.py now writes gun-less torsos itself.
 
 p_weapons.txt:   N, then per weapon:  "key nv ni" / nv * "x y z u v" (renderer axes, see below) / ni indices
+                 After the weapons of the script come the USP and the M4A1 without their silencer and the shield as it lies on the ground (EXTRA).
 hands_*.txt:     "poseCount pitchCount" / base poses / one line per pitch sample; every line is poseCount * 12 numbers
                  (poseCount = 32: torso poses 24..51 then 62..65, the same order as the pitch bank of the player files).
                  A matrix is  r00 r10 r20 r01 r11 r21 r02 r12 r22 tx ty tz  = column-major rotation, then translation, in renderer axes.
@@ -108,8 +110,19 @@ def fmt_matrix(r, t):
 
 
 # ------------------------------------------------------------------ weapon geometry in hand space
+EXTRA = ['usp_off', 'm4a1_off', 'shield']
+SILENCER_X = {'usp': 9.5, 'm4a1': 24.4}         # where the silencer starts along the barrel
+
+
 def weapon_triangles(key):
     """[(3 vertices in hand space (model axes), 3 uvs in texels, texture)] of p_<key>.mdl."""
+    if key.endswith('_off'):
+        key = key[:-4]
+        return [t for t in weapon_triangles(key) if t[0][:, 0].min() < SILENCER_X[key]]
+    if key == 'shield':                                 # w_shield.mdl; the game lays a dropped weapon down with its x axis up
+        g = Mdl(B.MODELS / 'w_shield.mdl')
+        bones = g.world(*g.pose(g.seqs[0], 0))
+        return [(np.stack([p[:, 2], p[:, 1], -p[:, 0]], 1), uv, tex) for p, uv, n, tex in B.player_triangles(g, bones, None, None)]
     g = Mdl(B.MODELS / f'p_{key}.mdl')
     bp = g.world(*g.pose(g.seqs[0], 0))
     hand = bone_index(g, 'Bip01 R Hand')
@@ -140,7 +153,7 @@ def pack_textures(textures, width=1024):
 def bake_p_models():
     import hashlib
     per_weapon, textures = {}, {}
-    for key in WEAPONS:
+    for key in WEAPONS + EXTRA:
         tris = weapon_triangles(key)
         per_weapon[key] = tris
         for _, _, tex in tris:
@@ -149,9 +162,9 @@ def bake_p_models():
     H, W = atlas.shape[:2]
     (ROOT / 'images/cstrike/generated/models').mkdir(parents=True, exist_ok=True)
     Image.fromarray(atlas).save(ROOT / 'images/cstrike/generated/models/p_weapons.png', optimize=True)
-    lines = [str(len(WEAPONS))]
+    lines = [str(len(WEAPONS + EXTRA))]
     stats = []
-    for key in WEAPONS:
+    for key in WEAPONS + EXTRA:
         verts, idx, remap = [], [], {}
         for p, uv, tex in per_weapon[key]:
             tk = hashlib.sha1(tex['rgba'].tobytes()).hexdigest() + tex['name']
@@ -183,6 +196,64 @@ def bake_hands(team):
         rows.append(' '.join(fmt_matrix(*team.render_matrix(s, float(deg))) for s in team.specs))
     (OUTW / f'hands_{team.key}.txt').write_text(f'{len(team.specs)} {PITCH_SAMPLES}\n' + '\n'.join(rows) + '\n')
     print(f'hands_{team.key}.txt:', len(team.specs), 'poses x', PITCH_SAMPLES + 1, 'samples')
+
+
+# ------------------------------------------------------------------ the tactical shield
+SHIELD_PITCH = 5        # pitch samples per pose
+SHIELD_POSES = [f'{c}_{kind}_{w}' for c in ('ref', 'crouch') for w in ('shieldgun', 'shieldknife', 'shieldgren') for kind in
+                (('aim', 'shoot', 'reload') if w == 'shieldgun' else ('aim', 'shoot'))]
+SHIELD_POSES = SHIELD_POSES[:7] + ['ref_aim_shielded'] + SHIELD_POSES[7:] + ['crouch_aim_shielded']
+
+
+def bake_shield(team):
+    """Upper bodies of the counter-terrorist with the shield: SHIELD_POSES x SHIELD_PITCH poses (pitch -15..15 like the bank of the player
+    files), the shield welded on. The bone it hangs on is a child of the left hand. The pistol, knife or grenade in the other hand is the
+    ordinary p_ weapon, placed by the matrices in hands_shield.txt. The legs are those of ct.txt."""
+    m, g = team.m, Mdl(B.MODELS / 'shield/p_shield_usp.mdl')
+    lower = B.leg_bones(m)
+    bp = g.world(*g.pose(g.seqs[0], 0))
+    rel = concat(inv_affine(bp[bone_index(g, 'Bip01 L Hand')]), bp[bone_index(g, 'shield')])
+    shield = bone_index(g, 'shield')
+    lhand = bone_index(m, 'Bip01 L Hand')
+    parts = []                                          # (texture, which model, vertex, s, t) per corner of the triangles
+    md = m.bodyparts[0][1][0]
+    for skinref, tris in md['meshes']:
+        for t in tris:
+            if not all(lower[md['vbone'][i]] for i in t[:, 0]):
+                parts += [(m.texture_for(skinref), 0, int(c[0]), int(c[2]), int(c[3])) for c in t]
+    gd = g.bodyparts[0][1][0]
+    for skinref, tris in gd['meshes']:
+        for t in tris:
+            if all(gd['vbone'][i] == shield for i in t[:, 0]):
+                parts += [(g.texture_for(skinref), 1, int(c[0]), int(c[2]), int(c[3])) for c in t]
+    textures = {p[0]['name']: p[0]['rgba'] for p in parts}
+    atlas, pos = pack_textures(textures, 512)
+    H, W = atlas.shape[:2]
+    Image.fromarray(atlas).save(ROOT / 'images/cstrike/generated/models/ct_shield.png', optimize=True)
+    verts, idx = {}, []
+    for tex, which, v, s, t in parts:
+        ox, oy = pos[tex['name']]
+        idx.append(verts.setdefault((which, v, f'{(s + ox) / W:.4f} {(t + oy) / H:.4f}'), len(verts)))
+    lines, hands = [f'{len(SHIELD_POSES) * SHIELD_PITCH} {W} {H}'], []
+    for name in SHIELD_POSES:
+        crouched, seq = name.startswith('crouch'), m.seq(name)
+        ref, origin = (team.crouch_ref, 18.0) if crouched else (team.stand_ref, 36.0)
+        frame = (0.12 if name.endswith('shoot_shieldgun') else 0.35 if '_shoot_' in name else 0.4 if '_reload_' in name else 0) * (seq['frames'] - 1)
+        for pitch in np.linspace(PITCH_MIN, PITCH_MAX, SHIELD_PITCH):
+            bones = np.array(m.world(*B.seq_blend(m, seq, frame, float(pitch))))
+            bones[:, :3, 3] -= bones[team.pelvis][:3, 3] - np.array([0, 0, ref[team.pelvis][2, 3] + origin])
+            sb = concat(bones[lhand], rel)
+            pts = []
+            for which, v, uv in verts:
+                b, p = (sb, gd['verts'][v]) if which else (bones[md['vbone'][v]], md['verts'][v])
+                x, y, z = b[:, :3] @ p + b[:, 3]
+                pts.append(f'{x:.2f} {z:.2f} {y:.2f} {uv}')
+            lines += [f'1 {len(verts)} {len(idx)}', ' '.join(pts), ' '.join(map(str, idx)) if len(lines) == 1 else '=0']
+            h = bones[team.rhand]
+            hands.append(fmt_matrix(SWAP @ h[:, :3] @ SWAP, SWAP @ h[:, 3]))
+    (ROOT / 'models/players3d/ct_shield.txt').write_text('\n'.join(lines) + '\n')
+    (OUTW / 'hands_shield.txt').write_text(f'{len(hands)} 0\n' + ' '.join(hands) + '\n')
+    print(f'ct_shield.txt: {len(hands)} poses, {len(verts)} vertices, {len(idx) // 3} triangles | atlas {W}x{H}')
 
 
 def parse_pose_file(path):
@@ -248,6 +319,7 @@ def main():
     teams = [Team(k) for k in B.TEAMS]
     for t in teams:
         bake_hands(t)
+        if t.key == 'ct': bake_shield(t)
     if only_strip:
         for t in teams:
             strip_guns(t, per_weapon)

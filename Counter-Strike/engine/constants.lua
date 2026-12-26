@@ -5,7 +5,7 @@ SEND_DT = 1 / 25                                   -- state packets per second: 
 MAX_TRACERS = 60
 PREFIX = 'CS5|'
 -- pm_shared / server defaults
-PHYS = { gravity = 800, jump = 268.33, friction = 4, stopSpeed = 75, accel = 5, airAccel = 10, airCap = 30,
+PHYS = { gravity = 800, jump = 268.33, hopCap = 1.2, friction = 4, stopSpeed = 75, accel = 5, airAccel = 10, airCap = 30,
     walkScale = 0.52, duckScale = 0.333 }
 EYE_STAND, EYE_DUCK = 53, 30
 -- hit zones measured from the GIGN hitboxes: { low, high, radius, damage multiplier, name }
@@ -24,3 +24,11 @@ MM_X, MM_Y = 16, 16
 -- (settings live in V.radarD, V.radarStill and V.radarMove, set where the radar is built: the script is out of local variables)
 -- match phases: the engine keeps them in `game`, a gamemode decides how it moves between them
 PH_WAIT, PH_FREEZE, PH_LIVE, PH_OVER, PH_MATCH = 0, 1, 2, 3, 4
+
+-- Psych reads the empty "exclude" text of getRandomInt as the number 0, so getRandomInt(0, 3) never gives 0 (and a range that ends at 0 is
+-- off too): bots always chose site B, recoil never changed sides. Shift the range so that 0 is not in it.
+local psychRandomInt = getRandomInt
+function getRandomInt(low, high)
+    if low > 0 or high < 0 then return psychRandomInt(low, high) end
+    return psychRandomInt(1, high - low + 1) + low - 1
+end

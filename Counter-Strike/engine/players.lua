@@ -32,7 +32,7 @@ function createShip(sid, name, isLocal, isBot, team)
     s.inv = { [W_KNIFE] = true, [s.weapon] = true }
     s.clip = weapons[s.weapon].mag
     s.reserve = weapons[s.weapon].reserve or 0
-    mkCircle(s.dot, 3)
+    mkIcon(s.dot, 'dot', -500, -500)
     tint(s.dot, teamColor(team))
     setProperty(s.dot .. '.visible', false)
     ships[sid] = s
