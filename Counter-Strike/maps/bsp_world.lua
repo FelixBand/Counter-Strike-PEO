@@ -2525,19 +2525,32 @@ function W.createView()
                 var lineAt = new haxe.ds.IntMap();
                 var lineNo = 0;
                 for (ln in lines) { lineAt.set(lineNo, ln); lineNo++; }
+                var timerCls = null;                      // (only for r_profile: if it cannot be found the timers just stay off)
+                try { timerCls = Type.resolveClass('haxe.Timer'); } catch (e:Dynamic) { timerCls = null; }
+                W3.timer = timerCls;
                 function makePose(no:Int) {
+                    var prof = timerCls != null && game.variables.get('csProf') == true;        // r_profile 1: say where the time of a slow pose goes
+                    var t0 = prof ? timerCls.stamp() : 0.0;
                     var b = Std.parseInt(lineAt.get(1 + no * 3));
                     var s = shared.get(b);
-                    if (s == null) {
+                    var fresh = s == null;
+                    if (fresh) {
                         s = { uv: new FloatVector(0, false, floats(lineAt.get(1 + b * 3).split('|')[1]), true), idx: new IntVector(0, false, ints(lineAt.get(3 + b * 3)), true) };
                         shared.set(b, s);
                     }
+                    var t1 = prof ? timerCls.stamp() : 0.0;
+                    var posList = floats(lineAt.get(2 + no * 3));
+                    var t2 = prof ? timerCls.stamp() : 0.0;
                     var sub = new SubGeometry();
-                    sub.updateVertexData(new FloatVector(0, false, floats(lineAt.get(2 + no * 3)), true));
+                    sub.updateVertexData(new FloatVector(0, false, posList, true));
                     sub.updateUVData(s.uv);
                     sub.updateIndexData(s.idx);
                     var g = new Geometry();
                     g.addSubGeometry(sub);
+                    if (prof) {
+                        var t3 = timerCls.stamp();
+                        if (t3 - t0 > 0.005) trace('[pose] slot ' + team + ' no ' + no + ': ' + posList.length + ' floats' + (fresh ? ' (+ shared uv/idx)' : '') + ' | shared ' + Std.int((t1 - t0) * 1000) + ' ms, positions ' + Std.int((t2 - t1) * 1000) + ' ms, geometry ' + Std.int((t3 - t2) * 1000) + ' ms');
+                    }
                     return g;
                 }
                 if (W3.models == null) {
@@ -2580,17 +2593,29 @@ function W.createView()
                 W3.weaponMap = new haxe.ds.IntMap();
                 for (w in 0...n) W3.weaponMap.set(w, geos[w]);
                 W3.weaponMat = textured(img, true);
-                W3.hands = [parseHands(handsT), parseHands(handsCT)];
+                // (a map, not an array: on the older script engines hands[i] costs time proportional to the data inside the element: ~45 ms for these)
+                W3.hands = new haxe.ds.IntMap();
+                W3.hands.set(0, parseHands(handsT));
+                W3.hands.set(1, parseHands(handsCT));
                 return 'ok ' + n + ' weapons';
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
         });
         // the hands of the shield poses (model slot 9), one row for all of them
-        createCallback('w3ShieldHands', function(text:String) { W3.hands[2] = parseHands(text); });
+        createCallback('w3ShieldHands', function(text:String) {
+            if (W3.hands == null) W3.hands = new haxe.ds.IntMap();
+            W3.hands.set(2, parseHands(text));
+        });
         createCallback('w3Body', function(id:String, team:Int, legs:Int, torso:Int, x:Float, y:Float, z:Float, dz:Float, yawLeg:Float, yawTorso:Float, pitch:Float, weapon:Int) {
             var md = W3.models == null ? null : W3.models.get(team);
             if (md == null) return;
+            var T = W3.timer;                                    // r_profile 1: a slow call says which part of it was slow
+            var prof = T != null && game.variables.get('csProf') == true;
+            var tA = prof ? T.stamp() : 0.0;
+            var tGeo = 0.0; var tSet = 0.0; var tBuilt = ''; var tNew = false;
+            var tPos = 0.0; var tGunNew = 0.0; var tHands = 0.0; var tMat = 0.0; var tXf = 0.0; var tGunGeo = 0.0; var tVis = 0.0;
             var b = W3.bodies.get(id);
             if (b == null || b.team != team) {
+                tNew = true;
                 if (b != null) { W3.view.scene.removeChild(b.parts[0].m); W3.view.scene.removeChild(b.parts[1].m); }
                 b = { team: team, parts: [], shielded: false };
                 for (k in 0...2) {
@@ -2601,6 +2626,7 @@ function W.createView()
                 }
                 W3.bodies.set(id, b);
             }
+            var tB = prof ? T.stamp() : 0.0;
             var poses = [legs, torso];
             var yaws = [yawLeg, yawTorso];
             var shielded = torso >= 1000;                         // an upper body with the shield: pose torso - 1000 of slot 9, pitch included
@@ -2632,14 +2658,21 @@ function W.createView()
                 var built = W3.models.get(slot).geo.exists(no);
                 if ((part.pose != poses[k] || part.pitchIndex != pitchIndex) && (built || W3.posesBuilt < 1)) {
                     if (!built) W3.posesBuilt++;
-                    part.m.geometry = geoAt(slot, no);
+                    var tg0 = prof ? T.stamp() : 0.0;
+                    var geoNow = geoAt(slot, no);
+                    var tg1 = prof ? T.stamp() : 0.0;
+                    part.m.geometry = geoNow;
+                    if (prof) { tGeo += tg1 - tg0; tSet += T.stamp() - tg1; tBuilt += ' part' + k + ' ' + slot + '/' + no + (built ? '' : ' (built now)'); }
                     part.pose = poses[k];
                     part.pitchIndex = pitchIndex;
                 }
+                var tp0 = prof ? T.stamp() : 0.0;
                 part.m.x = x; part.m.y = z + (k == 1 ? dz : 0); part.m.z = -y;
                 part.m.rotationY = yaws[k] * 57.29578;
+                if (prof) tPos += T.stamp() - tp0;
             }
             // the weapon: a child of the torso mesh, placed by the hand matrix of the torso pose (and pitch sample)
+            var tC = prof ? T.stamp() : 0.0;
             var tp = poses[1];
             var hi = -1;
             if (tp >= 24 && tp < 52) hi = tp - 24;
@@ -2647,23 +2680,41 @@ function W.createView()
             else if (shielded) hi = tp - 1000;
             var hand = team == 12 ? 1 : team;                     // (12: the VIP, a CT with a body of his own)
             if (weapon >= 0 && hi >= 0 && hand < 2 && W3.weaponGeo != null && weapon < W3.weaponCount && W3.hands != null) {
+                var tn0 = prof ? T.stamp() : 0.0;
                 if (b.gun == null) {
                     b.gun = new Mesh(W3.weaponMap.get(weapon), W3.weaponMat);
                     b.gun.bounds = new NullBounds(true);
                     b.parts[1].m.addChild(b.gun);
                     b.gunKey = -1; b.gunWeapon = weapon;
                 }
+                if (prof) tGunNew += T.stamp() - tn0;
                 var pi = b.parts[1].pitchIndex;
                 var key = hi * 64 + pi + 1 + (shielded ? 100000 : 0);
                 if (b.gunKey != key) {
-                    var hm = W3.hands[shielded ? 2 : hand].rows.get(pi >= 0 ? pi + 1 : 0).get(hi).iterator();
+                    var tk0 = prof ? T.stamp() : 0.0;
+                    var hm = W3.hands.get(shielded ? 2 : hand).rows.get(pi >= 0 ? pi + 1 : 0).get(hi).iterator();
                     var raw = [hm.next(), hm.next(), hm.next(), 0, hm.next(), hm.next(), hm.next(), 0, hm.next(), hm.next(), hm.next(), 0, hm.next(), hm.next(), hm.next(), 1];
-                    b.gun.transform = new Matrix3D(new FloatVector(0, false, raw, true));
+                    var tk1 = prof ? T.stamp() : 0.0;
+                    var handMatrix = new Matrix3D(new FloatVector(0, false, raw, true));
+                    var tk2 = prof ? T.stamp() : 0.0;
+                    b.gun.transform = handMatrix;
                     b.gunKey = key;
+                    if (prof) { var tk3 = T.stamp(); tHands += tk1 - tk0; tMat += tk2 - tk1; tXf += tk3 - tk2; }
                 }
+                var tq0 = prof ? T.stamp() : 0.0;
                 if (b.gunWeapon != weapon) { b.gun.geometry = W3.weaponMap.get(weapon); b.gunWeapon = weapon; }
+                if (prof) tGunGeo += T.stamp() - tq0;
+                var tv0 = prof ? T.stamp() : 0.0;
                 b.gun.visible = true;
+                if (prof) tVis += T.stamp() - tv0;
             } else if (b.gun != null) b.gun.visible = false;
+            if (prof) {
+                var tD = T.stamp();
+                if (tD - tA > 0.008) trace('[body] ' + id + ' took ' + Std.int((tD - tA) * 1000) + ' ms: ' + (tNew ? 'new body ' : '') + Std.int((tB - tA) * 1000) + ' ms, getting the geometry '
+                    + Std.int(tGeo * 1000) + ' ms, mesh.geometry = ... ' + Std.int(tSet * 1000) + ' ms, position/rotation ' + Std.int(tPos * 1000) + ' ms, weapon ' + Std.int((tD - tC) * 1000)
+                    + ' ms (new gun mesh ' + Std.int(tGunNew * 1000) + ', hand matrix lookup ' + Std.int(tHands * 1000) + ', Matrix3D ' + Std.int(tMat * 1000) + ', gun.transform = ' + Std.int(tXf * 1000)
+                    + ', gun.geometry = ' + Std.int(tGunGeo * 1000) + ', gun.visible = ' + Std.int(tVis * 1000) + ') |' + tBuilt);
+            }
         });
         // Dropped weapons reuse the baked p_ weapon geometry, detached from the player hand mesh.
         var csDroppedWeaponMeshes = new haxe.ds.StringMap<Mesh>();
@@ -2805,22 +2856,22 @@ function W.createView()
         // the props (engine/props.lua): a shape per kind, all of one picture; y is up here and the map's y is turned round
         createCallback('w3PropMesh', function(kind:Int, v, idx) {
             try {
-                if (W3.propGeo == null) { W3.propGeo = [null, null, null, null]; W3.propMat = textured('props', false); W3.props = new haxe.ds.IntMap(); }
+                if (W3.propGeo == null) { W3.propGeo = new haxe.ds.IntMap(); W3.propMat = textured('props', false); W3.props = new haxe.ds.IntMap(); }
                 var g = new Geometry();
                 g.addSubGeometry(subGeometry(v, idx));
-                W3.propGeo[kind] = g;
+                W3.propGeo.set(kind, g);
                 return 'ok';
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
         });
         createCallback('w3Prop', function(id:Int, kind:Int, x:Float, y:Float, z:Float, yaw:Float, tilt:Float) {
-            if (W3.propGeo == null || W3.propGeo[kind] == null) return;
+            if (W3.propGeo == null || W3.propGeo.get(kind) == null) return;
             var m = W3.props.get(id);
             if (m == null) {
-                m = new Mesh(W3.propGeo[kind], W3.propMat);
+                m = new Mesh(W3.propGeo.get(kind), W3.propMat);
                 W3.view.scene.addChild(m);
                 W3.props.set(id, m);
             }
-            m.geometry = W3.propGeo[kind];
+            m.geometry = W3.propGeo.get(kind);
             m.x = x; m.y = z; m.z = -y;
             m.rotationX = tilt * 57.29578;                        // tips over its edge first, then turned to where it goes (the engine turns x, y, z)
             m.rotationY = yaw * 57.29578 + 90;
@@ -2834,7 +2885,7 @@ function W.createView()
         createCallback('w3Gibs', function(d) {
             if (W3.gibPool == null) return;
             var n = Std.int(d.length / 9);
-            var dit = d.iterator();                                // (an iterator: d[i] of a long array is slow on the older script engines)
+            var dit = n > 0 ? d.iterator() : null;                 // (an iterator: d[i] of a long array is slow on the older script engines)
             for (i in 0...n) {
                 var gx = dit.next(); var gy = dit.next(); var gz = dit.next();
                 var grx = dit.next(); var gry = dit.next(); var grz = dit.next();

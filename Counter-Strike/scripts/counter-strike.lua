@@ -46,6 +46,7 @@ local MODULES = {
     'engine/movers',
     'engine/setup',
     'engine/frame',
+    'engine/profile',
     'engine/touch',
 }
 

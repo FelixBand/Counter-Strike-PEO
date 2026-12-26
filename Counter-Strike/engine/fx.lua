@@ -553,7 +553,7 @@ GM.on('createHud', function()
     end
     runHaxeCode([==[
         var W3 = game.variables.get('w3');
-        var FXE = { sets: [], shapes: new haxe.ds.IntMap(), shapeN: 0, pool: new haxe.ds.IntMap(), poolN: 0, mat: null, glow: null };
+        var FXE = { sets: new haxe.ds.IntMap(), setN: 0, shapes: new haxe.ds.IntMap(), shapeN: 0, pool: new haxe.ds.IntMap(), poolN: 0, mat: null, glow: null, bodyT: 0.0, bodyN: 0, ctorT: 0.0, updT: 0.0 };
         createCallback('fxInit', function(caps:Array<Int>, shellText:String) {
             try {
                 var bmp = BitmapData.fromFile(Paths.modsImages('cstrike/generated/fx/effects'));
@@ -598,7 +598,8 @@ GM.on('createHud', function()
                         add.material.alpha = 0.18;
                         meshes.push(add);
                     } else meshes.push(show(g.geom, null, k == 0 ? -999990 : -999970));
-                    FXE.sets.push({ sub: g.sub, meshes: meshes, on: true, pos: new FloatVector(0, false, pos, true), uv: new FloatVector(0, false, uv, true) });
+                    FXE.sets.set(FXE.setN, { sub: g.sub, meshes: meshes, on: true, pos: new FloatVector(0, false, pos, true), uv: new FloatVector(0, false, uv, true) });
+                    FXE.setN++;
                 }
                 FXE.mat = new TextureMaterial(tex, true, false, false);
                 FXE.mat.bothSides = true;
@@ -619,8 +620,8 @@ GM.on('createHud', function()
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
         });
         createCallback('fxDecals', function(d) {
-            var s = FXE.sets[0];
-            var dit = d.iterator();      // (an iterator: d[i] of a long array is slow on the older script engines)
+            var s = FXE.sets.get(0);
+            var dit = d.length > 0 ? d.iterator() : null;      // (an iterator: d[i] of a long array is slow on the older script engines)
             for (q in 0...Std.int(d.length / 21)) {
                 var slot = Std.int(dit.next());
                 for (i in 0...12) s.pos.set(slot * 12 + i, dit.next());
@@ -629,11 +630,26 @@ GM.on('createHud', function()
             s.sub.updateVertexData(s.pos);
             s.sub.updateUVData(s.uv);
         });
+        var fxTimer = null;                          // (only for r_profile: if it cannot be found the timer just stays off)
+        try { fxTimer = Type.resolveClass('haxe.Timer'); } catch (e:Dynamic) { fxTimer = null; }
+        createCallback('fxStats', function() {       // r_profile: time spent inside fxQuads itself since the last call
+            var n = FXE.bodyN > 0 ? FXE.bodyN : 1;
+            var r = FXE.bodyN + ' calls, ' + Std.string(Math.round(FXE.bodyT / n * 10000) / 10) + ' ms each inside Haxe (building the FloatVectors '
+                + Std.string(Math.round(FXE.ctorT / n * 10000) / 10) + ', updateVertexData/updateUVData ' + Std.string(Math.round(FXE.updT / n * 10000) / 10) + ')';
+            FXE.bodyT = 0.0; FXE.bodyN = 0; FXE.ctorT = 0.0; FXE.updT = 0.0;
+            return r;
+        });
         createCallback('fxQuads', function(k:Int, pos:Array<Float>, uv:Array<Float>) {
-            var s = FXE.sets[k];
+            var tStart = fxTimer != null && game.variables.get('csProf') == true ? fxTimer.stamp() : -1.0;
+            var s = FXE.sets.get(k);
             if (pos != null) {
-                s.sub.updateVertexData(new FloatVector(0, false, pos, true));
-                s.sub.updateUVData(new FloatVector(0, false, uv, true));
+                var tA = tStart >= 0 ? fxTimer.stamp() : 0.0;
+                var posVec = new FloatVector(0, false, pos, true);
+                var uvVec = new FloatVector(0, false, uv, true);
+                var tB = tStart >= 0 ? fxTimer.stamp() : 0.0;
+                s.sub.updateVertexData(posVec);
+                s.sub.updateUVData(uvVec);
+                if (tStart >= 0) { FXE.ctorT += tB - tA; FXE.updT += fxTimer.stamp() - tB; }
             }
             if (s.on != (pos != null)) {
                 s.on = pos != null;
@@ -644,13 +660,19 @@ GM.on('createHud', function()
                 p._blendFactorSource = 1;
                 p._blendFactorDest = 2;
             }
+            if (tStart >= 0) { FXE.bodyT += fxTimer.stamp() - tStart; FXE.bodyN++; }
         });
         createCallback('fxShells', function(d) {
             var n = Std.int(d.length / 7);
-            var dit = d.iterator();
+            var dit = n > 0 ? d.iterator() : null;     // (an empty Lua table can arrive as a plain object on the older engines: no iterator() then)
             for (i in 0...n) {
                 var geom = FXE.shapes.get(Std.int(dit.next()));
                 var m = FXE.pool.get(i);
+                if (geom == null) {                          // a shell of a kind that has no shape: skip it (its other six numbers are read past)
+                    for (skip in 0...6) dit.next();
+                    if (m != null) m.visible = false;
+                    continue;
+                }
                 if (m == null) {
                     m = new Mesh(geom, FXE.mat);
                     W3.view.scene.addChild(m);
