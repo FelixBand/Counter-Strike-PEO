@@ -134,9 +134,13 @@ function updateHostages(dt)
                     local wx, wy, speed = 0, 0, 0
                     local jump, duck = false, false
                     if d > 100 then
-                        local dx, dy
-                        dx, dy, jump, duck = BSP.steer(h, l.x, l.y, l.jumpZ, clock)
+                        local dx, dy, jmp
+                        dx, dy, jmp, duck = BSP.steer(h, l.x, l.y, l.jumpZ, clock)
                         wx, wy, speed = dx, dy, 190
+                        -- CHostageImprov::Jump: never more often than every 3 s, except when it is stuck (then every 0.75-1.2 s)
+                        if jmp and h.onGround and clock >= (h.nextJump or 0) then
+                            jump, h.nextJump = true, clock + ((h.stuckFor or 0) > 0.5 and getRandomFloat(0.75, 1.2) or 3)
+                        end
                         if dx ~= 0 or dy ~= 0 then
                             h.moveYaw = atan2(dy, dx)
                             h.ang = h.ang + max(-6 * dt, min(6 * dt, angDiff(h.ang, h.moveYaw)))

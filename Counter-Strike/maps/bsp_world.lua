@@ -1893,17 +1893,69 @@ function W.steer(b, gx, gy, gz, clock)
         local a = n.path[n.at]
         if a == here and b.onGround and b.jumpZ - heightIn(a, b.x, b.y) > 60 then tx, ty, jump = nxt.cx, nxt.cy, false end   -- on a railing or a crate above it: step off first
     end
-    if clock - n.check > 0.6 then                           -- stuck: hop and sidestep
-        if (b.x - n.x) ^ 2 + (b.y - n.y) ^ 2 < 144 then
-            jump, n.dodge, n.side, n.path = true, clock + 0.35, getRandomInt(0, 1) * 2 - 1, nil
-        end
-        n.check, n.x, n.y = clock, b.x, b.y
-    end
     local dx, dy = tx - b.x, ty - b.y
     local len = sqrt(dx * dx + dy * dy)
-    if len < 1 then return 0, 0, jump, duck end
+    if len < 1 then n.vs, n.sampT, n.stuck = nil, nil, nil return 0, 0, jump, duck end
     dx, dy = dx / len, dy / len
-    if n.dodge > clock then dx, dy = (dx - dy * n.side) * 0.707, (dy + dx * n.side) * 0.707 end
+    -- CCSBot::StuckCheck: average speed over the last second (z ignored while airborne); under 20 u/s means stuck until we are
+    -- more than 75 units from where it started (ResetStuckMonitor)
+    if clock - (n.sampT or -9) > 0.6 then n.vs, n.sampT, n.sx, n.sy = {}, clock, b.x, b.y end
+    if clock - n.sampT >= 0.1 then
+        local v = sqrt((b.x - n.sx) ^ 2 + (b.y - n.sy) ^ 2) / (clock - n.sampT)
+        n.vs[#n.vs + 1] = v
+        if #n.vs > 10 then table.remove(n.vs, 1) end
+        n.sampT, n.sx, n.sy = clock, b.x, b.y
+        -- (the real nav mesh never makes a bot pace back and forth between two areas; ours can, and that is not slow, it just goes nowhere,
+        -- so a second of walking that ends within 12 units of where it began counts as stuck too)
+        if clock - (n.cT or clock) >= 1 then
+            n.going = (b.x - n.cX) ^ 2 + (b.y - n.cY) ^ 2 < 144
+            n.cT = nil
+        end
+        if not n.cT then n.cT, n.cX, n.cY = clock, b.x, b.y end
+        if not n.stuck and #n.vs >= 10 then
+            local sum = 0
+            for _, x in ipairs(n.vs) do sum = sum + x end
+            if sum / #n.vs < 20 or n.going then
+                n.going = false
+                n.stuck, n.stX, n.stY, n.stJump, n.wigT = clock, b.x, b.y, clock + getRandomFloat(0, 0.5), 0
+                n.path = nil                                   -- (and plan again from here)
+            end
+        end
+    end
+    if n.stuck and (b.ladder or (b.x - n.stX) ^ 2 + (b.y - n.stY) ^ 2 > 75 * 75) then n.stuck, n.vs = nil, {} end
+    b.stuckFor = n.stuck and clock - n.stuck or 0
+    if n.lastArea ~= here then n.lastArea, n.areaT = here, clock       -- CCSBot giveUpDuration: 5 s without entering a new area, plan again
+    elseif clock - n.areaT > 5 and not b.ladder then
+        n.areaT = clock
+        n.path = nil
+    end
+    -- CCSBot::MoveTowardsPosition: look ahead along the way to the goal; jump up a step, or off an edge we would drop from
+    if not b.ladder and b.onGround and (nxt == nil or floor(nxt.attr / 8) % 2 == 0) then
+        local function ground(dist)
+            local px, py = b.x + dx * dist, b.y + dy * dist
+            local t = trace(0, px, py, b.jumpZ + 58, px, py, b.jumpZ - 400)
+            if t.startsolid then return b.jumpZ + 99 end
+            return t.fraction < 1 and t.z or b.jumpZ - 999, px, py
+        end
+        local cur = n.path and n.path[n.at]
+        local function disc(dist, onlyDown)
+            local g, px, py = ground(dist)
+            local dz = g - b.jumpZ
+            if dz > 18 and dz <= 58 and not onlyDown then
+                -- (the real game only meets steps that the nav mesh has an area for, so a crate nobody paths over is walked around)
+                local a = areaAt(px, py, g)
+                return a ~= nil and (a == nxt or a == cur or a == here) and abs(heightIn(a, px, py) - g) < 30
+            end
+            return dz < -41.8 and dz > -900
+        end
+        if len > 24 and (disc(80, true) or disc(30, false) or disc(10, true)) then jump = true end
+    end
+    if n.stuck then                                          -- CCSBot::Wiggle: random strafing, and hopping every second or two
+        if clock >= n.wigT then n.wigT, n.wigDir = clock + getRandomFloat(0.5, 1.5), getRandomInt(0, 3) end
+        local d = n.wigDir
+        if d == 2 then dx, dy = -dx, -dy elseif d == 0 then dx, dy = -dy, dx elseif d == 3 then dx, dy = dy, -dx end
+        if clock >= n.stJump then jump, n.stJump = true, clock + getRandomFloat(1, 2) end
+    end
     if not b.onGround and b.jumpVZ > -50 then duck = true end   -- crouch-jump onto ledges
     return dx, dy, jump, duck
 end
