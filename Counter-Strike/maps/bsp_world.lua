@@ -26,6 +26,7 @@ do
         else
             local row = {}
             for word in string.gmatch(line, '%S+') do row[#row + 1] = tonumber(word) or word end
+            if cur == sec.sprites then row[4] = string.match(line, '^%S+ %S+ %S+ (%S+)') end      -- (a name, also when it is a number)
             cur[#cur + 1] = row
         end
     end
@@ -111,7 +112,7 @@ local function trace(hull, x1, y1, z1, x2, y2, z2, worldOnly, skipGlass)
     T = hull == 0 and drawTree or clipTree
     for i = 1, worldOnly and 1 or #models do
         local r = models[i]
-        if i == 1 or (not r.broken and not (skipGlass and r.glass) and hix > r[5] - m and lox < r[8] + m and hiy > r[6] - m and loy < r[9] + m and hiz > r[7] - 48
+        if i == 1 or (not r.broken and not (skipGlass and r[skipGlass]) and hix > r[5] - m and lox < r[8] + m and hiy > r[6] - m and loy < r[9] + m and hiz > r[7] - 48
                 and loz < r[10] + 48) then
             head = r[hull + 1]
             tr = SCRATCH
@@ -131,7 +132,7 @@ local function trace(hull, x1, y1, z1, x2, y2, z2, worldOnly, skipGlass)
     local ds = D.list                                       -- doors: traced in their own space, where the brush model is at rest
     for i = 1, worldOnly and 0 or #ds do
         local d = ds[i]
-        if not d.passable and hix > d.bx0 - m and lox < d.bx1 + m and hiy > d.by0 - m and loy < d.by1 + m and hiz > d.bz0 - 48
+        if not d.passable and not (skipGlass and d[skipGlass]) and hix > d.bx0 - m and lox < d.bx1 + m and hiy > d.by0 - m and loy < d.by1 + m and hiz > d.bz0 - 48
                 and loz < d.bz1 + 48 then
             local cx, cy, cz, cr, sr, tx, ty = d.cx, d.cy, d.cz, d.cr, d.sr, d.tx, d.ty
             local ax, ay, bx, by = x1 - cx, y1 - cy, x2 - cx, y2 - cy
@@ -152,7 +153,7 @@ local function trace(hull, x1, y1, z1, x2, y2, z2, worldOnly, skipGlass)
             end
         end
     end
-    if W.props and not worldOnly then W.propTrace(best, hull, x1, y1, z1, x2, y2, z2) end      -- barrels and boxes (engine/props.lua): sets best.prop
+    if W.props and not worldOnly and skipGlass ~= 'clear' then W.propTrace(best, hull, x1, y1, z1, x2, y2, z2) end      -- barrels and boxes (engine/props.lua): sets best.prop
     return best
 end
 W.trace = trace
@@ -172,12 +173,20 @@ function W.toss(x, y, z, vx, vy, vz, dt)
 end
 function W.los(x1, y1, z1, x2, y2, z2) return trace(0, x1, y1, z1, x2, y2, z2).fraction >= 1 end
 -- what the bots see with (UTIL_TraceLine ignore_glass): translucent breakables do not block it. Unbreakable glass is FL_WORLDBRUSH and does.
-function W.sight(x1, y1, z1, x2, y2, z2) return trace(0, x1, y1, z1, x2, y2, z2, false, true).fraction >= 1 end
+function W.sight(x1, y1, z1, x2, y2, z2) return trace(0, x1, y1, z1, x2, y2, z2, false, 'glass').fraction >= 1 end
+-- a glow (engine/lights.lua) shines through more: every brush with a rendermode, so fences and wires too, and models (PM_GLASS_IGNORE, PM_STUDIO_IGNORE)
+function W.glowSight(x1, y1, z1, x2, y2, z2) return trace(0, x1, y1, z1, x2, y2, z2, false, 'clear').fraction >= 1 end
 
 -- horizontal distance a bullet flies before it meets the map
 function W.bulletDistance(x, y, z, dx, dy, slope, flat)
     local t = trace(0, x, y, z, x + dx * flat, y + dy * flat, z + slope * flat)
     return flat * t.fraction
+end
+
+function W.onFloor(s)                                      -- a floor within a step under the whole body, not just under its middle
+    local half = s.duck and 18 or 36
+    local t = trace(s.duck and 3 or 1, s.x, s.y, s.jumpZ + half + 2, s.x, s.y, s.jumpZ + half - 20)
+    return t.startsolid or t.fraction < 1
 end
 
 function W.floorUnder(x, y, z)                             -- height of the ground below a point
@@ -209,7 +218,7 @@ function D.reset()
         d.phiOpen = -math.rad(d.turn)
         D.place(d)
     end
-    for _, b in ipairs(D.buttons) do b.cd, b.fired = 0, false end
+    for _, b in ipairs(D.buttons) do b.cd, b.fired, b.lit = 0, false, false end
     D.pending = {}
 end
 
@@ -322,6 +331,7 @@ end
 function D.press(b, who)                                   -- a button or trigger goes off
     if b.cd > 0 or b.fired then return false end
     if b.wait < 0 then b.fired = true else b.cd = max(b.wait, 0.05) end
+    b.lit = not b.lit
     if b.kind == 1 then
         if not b.logic or b.sounds > 0 then buttonSound(b.sounds, (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2) end
     end
@@ -518,6 +528,11 @@ end
 D.hits = hits
 W.doors = D
 W.ambientsPresent = sec.ambients ~= nil                    -- lets the engine distinguish old world.txt files from maps with no emitters
+W.sprites = sec.sprites or {}                              -- env_glow, env_sprite (engine/lights.lua)
+for _, r in ipairs(sec.clear or {}) do                      -- the brushes a glow shines through: 0 a row of @models, 1 a door
+    local b = r[1] == 1 and D.list[r[2]] or r[1] == 0 and models[r[2]]
+    if b then b.clear = true end
+end
 W.ambients = sec.ambients or {}                            -- ambient_generic: x y z volume pitch flags wav (engine/map.lua AMB)
 function W.nearTrigger(x, y, z)                              -- a trigger volume that works a door is within reach (a keypad)
     for _, b in ipairs(D.buttons) do if b.kind == 2 and not b.logic and inBox(b, x, y, z, 48) then return true end end
@@ -981,7 +996,8 @@ end
 -- a ladder is a thin slab; n = the side you climb it from (outward normal); the top platform lies behind it, along -n
 local ladders = {}
 for _, r in ipairs(sec.ladders or {}) do
-    local L = { x0 = r[1], y0 = r[2], z0 = r[3], x1 = r[4], y1 = r[5], z1 = r[6], axis = r[7], side = r[8], bot = r[9], top = r[10] }
+    local L = { x0 = r[1], y0 = r[2], z0 = r[3], x1 = r[4], y1 = r[5], z1 = r[6], axis = r[7], side = r[8], bot = r[9], top = r[10],
+        [0] = r[11], [1] = r[12], [3] = r[13] }                             -- its own trees: hull 0 in @nodes, standing and ducked in @clip (older maps have none)
     L.nx, L.ny = L.axis == 0 and L.side or 0, L.axis == 1 and L.side or 0
     L.cx, L.cy = (L.x0 + L.x1) / 2, (L.y0 + L.y1) / 2
     L.thin = L.axis == 0 and (L.x1 - L.x0) or (L.y1 - L.y0)
@@ -1003,7 +1019,8 @@ function ladders.move(s, dt, jump, hull, half, x, y, z)
     local L
     if s.ladderCool <= 0 then
         for _, l in ipairs(ladders) do                                      -- the middle of the hull in the ladder, grown by the hull
-            if x > l.x0 - 16 and x < l.x1 + 16 and y > l.y0 - 16 and y < l.y1 + 16 and z > l.z0 - half and z < l.z1 + half then L = l break end
+            if x > l.x0 - 16 and x < l.x1 + 16 and y > l.y0 - 16 and y < l.y1 + 16 and z > l.z0 - half and z < l.z1 + half
+                    and (not l[hull] or contentsAt(clipTree, l[hull], x, y, z) ~= EMPTY) then L = l break end      -- (a ladder can stand at an angle in its box)
         end
     end
     if not L then s.ladder = nil return false end
@@ -1018,9 +1035,16 @@ function ladders.move(s, dt, jump, hull, half, x, y, z)
             best, nx, ny, nz = t, a * k, b * k, c * k
         end
     end
-    face(dx, x, L.x0, L.x1, 1, 0, 0)
-    face(dy, y, L.y0, L.y1, 0, 1, 0)
-    face(dz, z, L.z0, L.z1, 0, 0, 1)
+    if L[0] then
+        T, head, tr = drawTree, L[0], SCRATCH
+        tr.fraction, tr.startsolid, tr.allsolid = 1, false, true
+        check(head, 0, 1, x, y, z, L.cx, L.cy, z + dz)
+        if tr.fraction < 1 and not tr.allsolid then nx, ny, nz = tr.nx, tr.ny, tr.nz end
+    else
+        face(dx, x, L.x0, L.x1, 1, 0, 0)
+        face(dy, y, L.y0, L.y1, 0, 1, 0)
+        face(dz, z, L.z0, L.z1, 0, 0, 1)
+    end
     if nz == 0 then s.ladderNX, s.ladderNY = nx, ny end
     s.ladder = L
     if jump then                                                            -- off it
@@ -1056,15 +1080,16 @@ local function ladderTick(s, dt, wantDuck, jump, hull, half, x, y, z)
     local feet = z - half
     if not L then
         if s.ladderCool > 0 then return false end
-        local cand = touchLadder(x, y, feet, 24)
-        local fromTop = false
-        if not cand then                                            -- standing where the top lets out: climb down from there
+        local cand, fromTop = nil, false
+        if (s.ladderWant or 0) < 0 then                             -- standing where the top lets out: climb down from there (before its back is grabbed, that ends on the floor at once)
             for _, T in ipairs(ladders) do
                 local p = T.land
-                if p and (x - p[1]) ^ 2 + (y - p[2]) ^ 2 < 36 * 36 and abs(feet - p[3]) < 24 then
-                    if (s.ladderWant or 0) < 0 then cand, fromTop = T, true break end
-                end
+                if p and (x - p[1]) ^ 2 + (y - p[2]) ^ 2 < 36 * 36 and abs(feet - p[3]) < 24 then cand, fromTop = T, true break end
             end
+        end
+        if not cand then
+            cand = touchLadder(x, y, feet, 24)
+            if cand and trace(0, x, y, z, cand.cx, cand.cy, max(cand.z0, min(cand.z1, z)), true).fraction < 0.99 then cand = nil end      -- (behind a wall; not the wall its middle lies on)
         end
         if not cand then return false end
         local dir = s.ladderWant or 0
@@ -1274,7 +1299,7 @@ function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump, duckScale, walki
     local x, y, z = unstick(hull, s.x, s.y, s.jumpZ + half)
     if #ladders > 0 then
         local handled, changed = ladderTick(s, dt, s.hullDuck, jump, hull, half, x, y, z)
-        if handled then return end
+        if handled then setFlag(s, FLAG.hop, false) return end
         if changed then x, y, z = s.x, s.y, s.jumpZ + half end
     end
 
@@ -1328,6 +1353,7 @@ function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump, duckScale, walki
             local g = trace(hull, x, y, z, x, y, z - 2)         -- PM_CatagorizePosition: no snapping to the floor while swimming
             s.onGround = s.jumpVZ <= 180 and g.fraction < 1 and g.nz >= 0.7
             if s.onGround then s.wjTime = 0 end
+            setFlag(s, FLAG.hop, false)
             local nl = checkWater(s, x, y, z, half, view)
             if (oldLvl == 0) ~= (nl == 0) then sound(s, 'wade') end
             s.x, s.y, s.jumpZ = x, y, z - half
@@ -1341,6 +1367,7 @@ function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump, duckScale, walki
         if speed > top then s.vx, s.vy = s.vx * 0.8 * top / speed, s.vy * 0.8 * top / speed end      -- PM_PreventMegaBunnyJumping
         s.jumpVZ, s.onGround = PHYS.jump * (1 - 0.19 * s.stamina), false
         s.stamina = 1.3158
+        setFlag(s, FLAG.hop, true)
     end
 
     if s.onGround then
@@ -1405,6 +1432,7 @@ function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump, duckScale, walki
     end
     if nl ~= oldLvl and (nl == 0 or oldLvl == 0) then sound(s, 'wade') end    -- PM_PlayWaterSounds: in or out of the water
     s.x, s.y, s.jumpZ = x, y, z - half
+    if s.onGround then setFlag(s, FLAG.hop, false) end
     if s.onGround and fall > 290 and nl == 0 and W.onLand then W.onLand(s, fall) end      -- PM_CheckFalling
 end
 
@@ -1869,10 +1897,11 @@ function W.steer(b, gx, gy, gz, clock)
     local rung = nxt and ladderOf[n.path[n.at].i * 4096 + nxt.i]
     if rung then
         local up = rung.bot == n.path[n.at].i
-        local px, py
-        if up then px, py = rung.cx + rung.nx * (rung.thin / 2 + 18), rung.cy + rung.ny * (rung.thin / 2 + 18)
-        else px, py = rung.cx - rung.nx * (rung.thin / 2 + 14), rung.cy - rung.ny * (rung.thin / 2 + 14) end
-        if rung.axis == 0 then py = max(rung.y0 + 6, min(rung.y1 - 6, py)) else px = max(rung.x0 + 6, min(rung.x1 - 6, px)) end
+        local px, py = rung.land[1], rung.land[2]             -- down: from where the top lets out
+        if up then
+            px, py = rung.cx + rung.nx * (rung.thin / 2 + 18), rung.cy + rung.ny * (rung.thin / 2 + 18)
+            if rung.axis == 0 then py = max(rung.y0 + 6, min(rung.y1 - 6, py)) else px = max(rung.x0 + 6, min(rung.x1 - 6, px)) end
+        end
         local d2 = (px - b.x) ^ 2 + (py - b.y) ^ 2
         n.check, n.x, n.y = clock, b.x, b.y                   -- (waiting at a ladder is not being stuck)
         if d2 > 22 * 22 then
@@ -2187,6 +2216,34 @@ local function expandMeshText(text)
     return table.concat(out, '\n'), table.concat(lightOut, '\n')
 end
 
+-- A button whose texture has a second series (+0name, +aname) shows that one from the press until it can be used again (a toggle button: until the next press). Its mesh header ends
+-- with the corner of its brush; the meshes that move are counted as w3Init does.
+do
+    local shown = {}
+    function W.findPressed(text)
+        local i, n = -1, 0
+        for line in string.gmatch(text, '([^\n]*)\n') do
+            n = n + 1
+            local h = {}
+            if n % 3 == 2 then for w in string.gmatch(line, '%S+') do h[#h + 1] = tonumber(w) end end
+            if #h >= 12 then
+                i = i + 1
+                for _, b in ipairs(h[9] > 0 and D.buttons or {}) do
+                    if abs(b.x0 - h[13]) + abs(b.y0 - h[14]) + abs(b.z0 - h[15]) < 0.5 then shown[#shown + 1] = { i = i, b = b, on = false } break end
+                end
+            end
+        end
+    end
+    function W.drawPressed()
+        for _, s in ipairs(shown) do
+            local b = s.b
+            local on = b.fired or b.cd > 0
+            if bit(b.flags, 32) and not b.fired then on = b.lit end                 -- a toggle button stays so until the next press
+            if on ~= s.on then s.on = on w3Pressed(s.i, on) end
+        end
+    end
+end
+
 function W.createView()
     addHaxeLibrary('FlxGroup3D', 'flx3d')
     addHaxeLibrary('Mesh', 'away3d.entities')
@@ -2255,7 +2312,10 @@ function W.createView()
                         lv = [];
                         for (f in lightLines[k].split(' ')) lv.push(Std.parseFloat(f));
                     }
-                    data.meshes.push({ tex: Std.parseInt(h[0]), v: v, lv: lv, i: ix, door: h.length > 3 ? Std.parseInt(h[3]) : 0, kind: h.length > 4 ? Std.parseInt(h[4]) : 0, alpha: h.length > 5 ? Std.parseInt(h[5]) : 255 });
+                    data.meshes.push({ tex: Std.parseInt(h[0]), v: v, lv: lv, i: ix, door: h.length > 3 ? Std.parseInt(h[3]) : 0, kind: h.length > 4 ? Std.parseInt(h[4]) : 0, alpha: h.length > 5 ? Std.parseInt(h[5]) : 255,
+                        wave: h.length > 19 ? { m: null, au: Std.parseFloat(h[10]), av: Std.parseFloat(h[11]), u: Std.parseFloat(h[12]), v: Std.parseFloat(h[13]), w: Std.parseFloat(h[14]), h: Std.parseFloat(h[15]),
+                            l: Std.parseInt(h[16]), r: Std.parseInt(h[17]), t: Std.parseInt(h[18]), b: Std.parseInt(h[19]) } : null,
+                        move: h.length > 11 ? { sub: null, on: false, shown: -1, cols: Std.parseInt(h[6]), n: Std.parseInt(h[7]), alt: Std.parseInt(h[8]), rate: Std.parseFloat(h[9]), du: Std.parseFloat(h[10]), dv: Std.parseFloat(h[11]) } : null });
                 }
                 log += 'parsed ' + n + ' meshes; ';
                 var group = new FlxGroup3D();
@@ -2313,6 +2373,12 @@ function W.createView()
                 sky.bothSides = true;
                 W3.skyMeshes = [];
                 W3.pages = pages;
+                W3.moving = [];
+                W3.stepping = [];                                // (those of W3.moving that are not water)
+                W3.waves = [[], [], [], [], [], []];             // the water, a sixth of it a frame: all of it at once cost 1 ms and hitches (de_torn)
+                W3.waveCount = 0;
+                W3.waveTurn = 0;
+                W3.quarter = [0.0, 0.0, 0.0, 0.0];
                 W3.world = [];
                 // translucent water (kind 2) and glass (kind 3, any brush entity with rendermode texture/additive): the page's texture drawn
                 // blended at the brush's renderamt. Blended materials are drawn after the
@@ -2324,17 +2390,40 @@ function W.createView()
                     if (wm == null) {
                         wm = new TextureMaterial(pageTex[page], true, false, false);
                         wm.alphaBlending = true;
-                        // glass (kind 3) is a brush with a face on both sides and the material draws both: each layer takes half the blend
-                        wm.alpha = glass ? 1 - Math.sqrt(1 - alpha / 255) : alpha / 255;
-                        wm.bothSides = true;
+                        wm.alpha = alpha / 255;
+                        wm.bothSides = !glass;                   // glass (kind 3) is a closed brush: the engine draws the sides that face you, once
                         waterMats.set(key, wm);
                     }
                     return wm;
                 }
+                // light rays (kind 4, rendermode additive): the texture times the brush's renderamt is added to what is behind it
+                function rayMat(page:Int, alpha:Int) {
+                    var key = 'r' + page + ':' + alpha;
+                    var rm = waterMats.get(key);
+                    if (rm == null) {
+                        rm = new TextureMaterial(pageTex[page], true, false, false);
+                        rm.blendMode = 0;                        // BlendMode.ADD
+                        rm.alpha = alpha / 255;
+                        rm.bothSides = false;                    // a ray is a closed brush: the engine draws the sides that face you, once
+                        waterMats.set(key, rm);
+                    }
+                    return rm;
+                }
                 for (m in data.meshes) {
-                    var mat = m.tex < 0 ? sky : (m.kind >= 2 ? waterMat(Std.int(m.tex), m.alpha, m.kind == 3) : (m.kind == 1 && lightMat != null ? litPages[Std.int(m.tex)] : pages[Std.int(m.tex)]));
+                    var mat = m.tex < 0 ? sky : m.kind == 4 ? rayMat(Std.int(m.tex), m.alpha) : (m.kind >= 2 ? waterMat(Std.int(m.tex), m.alpha, m.kind == 3) : (m.kind == 1 && lightMat != null ? litPages[Std.int(m.tex)] : pages[Std.int(m.tex)]));
                     var made = mesh(m.v, m.i, mat);
                     W3.world.push(made.mesh);
+                    if (m.move != null) {                          // a texture that moves (see w3Camera)
+                        mat.animateUVs = true;
+                        m.move.sub = made.mesh.subMeshes.iterator().next();     // (a Vector: [0] gives null here)
+                        W3.moving.push(m.move);
+                        if (m.wave != null) {                      // (the submesh makes its matrix at the first change, and keeps it)
+                            m.move.sub.offsetU = 1;
+                            m.wave.m = m.move.sub.uvTransform;
+                            W3.waves[W3.waveCount % 6].push(m.wave);
+                            W3.waveCount++;
+                        } else W3.stepping.push(m.move);
+                    }
                     var parts = [made.mesh];
                     if (m.kind == 1 && lightMat != null && m.lv != null) {         // the lightmap layer: the same triangles, so the depths are identical
                         var lm = mesh(m.lv, m.i, lightMat);
@@ -3012,7 +3101,36 @@ function W.createView()
             view.camera.lookAt(new Vector3D(tx, ty, tz));
             if (roll != 0) view.camera.roll(roll);
             if (W3.skyFaces != null) for (m in W3.skyFaces) { m.x = x; m.y = y; m.z = z; }
+            // the textures that move: frame n of a strip, or (n = 0) a slide. One whose button is pressed shows the other series, behind the first
+            var time = FlxG.game.ticks / 1000;
+            for (t in W3.stepping) {
+                if (t.n == 0) {
+                    var at = -time * t.rate;
+                    t.sub.offsetU = (at - Math.floor(at)) * t.du;
+                    continue;
+                }
+                var f = Std.int(time * t.rate);
+                f = t.on && t.alt > 0 ? t.n + f % t.alt : f % t.n;
+                if (f == t.shown) continue;
+                t.shown = f;
+                t.sub.offsetU = f % t.cols * t.du;
+                t.sub.offsetV = Std.int(f / t.cols) * t.dv;
+            }
+            // water: the picture of every cell is sheared between the waves on its sides (EmitWaterPolys, see water_cell in bsp2port.py)
+            if (W3.waveCount > 0) {
+                W3.waveTurn = (W3.waveTurn + 1) % 6;
+                var q = W3.quarter;
+                q[0] = Math.sin(time); q[1] = Math.cos(time); q[2] = -q[0]; q[3] = -q[1];
+                for (c in W3.waves[W3.waveTurn]) {
+                    var m = c.m;
+                    m.b = (q[c.b] - q[c.t]) * c.au / c.h;
+                    m.tx = q[c.t] * c.au - m.b * c.v;
+                    m.c = (q[c.r] - q[c.l]) * c.av / c.w;
+                    m.ty = q[c.l] * c.av - m.c * c.u;
+                }
+            }
         });
+        createCallback('w3Pressed', function(i:Int, on:Bool) { W3.moving[i].on = on; });
     ]==])
     local meshText = getTextFromFile('maps/' .. name .. '/mesh.txt')
     if type(w3Init) ~= 'function' then return 'the 3D setup script did not run' end
@@ -3021,6 +3139,7 @@ function W.createView()
     local result = w3Init(name, expandedText, lightText)
     debugPrint('3D view: ' .. tostring(result) .. took(t0, meshText))
     if type(result) == 'string' and string.sub(result, 1, 2) == 'ok' then
+        W.findPressed(meshText)
         W.skyLoad(name)
         W.doors.drawAll()
         for _, b in ipairs(B.list) do W.gibs.load(b.material) end       -- now, not at the first break
@@ -3078,6 +3197,8 @@ function W.camera(x, y, z, yaw, pitch, zoomTan, roll)
     local cp = cos(pitch)
     local tx, ty, tz = x + cos(yaw) * cp * 100, y + sin(yaw) * cp * 100, z + sin(pitch) * 100
     w3Camera(x, z, -y, tx, tz, -ty, math.deg(2 * math.atan(360 / FOCAL * zoomTan)), roll or 0)
+    W.drawPressed()
+    if W.drawSprites then W.drawSprites(x, y, z, yaw, pitch, zoomTan) end
 end
 
 -- ===== first-person weapons as 3D models: the mesh sits at the eye, scaled down so that it fits between the lens' near plane and the walls

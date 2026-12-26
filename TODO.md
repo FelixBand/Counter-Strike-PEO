@@ -21,8 +21,9 @@ for behaviour and numbers, do not paste their code into this mod.
 - Somebody who joins during a round doesn't see the shields and guns that already lie on the ground.
 - Escape mode (`es_` maps) has its rules, but the mod has no such map yet: only tried on another map.
 - Brushes that still stand still: the swinging sign of de_torn (`func_pendulum`), fans about another axis than the vertical one, trains you
-  can ride (`func_tracktrain` with a solid body). The moving belts of de_torn (`func_conveyor`) are drawn, but their texture doesn't scroll.
-  The light switch's lever in cs_militia (`func_rot_button`) is in `bsp2port.py` but not in the map's files yet: convert its mesh again.
+  can ride (`func_tracktrain` with a solid body).
+- Map sprites that a trigger switches on (cs_747, de_survivor, the bomb effects of de_chateau and de_torn) and the `env_beam`s of de_cbble
+  are not drawn.
 - A pushed crate (cs_estate) carries nobody: who stands on it stays behind when it slides away. Bots don't push it on purpose.
 
 ## Mobile controls
@@ -31,7 +32,7 @@ for behaviour and numbers, do not paste their code into this mod.
 - Vibration and tilting are written against what the known phone builds offer (`lime.ui.Haptic`, `backend.mobile.MobileUtil`, the
   accelerometer of `lime.system.Sensor`), and tried with a pretend sensor only. Does tilting go the right way on Android and on an iPhone?
 - Tilting has no gyroscope behind it (the engine offers none), so turning around on the spot does nothing.
-- Memory: the maps with the biggest lightmap/texture sheets (de_torn 112 MB, de_airstrip 94, cs_havana 92 uncompressed; one sheet of
+- Memory: the maps with the biggest lightmap/texture sheets (de_torn 124 MB, de_airstrip 96, cs_havana 92 uncompressed, plus 2 for the map sprites; one sheet of
   de_torn is 4096x3948) may be too much for older phones. Smaller sheets for phones would halve that.
 - A gamepad was tried with a pretend Xbox pad only.
 

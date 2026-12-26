@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """The GoldSrc sprites (.spr) the effects use, baked into one texture atlas for the 3D view: explosions, steam, the smoke grenade's
-gas puffs, the flash glow.
+gas puffs, the flash glow. And a second atlas with the sprites the maps place (@sprites in world.txt: the glow of lamps, grass, fire).
 
-    python dev-tools/bake_sprites.py <cstrike/sprites> [<valve/sprites>]
+    python dev-tools/bake_sprites.py <cstrike/sprites> [<valve/sprites>] [<map pack>...]
 
-A sprite is looked for in the first folder, then in the second (HL's own explosions live in valve/sprites).
+A sprite is looked for in the first folder, then in the second (HL's own explosions live in valve/sprites). The maps of the map packs beside
+this mod are read too; name the folder of a pack that is somewhere else.
 
 Output:
     images/cstrike/generated/fx/sprites.png     all frames of all sprites, one RGBA atlas
+    images/cstrike/generated/fx/map_sprites.png, models/fx/map_sprites.txt      the same for the sprites of the maps
     models/fx/sprites.txt                       "<atlas w> <atlas h> <sprite count>", then per sprite
-                                                "<name> <mode> <frame count> <width> <height>" (mode 0 blended, 1 additive)
+                                                "<name> <mode> <frame count> <width> <height> <type>" (mode 0 blended, 1 additive;
+                                                type 0 stands upright, 2 faces the screen)
                                                 and one "x y w h" line per frame (pixels in the atlas)
 
 How the colours are made (SPR texture formats, as the Xash3D engine reads them):
@@ -92,23 +95,45 @@ def find(name, folders):
     return None
 
 
+def map_sprites(folders):
+    """the names in the @sprites sections of all maps, those of map packs too"""
+    names = set()
+    for p in [*ROOT.parent.glob('*/maps/*/world.txt'), *(p for f in folders for p in f.glob('maps/*/world.txt'))]:
+        inside = False
+        for ln in p.read_text().split('\n'):
+            if ln.startswith('@'):
+                inside = ln == '@sprites'
+            elif inside and ln:
+                names.add(ln.split()[3])
+    return sorted(names)
+
+
 def main():
     folders = [Path(a) for a in sys.argv[1:]]
     if not folders:
         raise SystemExit(__doc__)
+    bake(SPRITES, folders, 'sprites')
+    bake(map_sprites(folders), folders, 'map_sprites')
+
+
+def bake(names, folders, out_name):
     items = []
-    for name in SPRITES:
+    for name in names:
         p = find(name, folders)
         if p is None:
             print('skipped', name, '(not found)')
             continue
         fmt, typ, pal, frames = read_spr(p)
-        items.append((name, fmt, [to_rgba(fmt, pal, f) for f in frames]))
+        items.append((name, fmt, typ, [to_rgba(fmt, pal, f) for f in frames]))
+        if fmt == ADDITIVE and names is not SPRITES:            # (added as it is: the game never blends these)
+            for a in items[-1][3]:
+                a[..., 3] = 255
     if not items:
-        raise SystemExit('no sprite found')
+        print(out_name, 'has no sprites')
+        return
     PAD = 1
     # shelf packing, tallest first, into the narrowest power of two that is not too tall
-    cells = [(h + 2 * PAD, w + 2 * PAD, si, fi) for si, (_, _, fr) in enumerate(items) for fi, a in enumerate(fr) for h, w in [a.shape[:2]]]
+    cells = [(h + 2 * PAD, w + 2 * PAD, si, fi) for si, (_, _, _, fr) in enumerate(items) for fi, a in enumerate(fr) for h, w in [a.shape[:2]]]
     cells.sort(reverse=True)
     for side in (256, 512, 1024, 2048):
         x = y = rowh = 0
@@ -128,9 +153,9 @@ def main():
         H *= 2
     atlas = np.zeros((H, side, 4), np.uint8)
     lines = [f'{side} {H} {len(items)}']
-    for si, (name, fmt, frames) in enumerate(items):
+    for si, (name, fmt, typ, frames) in enumerate(items):
         h, w = frames[0].shape[:2]
-        lines.append(f'{name} {1 if fmt == ADDITIVE else 0} {len(frames)} {w} {h}')
+        lines.append(f'{name} {1 if fmt == ADDITIVE else 0} {len(frames)} {w} {h} {typ}')
         for fi, a in enumerate(frames):
             x, y = place[(si, fi)]
             fh, fw = a.shape[:2]
@@ -141,10 +166,10 @@ def main():
             atlas[y + PAD + fh:y + 2 * PAD + fh, x:x + 2 * PAD + fw] = atlas[y + PAD + fh - 1:y + PAD + fh, x:x + 2 * PAD + fw]
             lines.append(f'{x + PAD} {y + PAD} {fw} {fh}')
         print(f'{name:14s} {"additive" if fmt == ADDITIVE else "blended "}  {len(frames):2d} frames  {w}x{h}')
-    out = ROOT / 'images/cstrike/generated/fx/sprites.png'
+    out = ROOT / f'images/cstrike/generated/fx/{out_name}.png'
     out.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(atlas).save(out, optimize=True)
-    txt = ROOT / 'models/fx/sprites.txt'
+    txt = ROOT / f'models/fx/{out_name}.txt'
     txt.parent.mkdir(parents=True, exist_ok=True)
     txt.write_text('\n'.join(lines) + '\n')
     print(out, f'{side}x{H}')

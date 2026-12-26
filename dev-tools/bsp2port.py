@@ -112,7 +112,9 @@ def load_textures(bsp, wads):
     lump = bsp.raw(2)
     n = struct.unpack_from('<i', lump)[0]
     wadtex = {}
-    for w in wads:
+    own = wad_names(bsp.entities[0].get('wad', '')) if bsp.entities else []
+    # two WADs can hold different pictures under one name: the ones the map names win, the last named first (as in the engine)
+    for w in sorted(wads, key=lambda w: own.index(Path(w).name.lower()) if Path(w).name.lower() in own else -1):
         wadtex.update(read_wad(w))
     textures, missing = [], []
     for off in struct.unpack_from(f'<{n}i', lump, 4):
@@ -150,6 +152,10 @@ class Face:
         self.vec = np.array([ti[0:4], ti[4:8]])
         self.name, self.tex = textures[ti[8]]
         self.st = self.pts @ self.vec[:, :3].T + self.vec[:, 3]
+        self.cell = self.tex.shape[1::-1] if self.tex is not None else (1, 1)
+        if self.name.startswith(WATER_NAMES):
+            self.st -= self.vec[:, 3]                          # (EmitWaterPolys knows no texture offset)
+            self.cell = water_cell(self)[0]
         lo, hi = self.st.min(0), self.st.max(0)
         self.lmin = np.floor(lo / 16).astype(int)
         self.lsize = np.ceil(hi / 16).astype(int) - self.lmin + 1
@@ -242,8 +248,8 @@ def clip_poly(poly, col, value, keep_high):
 
 
 def tile_cells(face):
-    """the face cut along its texture's repeat lines: [(kx, ky, polygon rows x y z s t)], each polygon inside one texture repeat"""
-    th, tw = face.tex.shape[:2]
+    """the face cut along its texture's repeat lines: [(kx, ky, polygon rows x y z s t)], each polygon inside one texture repeat (of water: one cell)"""
+    tw, th = face.cell
     poly = np.hstack([face.pts, face.st])
     smin, tmin = face.st.min(0)
     smax, tmax = face.st.max(0)
@@ -267,6 +273,60 @@ def tile_cells(face):
     return cells
 
 
+# ----- textures that move ------------------------------------------------------------------------------------------------
+WATER_NAMES = ('!', 'water', 'laser')                          # the textures the engine draws as water
+
+
+def water_cell(face):
+    """How the engine draws water (EmitWaterPolys): every texture repeats after 64 texels whatever its size, the surface is cut every 64 units,
+    and only the corners of those cells wave: s += 8 sin(t / 8 + time), t += 8 sin(s / 8 + time). So inside a cell the picture is only sheared.
+    Returns the size of a cell in texels and the step of the wave from one cell to the next, in quarter turns, for s and t.
+    shortcut: cells of whole quarters of a repeat and steps of whole quarter turns, so that 4 x 4 sorts of cells (meshes) are enough. A cell is at least one
+    repeat of the texture: the barrels of de_torn took 94 meshes otherwise, and hitches."""
+    scale = np.linalg.norm(face.vec[:, :3], axis=1)
+    return tuple(16 * min(16, max(4, round(4 * v))) for v in scale), tuple(round(8 * max(v, 1) * 2 / math.pi) % 4 or 1 for v in scale)
+
+
+def water_picture(tex, span):
+    """span texels (64 = one repeat) of a water texture, with the 8 texels the waves can reach on every side"""
+    h, w = tex.shape[:2]
+    return tex[np.arange(-(h // 8), (span[1] + 8) * h // 64) % h][:, np.arange(-(w // 8), (span[0] + 8) * w // 64) % w]
+
+
+def moving_texture(face, by_name, conveyor=0, button=None):
+    """How a face's texture moves: (key, pictures, columns, frames, frames of the other series, rate), or None when it stands still.
+       +0 .. +9 / +a .. +j   10 pictures a second, all in step; a button that has been pressed shows the other series
+       ! water laser         water waves (its picture is made later, see water_cell)
+       a conveyor            slides; its texture is there twice, side by side (0 frames, rate = textures a second)"""
+    name = face.name
+    if conveyor and name.startswith('scroll'):
+        return ('scroll', name), [np.hstack([face.tex, face.tex])], 1, 0, 0, conveyor / face.tex.shape[1]
+    if name.startswith(WATER_NAMES):
+        return ('warp', name), None, 1, -1, 0, 0
+    if name.startswith('+') and len(name) > 2:
+        series = [[by_name[c + name[2:]] for c in ('+' + d for d in digits) if c + name[2:] in by_name] for digits in ('0123456789', 'abcdefghij')]
+        if name[1] not in '0123456789':
+            series.reverse()
+        if not button:
+            series[1] = []
+        frames = series[0] + series[1]
+        if len(frames) > 1 and all(f.shape == face.tex.shape for f in frames):
+            return ('frames', name[2:], name[1] in '0123456789', bool(series[1])), frames, min(len(frames), max(1, 2048 // (face.tex.shape[1] + 2 * PAD))), len(series[0]), len(series[1]), 10
+    return None
+
+
+TILE_TABLE = np.random.RandomState(0).randint(0, 0x8000, (20, 20))       # (the engine fills its own at every start)
+
+
+def random_tile(face, by_name):
+    """-0 .. -9: every face shows one of the pictures (R_TextureAnimation: a random table by the place of the face on the texture)."""
+    n = 0
+    while f'-{n}{face.name[2:]}' in by_name:
+        n += 1
+    x, y = ((face.lmin * 16 + (np.array(face.cell) << 16)) // face.cell) % 20
+    return f'-{TILE_TABLE[x][y] % n}{face.name[2:]}' if n > 1 else face.name
+
+
 def build_mesh(bsp, textures, ox, oy, max_pages):
     """Geometry plus two kinds of images, none of them per-face copies of the textures:
        * the texture atlas: every texture the map uses once (with a wrapped border), and small baked tiles for the masked
@@ -279,10 +339,13 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
     door_of.update({int(e['model'][1:]): n for n, e, _ in mover_entities(bsp)})
     for e in bsp.entities:
         m = e.get('model', '')
-        if m.startswith('*') and e.get('classname') in DRAWN_ENTS:
+        if m.startswith('*') and e.get('classname') in DRAWN_ENTS or is_conveyor(e):
             drawn.append((int(m[1:]), door_of.get(int(m[1:]), 0)))
-    faces, fdoor, sky, falpha, ftrans, fwater = [], [], [], [], [], []
-    water, buried_faces, trans = water_models(bsp), 0, render_models(bsp)
+    conveyors = {int(e['model'][1:]): to_float(e.get('speed')) for e in bsp.entities if is_conveyor(e)}
+    buttons = {int(e['model'][1:]) for e in bsp.entities if e.get('classname') in ('func_button', 'func_rot_button') and e.get('model', '').startswith('*')}
+    additive, by_name = render_models(bsp, (5,), 256), dict(reversed(textures))
+    faces, fdoor, sky, falpha, ftrans, fwater, fmove = [], [], [], [], [], [], []
+    water, buried_faces, trans = water_models(bsp), 0, render_models(bsp, (2,))
     for model, door in drawn:
         first, num = bsp.models[model][14], bsp.models[model][15]
         for f in bsp.faces[first:first + num]:
@@ -296,22 +359,29 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
                 if not door:
                     sky.append(bsp.face_points(f))
                 continue
-            faces.append(Face(bsp, f, textures))
+            face = Face(bsp, f, textures)
+            if model in additive and not (face.tex[..., :3] * (face.tex[..., 3:] > 0)).any():     # black (or cut out): adds nothing
+                continue
+            faces.append(face)
             fdoor.append(door)
-            alpha = water[model][1] if model in water and name.startswith('!') else 255      # blended water surface
+            at = tuple(round(v, 2) for v in (bsp.models[model][0] + ox, oy - bsp.models[model][4], bsp.models[model][2])) if model in buttons else None
+            fmove.append((moving_texture(face, by_name, conveyors.get(model, 0), at), at))
+            alpha = water[model][1] if model in water else 255                              # blended water surface
             if model in trans:                                                             # glass and other see-through brush entities
                 alpha = trans[model]
+            if model in additive:                                                          # light rays: added to what is behind them
+                alpha = additive[model]
             falpha.append(alpha)
-            ftrans.append(model in trans)
+            ftrans.append(4 if model in additive else 3 if model in trans else 0)
             fwater.append((model, face_out(bsp, f)) if model in water else None)
 
     masked = [f.tex.shape[2] == 4 and bool(f.tex[..., 3].min() < 255) for f in faces]
-    lit = [has_lightmap(bsp, f) for f in faces]
+    lit = [has_lightmap(bsp, f) and not (move and move[0][0] in ('scroll', 'warp')) for f, (move, _) in zip(faces, fmove)]
 
     # ---- the texture atlas
     uniq = {}
-    for f, m in zip(faces, masked):
-        if not m:
+    for f, m, (move, _) in zip(faces, masked, fmove):
+        if not m and not (move and move[0][0] == 'scroll'):
             uniq.setdefault(id(f.tex), f.tex)
     keys = list(uniq)
     entries = [(uniq[k].shape[1] + 2 * PAD, uniq[k].shape[0] + 2 * PAD) for k in keys]
@@ -361,10 +431,51 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
             lmx[i] = (x, y)
         lmsize = (lside, lheight)
 
-    buffers = {}                                               # (kind, page, door, alpha) -> [(vertices, indices)] chunks
+    # ---- the textures that move, and the other pictures of the random tiles, on pages after all the others
+    turning = [e for e in bsp.entities if e.get('classname') in EXTRA_ENTS and e.get('model', '').startswith('*') and not is_conveyor(e)]
+    strips, spans = {}, {}                                     # key -> [pictures, columns]; water: the texels its picture must hold
+    for f, m, (move, _) in zip(faces, masked, fmove):
+        if move and not m:
+            strips.setdefault(move[0], move[1:3])
+        elif f.name.startswith('-') and not m:
+            other = random_tile(f, by_name)
+            if other != f.name and by_name[other].shape == f.tex.shape:
+                strips.setdefault(('tile', other), ([by_name[other]], 1))
+        if move and move[0][0] == 'warp':
+            need = [c + max(k * c % 64 for k in range(4)) for c in f.cell]
+            spans[move[0]] = np.maximum(spans.get(move[0], 0), need)
+            strips[move[0]] = ([water_picture(f.tex, spans[move[0]])], 1)
+    strip_at, strip_pages = {}, []
+    for keys2 in ([k for k in strips if k[0] != 'warp'], [k for k in strips if k[0] == 'warp']):       # (water apart: a page of few colours)
+        if not keys2:
+            continue
+        cells2 = {k: (strips[k][0][0].shape[1] + 2 * PAD, strips[k][0][0].shape[0] + 2 * PAD) for k in keys2}
+        while True:
+            sizes = [(cells2[k][0] * strips[k][1], cells2[k][1] * math.ceil(len(strips[k][0]) / strips[k][1])) for k in keys2]
+            best = best_side(sizes, (64, 128, 256, 512, 1024, 2048, 4096), 1)
+            still = [(w * h, k) for k, (w, h) in zip(keys2, sizes) if k[0] != 'scroll']            # (a conveyor's texture is on no other page)
+            if best or not still:
+                break
+            _, k = max(still, key=lambda e: e[0])
+            LOG(f'  the moving textures do not fit one texture page: {k[1]} stands still')
+            keys2.remove(k)
+        if not keys2:
+            continue
+        _, pside, pplaces, _ = best or _fail('the moving textures do not fit one texture page')
+        ph = min(pside, (max(y + h for (w, h), (_, x, y) in zip(sizes, pplaces)) + 3) // 4 * 4)
+        page = np.zeros((ph, pside, 4), np.uint8)
+        for k, (_, x, y) in zip(keys2, pplaces):
+            (cw, ch), (pictures, cols) = cells2[k], strips[k]
+            for i, t in enumerate(pictures):
+                px, py = x + i % cols * cw, y + i // cols * ch
+                page[py:py + ch, px:px + cw] = np.pad(t, ((PAD, PAD), (PAD, PAD), (0, 0)), mode='wrap')
+            strip_at[k] = (len(atlases) + (1 if turning else 0) + len(strip_pages), x + PAD, y + PAD, pside, ph, cw, ch)
+        strip_pages.append(page)
 
-    def add(kind, page, door, verts, alpha=0):                 # verts: x y z u v lu lv, a convex polygon fan
-        chunks = buffers.setdefault((kind, page, door, alpha), [])
+    buffers = {}                                               # (kind, page, door, alpha, move) -> [(vertices, indices)] chunks
+
+    def add(kind, page, door, verts, alpha=0, move=()):        # verts: x y z u v lu lv, a convex polygon fan
+        chunks = buffers.setdefault((kind, page, door, alpha, move), [])
         if not chunks or len(chunks[-1][0]) // 7 + len(verts) > 20000:
             chunks.append(([], []))
         v, idx = chunks[-1]
@@ -389,11 +500,25 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
                 u = (x + 1 + (st[0] - face.lo[0]) * d) / side
                 v = (y + 1 + (st[1] - face.lo[1]) * d) / H
                 rows.append(pos(p) + [round(u, 5), round(v, 5), 0, 0])
-            add(0, pg, door, rows)
+            add(4 if ft == 4 else 0, pg, door, rows, fa if ft == 4 else 0)
             continue
-        pg, x, y = where[id(face.tex)]
-        H = atlases[pg].shape[0]
+        pg, x, y = where.get(id(face.tex), (0, 0, 0))
+        H, W = atlases[pg].shape[0], side
         th, tw = face.tex.shape[:2]
+        (move, at), moves = fmove[i], ()
+        if move and move[0] in strip_at:
+            pg, x, y, W, H, cw, ch = strip_at[move[0]]
+            _, _, cols, n, alt, rate = move
+            moves = (cols, n, alt, round(rate, 4), round((cw if n else tw) / W, 6), round(ch / H, 6)) + (at if alt else ())
+        if face.name.startswith('-'):
+            tile = ('tile', random_tile(face, by_name))
+            if tile in strip_at:
+                pg, x, y, W, H, _, _ = strip_at[tile]
+        ps, pt, warp = 1, 1, bool(moves) and move[0][0] == 'warp'
+        if face.name.startswith(WATER_NAMES):                  # (pixels per texel; how the wave steps from cell to cell)
+            ps, pt, (ms, mt) = tw / 64, th / 64, water_cell(face)[1]
+            face.cell = face.cell if warp else (64, 64)
+        cs, ct = face.cell
         cells = tile_cells(face)
         if fwater[i]:
             cells = [(kx, ky, piece) for kx, ky, poly in cells for piece in cull_water_poly(bsp, poly, fwater[i][1], fwater[i][0], water)]
@@ -406,9 +531,14 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
             cells = kept
         for kx, ky, poly in cells:
             rows = []
+            x0, y0 = x, y
+            if warp:                                           # its place on the page, and the quarter turn the wave is at on its four sides
+                x0, y0 = x + tw // 8 + kx * cs % 64 * ps, y + th // 8 + ky * ct % 64 * pt
+                moves = (0, -1, 0, 0) + tuple(round(q, 6) for q in (8 * ps / W, 8 * pt / H, x0 / W, y0 / H, cs * ps / W, ct * pt / H)) + (
+                    kx * ms % 4, (kx + 1) * ms % 4, ky * mt % 4, (ky + 1) * mt % 4)
             for r in poly:
-                u = (x + (r[3] - kx * tw)) / side
-                v = (y + (r[4] - ky * th)) / H
+                u = (x0 + (r[3] - kx * cs) * ps) / W
+                v = (y0 + (r[4] - ky * ct) * pt) / H
                 if i in lmx:
                     lx, ly = lmx[i]
                     lu = (lx + 1 + (r[3] / 16 - face.lmin[0]) + 0.5) / lmsize[0]
@@ -416,21 +546,24 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
                 else:
                     lu = lv = 0
                 rows.append(pos(r[:3]) + [round(u, 5), round(v, 5), round(lu, 4), round(lv, 4)])
-            if fa < 255:
-                add(3 if ft else 2, pg, door, rows, fa)     # kind 2: translucent water, kind 3: glass (never lightmapped), a material per alpha
+            if fa < 255 or ft == 4:
+                add(ft or 2, pg, door, rows, fa, moves)     # kind 2: translucent water, 3: glass, 4: light rays (none lightmapped), a material per alpha
             else:
-                add(1 if i in lmx else 0, pg, door, rows)
+                add(1 if i in lmx else 0, pg, door, rows, 0, moves)
 
     # ---- brushes that turn or fly, and a few small ones: a last page with a baked tile per face (texture x light)
     extra = []
-    for e in bsp.entities:
-        if e.get('classname') in EXTRA_ENTS and e.get('model', '').startswith('*'):
-            model = int(e['model'][1:])
-            first, num = bsp.models[model][14:16]
-            for f in bsp.faces[first:first + num]:
-                if textures[bsp.texinfo[f[4]][8]][0] not in INVISIBLE | {'sky'}:
-                    face = Face(bsp, f, textures)
-                    extra.append((face, model, door_of.get(model, 0), vec3(e.get('origin')), min(1.0, 500.0 / max(face.span.max(), 1.0))))
+    for e in turning:
+        model = int(e['model'][1:])
+        first, num = bsp.models[model][14:16]
+        for f in bsp.faces[first:first + num]:
+            if textures[bsp.texinfo[f[4]][8]][0] not in INVISIBLE | {'sky'}:
+                face = Face(bsp, f, textures)
+                if model in additive:                          # (light that is added has no lightmap)
+                    face.lofs = -1
+                extra.append((face, model, door_of.get(model, 0), vec3(e.get('origin')), min(1.0, 500.0 / max(face.span.max(), 1.0))))
+    if turning and not extra:
+        atlases.append(np.zeros((4, 64, 4), np.uint8))         # (the pages after this one are already numbered)
     if extra:
         sizes = [tuple(face.size(d)) for face, _, _, _, d in extra]
         _, eside, eplaces, _ = best_side(sizes, (64, 128, 256, 512, 1024, 2048), 1) or _fail('the moving brushes do not fit one texture page')
@@ -440,9 +573,10 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
             tile = bake_face(bsp, face, d)
             atlases[-1][y:y + tile.shape[0], x:x + tile.shape[1]] = tile
             sx, sy, sz = (0, 0, 0) if door else (at[0] + ox, at[1] - oy, at[2])          # (the ones that move are placed by the game, like doors)
-            add(3 if model in trans else 0, len(atlases) - 1, door, [
+            add(4 if model in additive else 3 if model in trans else 0, len(atlases) - 1, door, [
                 [round(float(p[0] + sx), 2), round(float(p[2] + sz), 2), round(float(p[1] + sy), 2), round((x + 1 + (st[0] - face.lo[0]) * d) / eside, 5),
-                 round((y + 1 + (st[1] - face.lo[1]) * d) / eh, 5), 0, 0] for p, st in zip(face.pts, face.st)], trans.get(model, 0))
+                 round((y + 1 + (st[1] - face.lo[1]) * d) / eh, 5), 0, 0] for p, st in zip(face.pts, face.st)], additive.get(model, trans.get(model, 0)))
+    atlases += strip_pages
     sky_chunks = [([], [])]
     for pts in sky:
         v, idx = sky_chunks[-1]
@@ -451,7 +585,7 @@ def build_mesh(bsp, textures, ox, oy, max_pages):
             v.extend(pos_row(p, ox, oy) + [0, 0, 0, 0])
         for k in range(1, len(pts) - 1):
             idx.extend((base, base + k, base + k + 1))
-    chunks = sorted(buffers.items(), key=lambda kv: (kv[0][2], kv[0][0], kv[0][1], kv[0][3]))
+    chunks = sorted(buffers.items(), key=lambda kv: (kv[0][2], kv[0][0], kv[0][1], kv[0][3:]))
     if water:
         LOG(f'  {len(water)} water volume(s): {buried_faces} faces left out (against walls or other water), {sum(1 for a in falpha if a < 255)} translucent')
     LOG(f'  {len(faces)} faces, texture page(s) {side}x{heights}, lightmap {"%dx%d" % lmsize if lmpage is not None else "none"}')
@@ -544,9 +678,21 @@ def point_contents(bsp, x, y, z):
     return model_contents(bsp, 0, x, y, z)
 
 
-def render_models(bsp):
-    """{model: alpha 0-254} of the brush entities drawn see-through (glass, windows): rendermode 2 (texture) or 5 (additive) with a
-    renderamt below 255. func_water has its own rule, water_models."""
+def is_conveyor(e):
+    """a func_conveyor whose texture slides ("scroll...", the game gives its speed to the engine)"""
+    return e.get('classname') == 'func_conveyor' and e.get('model', '').startswith('*') and to_float(e.get('speed')) != 0
+
+
+def to_float(v):
+    try:
+        return float(v or 0)
+    except ValueError:
+        return 0.0
+
+
+def render_models(bsp, modes=(2, 5), below=255):
+    """{model: alpha 0-254} of the brush entities drawn see-through: rendermode 2 (texture: glass, windows) or 5 (additive: light rays)
+    with a renderamt below 255. func_water has its own rule, water_models."""
     out = {}
     for e in bsp.entities:
         m = e.get('model', '')
@@ -556,7 +702,7 @@ def render_models(bsp):
             mode, amt = int(e.get('rendermode', '0')), int(float(e.get('renderamt', '255')))
         except ValueError:
             continue
-        if mode in (2, 5) and amt < 255:
+        if mode in modes and amt < below:
             out[int(m[1:])] = max(0, amt)
     return out
 
@@ -662,7 +808,14 @@ def cull_water_poly(bsp, poly, n, model, volumes):
             if not covered(bsp, np.array(cell)[:, :3].mean(0), n, model, volumes)]
 
 
-def ladder_rows(bsp, areas, index, ox, oy, box):
+def ladder_rows(bsp, areas, ox, oy):
+    """ladder_boxes plus the ladder's own collision trees (hull 0, standing, ducked; heads into @nodes and @clip): a ladder may stand at an
+    angle, and then its box reaches through the walls beside it."""
+    heads = [bsp.models[int(e['model'][1:])] for e in bsp.entities if e.get('classname') == 'func_ladder' and e.get('model', '').startswith('*')]
+    return [(*row, m[9], m[10], m[12]) for row, m in zip(ladder_boxes(bsp, areas, ox, oy), heads)]
+
+
+def ladder_boxes(bsp, areas, ox, oy):
     """func_ladder brushes as (x0, y0, z0, x1, y1, z1, axis, side, bottom area, top area), port space. The ladder is a thin
     slab; axis is the direction (0 = x, 1 = y) it is thin in and side (+1 / -1) the side you climb it from. The nav mesh of
     CS 1.6 (version 5) carries no ladder data, so the two areas it joins are found from the geometry."""
@@ -680,7 +833,8 @@ def ladder_rows(bsp, areas, index, ox, oy, box):
         m = e.get('model', '')
         if e.get('classname') != 'func_ladder' or not m.startswith('*'):
             continue
-        x0, y0, z0, x1, y1, z1 = box(int(m[1:]))
+        x0, y0, z0, x1, y1, z1 = bsp.models[int(m[1:])][:6]
+        x0, y0, x1, y1 = x0 + ox, oy - y1, x1 + ox, oy - y0
         ax = 0 if (x1 - x0) < (y1 - y0) else 1
         thin = (x1 - x0, y1 - y0)[ax]
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
@@ -840,22 +994,21 @@ def mover_rows(bsp, ox, oy):
     return rows, paths
 
 
-def patch_water(bsp, ox, oy, path):
-    """Put @water into an existing world.txt, leaving everything else in it (hand edits) alone."""
+def patch_section(name, rows, path):
+    """Put a section into an existing world.txt, leaving everything else in it (hand edits) alone."""
     if not path.exists():
         return 'no world.txt to patch'
-    rows = water_rows(bsp, ox, oy)
     out, skip = [], False
     for ln in path.read_text().split('\n'):
         if ln.startswith('@'):
-            skip = ln == '@water'
+            skip = ln == f'@{name}'
             if ln == '@meta':
-                out.append('@water')
+                out.append(f'@{name}')
                 out.extend(' '.join(num(v) for v in r) for r in rows)
         if not skip:
             out.append(ln)
     path.write_text('\n'.join(out))
-    return f'{len(rows)} water volumes written to world.txt'
+    return f'{len(rows)} rows of @{name} written to world.txt'
 
 
 def patch_breakables(bsp, ox, oy, path):
@@ -1063,6 +1216,38 @@ def ambient_rows(bsp, ox, oy):
         rows.append((round(x + ox, 1), round(oy - y, 1), round(z, 1), int(float(e.get('health', 10) or 0)), int(float(e.get('pitch', 100) or 100)),
                      int(float(e.get('spawnflags', 0) or 0)), msg))
     return rows
+
+
+def sprite_rows(bsp, ox, oy):
+    """@sprites: the env_glow and env_sprite entities: the glow of a lamp, grass, fire. Row: x y z sprite rendermode renderamt r g b scale
+    framerate renderfx roll (engine/lights.lua draws them; the pictures come from bake_sprites.py). One that waits to be switched on is left out."""
+    rows = []
+    for e in bsp.entities:
+        kind, name = e.get('classname'), re.sub(r'\.spr$', '', e.get('model', '').replace('\\', '/').split('/')[-1], flags=re.I).lower()
+        if kind not in ('env_glow', 'env_sprite') or not name or re.search(r'\s', name):
+            continue
+        if kind == 'env_sprite' and e.get('targetname') and not int(to_float(e.get('spawnflags'))) & 1:
+            continue
+        mode, amt = int(to_float(e.get('rendermode'))), int(to_float(e.get('renderamt')))
+        if mode and amt <= 0:
+            continue
+        x, y, z = vec3(e.get('origin'))
+        _, yaw, roll = vec3(e.get('angles'))
+        if kind == 'env_sprite' and not roll:                      # (the game's CSprite::Spawn: the editor could only set the yaw)
+            roll = yaw
+        colour = [int(c) for c in vec3(e.get('rendercolor'))]
+        rows.append((round(x + ox, 1), round(oy - y, 1), round(z, 1), name, mode, amt if mode else 255, *(colour if any(colour) else (255, 255, 255)),
+                     to_float(e.get('scale')) or 1.0, to_float(e.get('framerate')), int(to_float(e.get('renderfx'))), roll))
+    return rows
+
+
+def clear_rows(bsp, ox, oy):
+    """@clear, on a map with glows: the solid brushes with a rendermode (glass, wire, fences). Glows shine through those. Row: 0 row-of-@models, or 1 door-id."""
+    if not any(r[4] == 3 for r in sprite_rows(bsp, ox, oy)):
+        return []
+    rowno, seen = solid_rows(bsp, ox, oy)[1], lambda e: int(to_float(e.get('rendermode')))
+    return [(0, rowno[int(e['model'][1:])]) for e in bsp.entities if e.get('model', '')[:1] == '*' and seen(e) and int(e['model'][1:]) in rowno] \
+        + [(1, n) for n, e in door_entities(bsp) if seen(e)]
 
 
 def room_rows(bsp, ox, oy):
@@ -1306,10 +1491,66 @@ def objective_rows(bsp, ox, oy):
     return rows
 
 
+# bomb site A of the stock maps whose files do not say it (or say it wrong): x y in the .bsp, from the signs and place names of Counter-Strike: Source
+# (de_vertigo is not in it: the later games)
+SITE_A = {'de_aztec': (-2048, 1056), 'de_dust': (1952, 608), 'de_inferno': (288, 2784), 'de_vertigo': (-312, 208)}
+
+
+def site_rows(bsp, areas, ox, oy, name, old=()):
+    """@sites: (letter, box). The order of the brushes says nothing about which one is A, so it is taken from, in turn: the nav places inside the site,
+    SITE_A, a "{siteA" / "{siteB" sign on the walls around it, the name of what it blows up (bomb_a, target01, bp2), the old rows (hand edits),
+    and only then the order."""
+    signs = [(e['texture'][-1].upper(), *map(float, e['origin'].split()[:2])) for e in bsp.entities
+             if e.get('classname') == 'infodecal' and e.get('texture', '').lower() in ('{sitea', '{siteb') and 'origin' in e]
+    named = []
+    for e in bsp.entities:
+        m = e.get('model', '')
+        if e.get('classname') != 'func_bomb_target' or not m.startswith('*'):
+            continue
+        x0, y0, z0, x1, y1, z1 = bsp.models[int(m[1:])][:6]
+        cx, cy, letter = (x0 + x1) / 2, (y0 + y1) / 2, None
+        b = [x0 + ox, oy - y1, z0, x1 + ox, oy - y0, z1]
+        for a in areas:
+            if a['place'].startswith('Bombsite') and x0 <= (a['lo'][0] + a['hi'][0]) / 2 <= x1 and y0 <= (a['lo'][1] + a['hi'][1]) / 2 <= y1:
+                letter = a['place'][-1]
+                break
+        if not letter and name in SITE_A:
+            letter = 'A' if math.dist(SITE_A[name], (cx, cy)) < 300 else 'B'
+        if not letter and signs:
+            d, sign = min((math.dist((cx, cy), at), c) for c, *at in signs)
+            letter = sign if d < 512 else None
+        if not letter:
+            t = re.search(r'(?:^|_|target|site|crates|bomb|bp)0?([ab12])(?:_|$)', e.get('target', '').lower())
+            letter = t and {'1': 'A', '2': 'B'}.get(t[1], t[1].upper())
+        named.append((letter, b))
+    if not any(letter for letter, _ in named):
+        boxes = [(q[0], *map(float, q[1:7])) for q in old]
+        named = [(next((q[0] for q in boxes if q[1] <= (b[0] + b[3]) / 2 <= q[4] and q[2] <= (b[1] + b[4]) / 2 <= q[5]), None), b) for _, b in named]
+    if len(named) > 1 and not any(letter for letter, _ in named):
+        LOG('which bomb site is A is a guess (nothing in the map says it): when it is wrong, swap the two letters under @sites in world.txt, that is kept')
+    # one box per letter: duplicates and extra boxes are merged into the nearest site (a map may have more than two target brushes)
+    rows, pending = {}, []
+    for letter, b in named:
+        if letter and letter not in rows:
+            rows[letter] = b
+        else:
+            pending.append(b)
+    for b in pending:
+        free = [c for c in 'AB' if c not in rows]
+        if free:
+            rows[free[0]] = b
+            continue
+        best = min(rows.values(), key=lambda q: (q[0] + q[3] - b[0] - b[3]) ** 2 + (q[1] + q[4] - b[1] - b[4]) ** 2)
+        for i in range(3):
+            best[i] = min(best[i], b[i])
+            best[i + 3] = max(best[i + 3], b[i + 3])
+    return sorted((k, *v) for k, v in rows.items())
+
+
 def write_world(bsp, areas, ox, oy, path, radar_scale, use=None):
     """Writes world.txt. use: what the map is for (see USES). Returns the bomb sites, the mode, and the gamemode id ('' = Counter-Strike)."""
     use = parse_use(use)
-    old = world_sections(Path(path).read_text(), ('gamemode', 'weapons')) if Path(path).exists() else {}     # (hand edits are kept)
+    old = world_sections(Path(path).read_text(), ('gamemode', 'weapons', 'sites')) if Path(path).exists() else {}     # (hand edits are kept)
     out = []
 
     def section(name, rows):
@@ -1363,37 +1604,7 @@ def write_world(bsp, areas, ox, oy, path, radar_scale, use=None):
             section(name, zone)
     vip, escape = objective['vipstart'], objective['escapezone']
 
-    # bomb sites: named A / B after the nav places inside them
-    named = []
-    for b in sites:
-        cx, cy = (b[0] + b[3]) / 2, (b[1] + b[4]) / 2
-        letter = None
-        for a in areas:
-            if a['place'].startswith('Bombsite'):
-                ax, ay = (a['lo'][0] + a['hi'][0]) / 2 + ox, oy - (a['lo'][1] + a['hi'][1]) / 2
-                if b[0] <= ax <= b[3] and b[1] <= ay <= b[4]:
-                    letter = a['place'][-1]
-                    break
-        named.append((letter, b, cx, cy))
-    # one box per letter: duplicates and extra boxes are merged into the nearest site (a map may have more than two target brushes)
-    rows = {}
-    pending = []
-    for letter, b, cx, cy in named:
-        if letter and letter not in rows:
-            rows[letter] = list(b)
-        else:
-            pending.append((b, cx, cy))
-    for b, cx, cy in pending:
-        free = [c for c in 'AB' if c not in rows]
-        if free:
-            rows[free[0]] = list(b)
-            continue
-        best = min(rows.values(), key=lambda r: ((r[0] + r[3]) / 2 - cx) ** 2 + ((r[1] + r[4]) / 2 - cy) ** 2)
-        for i in range(3):
-            best[i] = min(best[i], b[i])
-            best[i + 3] = max(best[i + 3], b[i + 3])
-    rows = [(k,) + tuple(v[:6]) for k, v in rows.items()]
-    section('sites', sorted(rows))
+    section('sites', site_rows(bsp, areas, ox, oy, Path(path).parent.name, [r.split() for r in old.get('sites', ())]))
 
     # nav areas: x0 y0 x1 y1 (port), heights at the corners (x0y0, x1y0, x0y1, x1y1), attributes, links
     index = {a['id']: i + 1 for i, a in enumerate(areas)}
@@ -1409,7 +1620,7 @@ def write_world(bsp, areas, ox, oy, path, radar_scale, use=None):
         section('navplace', [(a['place'] or '-',) for a in areas])
     if not areas:                                                  # only for the radar picture (make_radars.py); the game does not read it
         section('radar', [(a['lo'][0] + ox, oy - a['hi'][1], a['hi'][0] + ox, oy - a['lo'][1], a['lo'][2], a['lo'][2], a['lo'][2], a['lo'][2]) for a in radar_areas(bsp, areas)])
-    section('ladders', ladder_rows(bsp, areas, index, ox, oy, box))
+    section('ladders', ladder_rows(bsp, areas, ox, oy))
     drows = door_rows(bsp, ox, oy)
     section('doors', drows)
     section('breakables', breakable_rows(bsp, ox, oy))
@@ -1418,6 +1629,9 @@ def write_world(bsp, areas, ox, oy, path, radar_scale, use=None):
             section(name, rows)
     section('usables', use_rows(bsp, ox, oy, {e['targetname'] for _, e in door_entities(bsp) if e.get('targetname')}))
     section('ambients', ambient_rows(bsp, ox, oy))
+    section('sprites', sprite_rows(bsp, ox, oy))
+    if clear_rows(bsp, ox, oy):
+        section('clear', clear_rows(bsp, ox, oy))
     section('rooms', room_rows(bsp, ox, oy))
     section('logic', logic_rows(bsp, ox, oy))
     w = bsp.models[0][3] + ox
@@ -1478,7 +1692,7 @@ def draw_radar(areas, ox, oy, scale, size, path, factor=1):   # factor 4 = the b
     img.resize(size, Image.LANCZOS).save(path)
 
 
-GOLDSRC_VERSION = 11      # written into every chart as "GoldSrcVersion". Hosts and players whose charts differ are offered a verify/repair of the mod,
+GOLDSRC_VERSION = 12      # written into every chart as "GoldSrcVersion". Hosts and players whose charts differ are offered a verify/repair of the mod,
                          # which is how an update gets forced. Bump it with dev-tools/bump_chart_version.py (it keeps this number in step).
 
 
@@ -1567,7 +1781,11 @@ def save_png(arr, path):
 def bsp_wads(path):
     """The WAD files a map asks for (from the worldspawn's "wad" key), lower case, without folders."""
     m = re.search(r'"wad"\s+"([^"]*)"', Bsp(path).raw(0).decode('latin1'))
-    return [re.split(r'[\\/]', w)[-1].lower() for w in (m.group(1).split(';') if m else []) if w.strip()]
+    return wad_names(m.group(1) if m else '')
+
+
+def wad_names(value):
+    return [re.split(r'[\\/]', w)[-1].lower() for w in value.split(';') if w.strip()]
 
 
 def inspect_bsp(path):
@@ -1657,14 +1875,18 @@ def _convert(bsp_path, name, wads, nav, title, pages, world_only, graphics_only,
     if lmpage is not None:
         Image.fromarray(lmpage).save(img / 'lightmap.png', optimize=True)
     meshes = []
-    for (kind, page, door, alpha), chunks in buffers:
-        meshes += [dict(tex=page, door=door, kind=kind, alpha=alpha, v=v, i=idx) for v, idx in chunks]
+    for (kind, page, door, alpha, move), chunks in buffers:
+        meshes += [dict(tex=page, door=door, kind=kind, alpha=alpha, move=move, v=v, i=idx) for v, idx in chunks]
     meshes += [dict(tex=-1, door=0, kind=0, alpha=0, v=v, i=idx) for v, idx in sky if idx]
     skyc = SKY_COLOR[0] << 16 | SKY_COLOR[1] << 8 | SKY_COLOR[2]
     # plain text: the game's scripting can't read JSON. Header: sky colour, texture pages, meshes, lightmap pages (1 = format 2)
     out = [f'{skyc} {len(atlases)} {len(meshes)} {1 if lmpage is not None else 0}']
-    for m in meshes:                                           # kind 0: plain, 1: lit (texture x overbright, then the lightmap layer), 2: translucent water, 3: glass (alpha 0-255 in the 6th number)
-        out += [f"{m['tex']} {len(m['v']) // 7} {len(m['i'])} {m['door']} {m['kind']} {m['alpha']}", ' '.join(num(x) for x in m['v']), ' '.join(map(str, m['i']))]
+    # kind 0: plain, 1: lit (texture x overbright, then the lightmap layer), 2: translucent water, 3: glass, 4: light rays (alpha 0-255 in the 6th number)
+    # a texture that moves (moving_texture): columns, frames, frames of the other series, rate, width and height of a frame on the page, the button's corner
+    # water (frames -1): the last two are the reach of its waves on the page; then the place and size of the cell there, and the quarter turn of
+    # the wave at its left, right, top and bottom side
+    for m in meshes:
+        out += [' '.join(map(num, (m['tex'], len(m['v']) // 7, len(m['i']), m['door'], m['kind'], m['alpha'], *m.get('move', ())))), ' '.join(num(x) for x in m['v']), ' '.join(map(str, m['i']))]
     (OUT / 'maps' / name / 'mesh.txt').write_text('\n'.join(out) + '\n')
     write_materials(bsp, bsp_path, OUT / 'maps' / name / 'materials.txt', ox, oy, materials)
     try:                                                       # the sky box (worldspawn's skyname -> gfx/env/<sky>{rt,bk,lf,ft,up,dn}.tga); optional
@@ -1673,9 +1895,16 @@ def _convert(bsp_path, name, wads, nav, title, pages, world_only, graphics_only,
     except Exception as e:
         LOG(f'sky skipped: {e}')
 
+    baked = ROOT / 'models/fx/map_sprites.txt'
+    baked = {ln.split()[0] for ln in baked.read_text().split('\n') if len(ln.split()) == 6} if baked.exists() else set()
+    if new := sorted({r[3] for r in sprite_rows(bsp, ox, oy)} - baked):
+        LOG(f'sprites without a picture yet: {", ".join(new)}. Run bake_sprites.py again (Studio: "Bake effect sprites and HUD pictures"){f" with {OUT} as its last argument" if OUT.parent != ROOT.parent else ""}')
+
     if graphics_only:
         LOG(f'{name}: textures, lightmap and mesh.txt rewritten; {patch_breakables(bsp, ox, oy, OUT / "maps" / name / "world.txt")}; '
-            f'{patch_water(bsp, ox, oy, OUT / "maps" / name / "world.txt")}; radar and song left alone')
+            f'{patch_section("water", water_rows(bsp, ox, oy), OUT / "maps" / name / "world.txt")}, '
+            f'{patch_section("sprites", sprite_rows(bsp, ox, oy), OUT / "maps" / name / "world.txt")}, '
+            f'{patch_section("clear", clear_rows(bsp, ox, oy), OUT / "maps" / name / "world.txt")}; radar and song left alone')
         return result
     LOG('collision, spawns, bomb sites, bot navigation')
     w, h = x1 + ox, oy - y0

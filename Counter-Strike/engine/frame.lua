@@ -254,6 +254,12 @@ function updateMe(dt, live, frozen)
     GM.call('actionsPost', dt, len)
 end
 
+-- Somebody we only watch: their body glides between packets, so on stairs it hangs up to a step above the floor. They say themselves when they jump.
+local function watchedOnGround(s)
+    if not BSP then return s.jumpZ < 2 end
+    return s.alive and not flagOn(s, FLAG.hop) and BSP.onFloor(s)
+end
+
 function updateWorld(dt)
     GM.call('worldTick', dt)
     local botHost = isBotAuthority()
@@ -279,8 +285,7 @@ function updateWorld(dt)
                 s.ang = s.ang + angDiff(s.ang, s.tAng) * k
                 s.jumpZ = s.jumpZ + (s.targetZ - s.jumpZ) * k
                 s.pitch = (s.pitch or 0) + ((s.targetPitch or 0) - (s.pitch or 0)) * k       -- (KS, engine/spectate.lua)
-                s.onGround = s.jumpZ < 2
-                if BSP then s.onGround = s.alive and s.jumpZ - BSP.floorUnder(s.x, s.y, s.jumpZ) < 4 end
+                s.onGround = watchedOnGround(s)
             end
         end
     end
@@ -291,8 +296,7 @@ function updateWorld(dt)
             s.jumpZ = s.jumpZ + (s.targetZ - s.jumpZ) * k
             s.pitch = (s.pitch or 0) + ((s.targetPitch or 0) - (s.pitch or 0)) * k
             s.eye = (s.eye or EYE_STAND) + ((s.targetEye or EYE_STAND) - (s.eye or EYE_STAND)) * k
-            s.onGround = s.jumpZ < 2
-            if BSP then s.onGround = s.alive and s.jumpZ - BSP.floorUnder(s.x, s.y, s.jumpZ) < 4 end
+            s.onGround = watchedOnGround(s)
         end
         -- gait: from the movement we actually see
         if s.px < -400 then s.px, s.py = s.x, s.y end
@@ -380,7 +384,8 @@ function posesFor(s, blend)
         return -1, 52 + (s.headshot and 5 or 0) + floor(g), s.ang, 0
     end
     local legs, legYaw, dz = 0, s.ang, nil
-    if not s.onGround then
+    local hop = flagOn(s, FLAG.hop)                         -- only a jump has the jump legs: off a ledge or down the stairs they keep walking
+    if hop then
         legs = 2 + ((s.jumpVZ or 0) < 0 and 1 or 0)
     elseif s.speed > 20 then
         local turn = angDiff(s.ang, s.moveYaw)
@@ -424,7 +429,7 @@ function posesFor(s, blend)
     -- (the knife and the grenades only have standing ones; in the air the legs are standing ones, also when you crouch)
     dz = dz or LEG_DZ[s.team][legs + 1]
     if s.duck then
-        if s.onGround then dz = dz - BL.hipDrop[s.team] end
+        if not hop then dz = dz - BL.hipDrop[s.team] end
         if w < 4 or shield then dz = dz + BL.hipDrop[s.team] end
     end
     return legs, torso, legYaw, dz

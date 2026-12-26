@@ -82,6 +82,13 @@ PATH is needed for new sounds, read from `cstrike/sound/weapons/`. Existing
 
 The `convert-folder` task converts every BSP below a folder. The game mode is read from
 the map's entities: bomb sites (de_), hostages + rescue zones (cs_), otherwise elimination (as_oilrig) or, for a map that is not a CS map at all, sandbox.
+
+Which bomb site is A is taken from, in turn: the nav places inside the site, `SITE_A` in `bsp2port.py`, a `{siteA` / `{siteB` sign
+near it, the name of the target it blows up, the letters already in `world.txt`, and only then the order of the brushes. The converter
+says so when it is a guess; swap the two letters under `@sites` then, that is kept.
+
+When two WADs hold a texture with the same name, the WADs the map itself names win, and of those the one named last. The order on the
+command line only matters for WADs the map does not name.
 The `.nav` is optional: without it the map converts without bots and the radar is drawn from the floor geometry. Spawns: `info_player_deathmatch` = T, `info_player_start` = CT; maps without a proper set of both have their spawn points split between the teams (see `MAP_PACKS.md`).
 
 ## Sky boxes
@@ -270,8 +277,8 @@ when run into) and 4 (breaks when stood on, after 0.1 s), grenades shatter anyth
 and `explodemagnitude` (an exploding crate), and every bot within 1100 units hears a break. Bots shoot or knife a breakable that is in
 their way, and see through glass like in the game (`ignore_glass`); unbreakable glass still blocks sight.
 
-Glass is drawn see-through: `bsp2port.py` gives every brush entity with rendermode texture/additive and a renderamt below 255 the
-mesh kind 3 (the translucent water path), and the breakables row of world.txt carries that alpha, so **re-convert a map to get its
+Glass is drawn see-through: `bsp2port.py` gives every brush entity with rendermode 2 (texture) and a renderamt below 255 the
+mesh kind 3 (the translucent water path), one with rendermode 5 (additive: light rays) the kind 4, which is added to what is behind it, and the breakables row of world.txt carries that alpha, so **re-convert a map to get its
 glass transparent** (maps converted before show it opaque, and treat material 0 breakables as glass for bots).
 
     python dev-tools/bake_gibs.py [Half-Life or cstrike folder]
@@ -306,8 +313,9 @@ One global table `AI`.
   Terrorist (bots too) picks it up by walking over it, and only the carrier can plant. Bots pick up and re-plant a dropped bomb.
 - **Ladders**: `func_ladder` brushes are exported into `maps/<map>/world.txt` (`@ladders`, written by `bsp2port.py`; `--world-only`
   regenerates just that file). CS 1.6 nav files carry no ladders, so each ladder is joined to the nav areas at its two ends and
-  bots path over it. Players walk into a ladder facing it: W climbs up when you look up and down when you look down, S reverses,
-  Space jumps off. Ladders whose top has no standable spot are for players only.
+  bots path over it. Each row ends with the head nodes of the brush's own trees (point, standing, ducked), so a player touches
+  the real brush and not its box; a file without them uses the box. Players go where they look and press, strafing works too, and Space
+  pushes them off. Bots climb straight up or down. Ladders whose top has no standable spot are for players only.
 
 - **Doors, buttons, triggers**: `func_door` (sliding, incl. elevators with angle -1/-2) and `func_door_rotating` (swinging about their
   `origin`) are no longer baked into the static map. `mesh.txt` tags their geometry with a door id (4th header field, vertices relative to
@@ -343,12 +351,17 @@ grenade looks like; one that is missing is skipped (the smoke grenade then uses 
 
 ## Effect sprites
 
-    python dev-tools/bake_sprites.py <cstrike>/sprites [<valve>/sprites]
+    python dev-tools/bake_sprites.py <cstrike>/sprites [<valve>/sprites] [<map pack>...]
 
 Packs the `.spr` files the effects use (HE fireball `zerogxplode`, bomb fireball `fexplo`, `steam1`, the smoke grenade's `gas_puff_01`, the flash
 `glow01`, `black_smoke1` to `3`) into `images/cstrike/generated/fx/sprites.png` and `models/fx/sprites.txt`. Without them the explosions and smoke are drawn as flat
 coloured squares. Which sprite is drawn by which effect is in `maps/bsp_world.lua` (`W.blast`, `W.smoke`, `W.bombBlast`); the Studio task
 "Bake effect sprites and HUD pictures" does the same after "Import game files".
+
+The same run packs the sprites the maps place themselves (`env_glow`, `env_sprite`) into `map_sprites.png` and `map_sprites.txt`. They
+come from `@sprites` in every `world.txt` (x y z sprite rendermode renderamt r g b scale framerate renderfx) and are drawn by
+`engine/lights.lua`. `@clear` lists the brushes a glow shines through (glass, fences, wire). Run it again after converting a map with new
+sprites; `--graphics-only` adds both sections to a map that is already converted.
 
 ## HUD pictures
 
@@ -377,7 +390,11 @@ A map's images are no longer baked per face. `images/maps/<map>/atlas*.png` hold
 border) plus small baked tiles for cut-out textures (`{` fences and grates), and `lightmap.png` holds the BSP lightmaps, one texel each.
 Faces that repeat a texture are cut along the repeat lines instead, so the texture is not copied. In game every lit face is drawn twice
 with identical triangles: the texture times 1.75 (the overbright), then the lightmap multiplied over it. `/lightmap 0` turns the second
-layer off. `mesh.txt` stores `x y z u v lu lv` per vertex and a per-mesh `kind` (0 plain, 1 lit). Maps converted before this change
+layer off. `mesh.txt` stores `x y z u v lu lv` per vertex. A mesh header is `page vertices indices door kind alpha`, with kind 0 plain,
+1 lit, 2 water, 3 glass, 4 light rays. A mesh whose texture moves has six more numbers: columns, frames, frames of the other series,
+pictures a second, and the width and height of a frame on the page (0 frames: the texture slides). A button adds the corner of its
+brush (x y z). A `!` water mesh is one 64-texel cell (frames -1) and adds eight numbers: where the cell lies on the page (x y w h) and
+the quarter turn the wave is at on its left, right, top and bottom side. Moving textures have pages of their own after the others. Maps converted before this change
 (format 1, 13 floats per vertex) still load. Use `--graphics-only` to redo just the images and `mesh.txt` of a map whose `world.txt`
 you have edited by hand, e.g. `python dev-tools/bsp2port.py de_dust.bsp --wad cs_dust.wad --graphics-only`.
 
@@ -417,7 +434,7 @@ in the palette of the water texture, and a box). Water faces that lie against a 
 entity's `renderamt`. To add water to an already converted map without redoing its textures, run `python dev-tools/bsp2port.py map.bsp
 --graphics-only` with the WADs (it patches `@water` into `world.txt`); the mesh needs that run too, for the culling and the translucency.
 The sounds (`pl_wade1-4`, `pl_swim1-4`, `pl_slosh1-4`) are converted by `bake_assets.py` from `cstrike/sound/player`.
-Not done: the waving of the water texture, moving water (func_water that rises or falls), currents, slime and lava damage.
+The texture of `!` water waves (`w3Camera` shears each cell). Not done: the wave of the surface itself (WaveHeight), moving water (func_water that rises or falls), currents, slime and lava damage.
 
 ## Sounds
 

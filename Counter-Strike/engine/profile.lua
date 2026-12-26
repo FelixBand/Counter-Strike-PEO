@@ -13,7 +13,7 @@ local WATCH = {
     'w3Body', 'w3BodyHide', 'w3Quad', 'w3Hide', 'w3Smoke', 'w3SmokeDraw', 'w3Camera', 'w3VM', 'w3VMHide', 'w3Door', 'w3Show', 'w3Gibs',
     'w3Prop', 'w3PropHide', 'w3DropWeapon', 'w3DropWeaponHide', 'w3Near', 'w3Invalidate', 'w3Exposure', 'w3Lightmap', 'w3Sky', 'w3SkyBoxShow',
     -- the effects (engine/fx.lua)
-    'fxQuads', 'fxDecals', 'fxShells', 'fxClip',
+    'fxQuads', 'fxDecals', 'fxShells', 'fxClip', 'fxSprites',
     -- sound (engine/setup.lua, engine/map.lua, engine/reverb.lua)
     'csSound', 'csLoop', 'csSoundStop', 'csLoopStop', 'csSoundFrame', 'csAmbientFrame', 'csRoom', 'csPreload',
     -- input and the network

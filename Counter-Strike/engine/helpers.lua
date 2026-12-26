@@ -81,7 +81,7 @@ function inRoom()
 end
 
 -- small on/off facts about a player that everybody has to see travel as one number at the end of the state message (s.flags)
-FLAG = { light = 1, silencer = 2, shield = 4, shieldUp = 8, vip = 16, nvg = 32 }
+FLAG = { light = 1, silencer = 2, shield = 4, shieldUp = 8, vip = 16, nvg = 32, hop = 64 }       -- (hop: in the air after a jump)
 function flagOn(s, bit) return floor((s.flags or 0) / bit) % 2 == 1 end
 function setFlag(s, bit, on) if flagOn(s, bit) ~= (on and true or false) then s.flags = (s.flags or 0) + (on and bit or -bit) end end
 

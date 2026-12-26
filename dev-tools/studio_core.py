@@ -437,7 +437,7 @@ def _task_bake_sprites(ctx, **_):
     if not (d / 'sprites_cs').is_dir() and not (d / 'sprites_valve').is_dir():
         raise ConvertError('Run "Import game files" first: no sprites were found (cstrike/sprites, and valve/sprites beside the cstrike folder).')
     folders = [str(x) for x in (d / 'sprites_cs', d / 'sprites_valve') if x.is_dir()]
-    run_script('bake_sprites', folders, None, ctx.log)
+    run_script('bake_sprites', folders + [str(m.path) for m in find_mods() if not m.is_game], None, ctx.log)
     if (d / 'sprites_cs' / 'hud.txt').exists():
         run_script('bake_hud', folders, None, ctx.log)
 

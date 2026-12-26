@@ -40,6 +40,7 @@ local MODULES = {
     'engine/cvars',
     'engine/materials',
     'engine/fx',
+    'engine/lights',
     'engine/reverb',
     'engine/spectate',
     'engine/props',
