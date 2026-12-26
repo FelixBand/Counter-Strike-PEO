@@ -38,7 +38,9 @@ function onCreate()
             createCallback('arenaAllReady', function() {
                 if (!GameClient.isConnected() || GameClient.room == null || GameClient.room.state == null) return false;
                 var playerCount = 0;
-                for (sid => player in GameClient.room.state.players) {
+                var it = GameClient.room.state.players.keyValueIterator();      // (not "for (k => v in ...)": the older script engines can't parse that)
+                while (it.hasNext()) {
+                    var player = it.next().value;
                     playerCount++;
                     if (player == null || !player.hasLoaded) return false;
                 }
@@ -53,7 +55,11 @@ function onCreate()
                 var rows:Array<String> = [];
                 var terrorists = 0;
                 var counterTerrorists = 0;
-                for (sid => player in GameClient.room.state.players) {
+                var it = GameClient.room.state.players.keyValueIterator();
+                while (it.hasNext()) {
+                    var kv = it.next();
+                    var sid = kv.key;
+                    var player = kv.value;
                     if (player == null) continue;
                     if (player.bfSide) counterTerrorists++; else terrorists++;
                     if (player.hasLoaded) continue;
@@ -69,8 +75,12 @@ function onCreate()
             createCallback('arenaPings', function() {        // "sid=ms;sid=ms", for the scoreboard
                 if (!GameClient.isConnected() || GameClient.room == null || GameClient.room.state == null) return "";
                 var list:Array<String> = [];
-                for (sid => player in GameClient.room.state.players)
-                    if (player != null && player.ping != null) list.push(sid + "=" + Std.int(player.ping));
+                var it = GameClient.room.state.players.keyValueIterator();
+                while (it.hasNext()) {
+                    var kv = it.next();
+                    var player = kv.value;
+                    if (player != null && player.ping != null) list.push(kv.key + "=" + Std.int(player.ping));
+                }
                 return list.join(";");
             });
         ]])

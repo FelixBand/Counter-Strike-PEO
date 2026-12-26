@@ -2087,6 +2087,54 @@ W.radarHi = checkFileExists('images/maps/' .. name .. '/radar_hi.png') and ('map
 -- ===== 3D view (Away3D) =======================================================================================================
 local FOCAL = 640                                           -- tan(hfov / 2) = 1 at 1280 wide, same as the weapon sprites
 
+-- Format 2 mesh text stores x y z u v lu lv per vertex; the renderer wants 13 floats (normal, tangent and a second uv set as fillers).
+-- The expansion is done here, in Lua, and not in the Haxe script: on the older Psych Online script engines (0.14.8 and below) indexing
+-- a large array inside an interpreted loop costs time proportional to the array's length, so expanding one mesh took minutes (quadratic).
+-- Returns the text with every vertex line expanded, and a second text holding the lightmap-layer vertex line of each lit (kind 1) mesh.
+local function expandMeshText(text)
+    local lines = {}
+    local pos = 1
+    while pos <= #text + 1 do                                    -- keep empty lines: the mesh blocks are three lines each
+        local e = string.find(text, '\n', pos, true) or (#text + 1)
+        lines[#lines + 1] = (string.gsub(string.sub(text, pos, e - 1), '\r$', ''))
+        pos = e + 1
+    end
+    local head = {}
+    for w in string.gmatch(lines[1] or '', '%S+') do head[#head + 1] = w end
+    if #head <= 3 then return text, '' end                      -- format 1 is already 13 floats per vertex
+    local n = tonumber(head[3]) or 0
+    local out, lightOut = { lines[1] }, {}
+    for k = 0, n - 1 do
+        local hdr = lines[2 + k * 3]
+        local kind = 0
+        do
+            local c = 0
+            for w in string.gmatch(hdr, '%S+') do
+                c = c + 1
+                if c == 5 then kind = tonumber(w) or 0 break end
+            end
+        end
+        local base, light = {}, (kind == 1) and {} or nil
+        local f, c, nb = {}, 0, 0
+        for w in string.gmatch(lines[3 + k * 3], '%S+') do
+            c = c + 1
+            f[c] = w
+            if c == 7 then
+                local x, y, z, u, v, lu, lv = f[1], f[2], f[3], f[4], f[5], f[6], f[7]
+                nb = nb + 1
+                base[nb] = x .. ' ' .. y .. ' ' .. z .. ' 0 1 0 1 0 0 ' .. u .. ' ' .. v .. ' 0 0'
+                if light then light[nb] = x .. ' ' .. y .. ' ' .. z .. ' 0 1 0 1 0 0 ' .. lu .. ' ' .. lv .. ' 0 0' end
+                c = 0
+            end
+        end
+        out[#out + 1] = hdr
+        out[#out + 1] = table.concat(base, ' ')
+        out[#out + 1] = lines[4 + k * 3]
+        lightOut[k + 1] = light and table.concat(light, ' ') or ''
+    end
+    return table.concat(out, '\n'), table.concat(lightOut, '\n')
+end
+
 function W.createView()
     addHaxeLibrary('FlxGroup3D', 'flx3d')
     addHaxeLibrary('Mesh', 'away3d.entities')
@@ -2136,10 +2184,11 @@ function W.createView()
             return mat;
         }
 
-        createCallback('w3Init', function(name:String, mapText:String) {
+        createCallback('w3Init', function(name:String, mapText:String, lightText:String) {
             var log = '';
             try {
                 var lines = mapText.split('\n');
+                var lightLines = lightText == null ? [] : lightText.split('\n');
                 var head = lines[0].split(' ');
                 var data = { sky: Std.parseInt(head[0]), pages: Std.parseInt(head[1]), meshes: [], v2: head.length > 3 };
                 var n = Std.parseInt(head[2]);
@@ -2149,19 +2198,12 @@ function W.createView()
                     for (f in lines[2 + k * 3].split(' ')) v.push(Std.parseFloat(f));
                     var ix = [];
                     for (f in lines[3 + k * 3].split(' ')) ix.push(Std.parseInt(f));
-                    data.meshes.push({ tex: Std.parseInt(h[0]), v: v, i: ix, door: h.length > 3 ? Std.parseInt(h[3]) : 0, kind: h.length > 4 ? Std.parseInt(h[4]) : 0, alpha: h.length > 5 ? Std.parseInt(h[5]) : 255 });
-                }
-                // format 2 stores x y z u v lu lv per vertex; the renderer wants 13 floats (normal, tangent and a second uv set as fillers)
-                function expand(v, light) {
-                    var out = [];
-                    for (j in 0...Std.int(v.length / 7)) {
-                        var o = j * 7;
-                        out.push(v[o]); out.push(v[o + 1]); out.push(v[o + 2]);
-                        out.push(0); out.push(1); out.push(0); out.push(1); out.push(0); out.push(0);
-                        out.push(v[o + (light ? 5 : 3)]); out.push(v[o + (light ? 6 : 4)]);
-                        out.push(0); out.push(0);
+                    var lv = null;                              // lightmap-layer vertices, expanded by the Lua side
+                    if (lightLines[k] != null && lightLines[k] != '') {
+                        lv = [];
+                        for (f in lightLines[k].split(' ')) lv.push(Std.parseFloat(f));
                     }
-                    return out;
+                    data.meshes.push({ tex: Std.parseInt(h[0]), v: v, lv: lv, i: ix, door: h.length > 3 ? Std.parseInt(h[3]) : 0, kind: h.length > 4 ? Std.parseInt(h[4]) : 0, alpha: h.length > 5 ? Std.parseInt(h[5]) : 255 });
                 }
                 log += 'parsed ' + n + ' meshes; ';
                 var group = new FlxGroup3D();
@@ -2239,11 +2281,11 @@ function W.createView()
                 }
                 for (m in data.meshes) {
                     var mat = m.tex < 0 ? sky : (m.kind >= 2 ? waterMat(Std.int(m.tex), m.alpha, m.kind == 3) : (m.kind == 1 && lightMat != null ? litPages[Std.int(m.tex)] : pages[Std.int(m.tex)]));
-                    var made = mesh(data.v2 ? expand(m.v, false) : m.v, m.i, mat);
+                    var made = mesh(m.v, m.i, mat);
                     W3.world.push(made.mesh);
                     var parts = [made.mesh];
-                    if (m.kind == 1 && lightMat != null) {         // the lightmap layer: the same triangles, so the depths are identical
-                        var lm = mesh(expand(m.v, true), m.i, lightMat);
+                    if (m.kind == 1 && lightMat != null && m.lv != null) {         // the lightmap layer: the same triangles, so the depths are identical
+                        var lm = mesh(m.lv, m.i, lightMat);
                         W3.world.push(lm.mesh);
                         W3.lightMeshes.push(lm.mesh);
                         parts.push(lm.mesh);
@@ -2268,7 +2310,7 @@ function W.createView()
                     new ColorMaterial(0xFFFFFF, 0.8)
                 ];
                 for (m in W3.mats) m.bothSides = true;
-                for (i in 2...6) { var cm:ColorMaterial = cast W3.mats[i]; cm.alphaBlending = (i != 3); }
+                for (i in 2...6) { var cm = W3.mats[i]; cm.alphaBlending = (i != 3); }
                 log += 'built; stage ' + FlxG.stage.stageWidth + 'x' + FlxG.stage.stageHeight;
                 return 'ok: ' + log;
             } catch (e:Dynamic) {
@@ -2866,7 +2908,8 @@ function W.createView()
     local meshText = getTextFromFile('maps/' .. name .. '/mesh.txt')
     if type(w3Init) ~= 'function' then return 'the 3D setup script did not run' end
     local t0 = osClock()
-    local result = w3Init(name, meshText)
+    local expandedText, lightText = expandMeshText(meshText)
+    local result = w3Init(name, expandedText, lightText)
     debugPrint('3D view: ' .. tostring(result) .. took(t0, meshText))
     if type(result) == 'string' and string.sub(result, 1, 2) == 'ok' then
         W.skyLoad(name)
