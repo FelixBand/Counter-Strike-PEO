@@ -2520,15 +2520,20 @@ function W.createView()
                 // Lua's poseText: a pose is the pose it shares its texture spots and triangles with, then its positions. Only the positions
                 // are parsed for every pose: a whole vertex list took 15 to 30 ms, a stutter each time somebody first died or crouched.
                 var shared = new haxe.ds.IntMap();
+                // the file's lines by number. makePose runs every time a pose is first shown, and lines[i] of an array this long costs time
+                // proportional to its length on the older script engines (tens of ms per pose); a map answers at once. (Filled by iterating.)
+                var lineAt = new haxe.ds.IntMap();
+                var lineNo = 0;
+                for (ln in lines) { lineAt.set(lineNo, ln); lineNo++; }
                 function makePose(no:Int) {
-                    var b = Std.parseInt(lines[1 + no * 3]);
+                    var b = Std.parseInt(lineAt.get(1 + no * 3));
                     var s = shared.get(b);
                     if (s == null) {
-                        s = { uv: new FloatVector(0, false, floats(lines[1 + b * 3].split('|')[1]), true), idx: new IntVector(0, false, ints(lines[3 + b * 3]), true) };
+                        s = { uv: new FloatVector(0, false, floats(lineAt.get(1 + b * 3).split('|')[1]), true), idx: new IntVector(0, false, ints(lineAt.get(3 + b * 3)), true) };
                         shared.set(b, s);
                     }
                     var sub = new SubGeometry();
-                    sub.updateVertexData(new FloatVector(0, false, floats(lines[2 + no * 3]), true));
+                    sub.updateVertexData(new FloatVector(0, false, floats(lineAt.get(2 + no * 3)), true));
                     sub.updateUVData(s.uv);
                     sub.updateIndexData(s.idx);
                     var g = new Geometry();
