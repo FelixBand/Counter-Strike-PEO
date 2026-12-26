@@ -2320,13 +2320,17 @@ function W.createView()
 
         // a textured or coloured quad: 4 corners (top left, top right, bottom left, bottom right) as x,y,z, then u0 v0 u1 v1
         createCallback('w3Quad', function(id:String, mat:Int, p) {
-            var u = [p[12], p[14], p[12], p[14]];
-            var t = [p[13], p[13], p[15], p[15]];
+            // (p is read with an iterator, never p[i]: on the older script engines every index read costs time proportional to the array)
+            var pit = p.iterator();
+            var pos = [];
+            for (k in 0...12) pos.push(pit.next());
+            var ua = pit.next(); var ta = pit.next(); var ub = pit.next(); var tb = pit.next();
+            var cit = pos.iterator();
             var v = [];
             for (k in 0...4) {
-                v.push(p[k * 3]); v.push(p[k * 3 + 1]); v.push(p[k * 3 + 2]);
+                v.push(cit.next()); v.push(cit.next()); v.push(cit.next());
                 v.push(0); v.push(1); v.push(0); v.push(1); v.push(0); v.push(0);
-                v.push(u[k]); v.push(t[k]); v.push(0); v.push(0);
+                v.push(k % 2 == 0 ? ua : ub); v.push(k < 2 ? ta : tb); v.push(0); v.push(0);
             }
             var q = W3.quads.get(id);
             if (q == null) {
@@ -2389,11 +2393,11 @@ function W.createView()
                 }
                 W3.smokes.set(slot, s);
             }
-            for (i in 0...20) {
-                var q = s.puffs[i];
-                q.x = p[i * 9]; q.mesh.y = p[i * 9 + 1]; q.z = p[i * 9 + 2];
-                q.vx = p[i * 9 + 3]; q.vz = p[i * 9 + 4]; q.stop = p[i * 9 + 5];
-                q.bx = p[i * 9 + 6]; q.bz = p[i * 9 + 7]; q.back = p[i * 9 + 8];
+            var pit = p.iterator();
+            for (q in s.puffs) {
+                q.x = pit.next(); q.mesh.y = pit.next(); q.z = pit.next();
+                q.vx = pit.next(); q.vz = pit.next(); q.stop = pit.next();
+                q.bx = pit.next(); q.bz = pit.next(); q.back = pit.next();
             }
         });
         createCallback('w3SmokeDraw', function(slot:Int, t:Float, alpha:Float) {
@@ -2499,9 +2503,9 @@ function W.createView()
         // A pose is only turned into a mesh when somebody first needs it (geoAt). The file holds ~1000 poses per team (the pitch bank
         // alone is 800 of them, 90 % of the numbers), but a soldier only ever shows a handful, so loading no longer parses them all.
         function geoAt(team:Int, no:Int) {
-            var cache = W3.modelGeo[team];
-            var g = cache[no];
-            if (g == null) { g = W3.modelMake[team](no); cache[no] = g; }
+            var md = W3.models.get(team);
+            var g = md.geo.get(no);
+            if (g == null) { g = md.make(no); md.geo.set(no, g); }
             return g;
         }
         createCallback('w3ModelsLoad', function(team:Int, text:String, img:String) {
@@ -2531,25 +2535,13 @@ function W.createView()
                     g.addSubGeometry(sub);
                     return g;
                 }
-                if (W3.modelGeo == null) {
-                    W3.modelGeo = [null, null, null, null, null, null, null, null, null];           // 0 T, 1 CT, 2-3 hostages, 4-5 bomb, 6-8 grenades
-                    W3.modelMat = [null, null, null, null, null, null, null, null, null];
-                    W3.modelMake = [null, null, null, null, null, null, null, null, null];
-                    W3.modelBase = [0, 0, 0, 0, 0, 0, 0, 0, 0];
-                    W3.modelPitchCount = [0, 0, 0, 0, 0, 0, 0, 0, 0];
-                    W3.modelPitchStart = [24, 24, 24, 24, 24, 24, 24, 24, 24];
-                    W3.modelPitchPoseCount = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+                if (W3.models == null) {
+                    W3.models = new haxe.ds.IntMap();     // slot -> record; 0 T, 1 CT, 2-3 hostages, 4-5 bomb, 6-8 grenades, 9 shield, 12 VIP
                     W3.bodies = new haxe.ds.StringMap();
                 }
-                var cache = [];
-                for (i in 0...total) cache.push(null);
-                W3.modelGeo[team] = cache;
-                W3.modelMake[team] = makePose;
-                W3.modelBase[team] = n;
-                W3.modelMat[team] = textured(img, true);
-                W3.modelPitchCount[team] = pitchCount;
-                W3.modelPitchStart[team] = pitchStart;
-                W3.modelPitchPoseCount[team] = pitchPoseCount;
+                // geo: the poses built so far (pose number -> geometry). A map and a record, never arrays: on the older script engines
+                // reading a[i] of a long array costs time proportional to its length, and this is read for every player every frame.
+                W3.models.set(team, { geo: new haxe.ds.IntMap(), make: makePose, base: n, mat: textured(img, true), pitchCount: pitchCount, pitchStart: pitchStart, pitchPoseCount: pitchPoseCount, total: total });
                 geoAt(team, 0);                                // (a bad file fails here, at load, not later)
                 return 'ok ' + n + ' poses, ' + pitchCount + ' pitch samples';
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
@@ -2558,11 +2550,13 @@ function W.createView()
         function parseHands(text) {
             var lines = text.split('\n');
             var head = lines[0].split(' ');
-            var rows = [];
+            var rows = new haxe.ds.IntMap();       // pitch sample -> (hand pose -> its 12 matrix floats)
             for (r in 0...(Std.parseInt(head[1]) + 1)) {
                 var row = [];
                 for (s in lines[1 + r].split(' ')) if (s != '') row.push(Std.parseFloat(s));
-                rows.push(row);
+                var mats = new haxe.ds.IntMap();
+                for (h in 0...Std.int(row.length / 12)) mats.set(h, row.slice(h * 12, h * 12 + 12));
+                rows.set(r, mats);
             }
             return { count: Std.parseInt(head[0]), rows: rows };
         }
@@ -2577,6 +2571,9 @@ function W.createView()
                     geos.push(g);
                 }
                 W3.weaponGeo = geos;
+                W3.weaponCount = n;
+                W3.weaponMap = new haxe.ds.IntMap();
+                for (w in 0...n) W3.weaponMap.set(w, geos[w]);
                 W3.weaponMat = textured(img, true);
                 W3.hands = [parseHands(handsT), parseHands(handsCT)];
                 return 'ok ' + n + ' weapons';
@@ -2585,14 +2582,14 @@ function W.createView()
         // the hands of the shield poses (model slot 9), one row for all of them
         createCallback('w3ShieldHands', function(text:String) { W3.hands[2] = parseHands(text); });
         createCallback('w3Body', function(id:String, team:Int, legs:Int, torso:Int, x:Float, y:Float, z:Float, dz:Float, yawLeg:Float, yawTorso:Float, pitch:Float, weapon:Int) {
-            var geos = W3.modelGeo[team];
-            if (geos == null) return;
+            var md = W3.models == null ? null : W3.models.get(team);
+            if (md == null) return;
             var b = W3.bodies.get(id);
             if (b == null || b.team != team) {
                 if (b != null) { W3.view.scene.removeChild(b.parts[0].m); W3.view.scene.removeChild(b.parts[1].m); }
                 b = { team: team, parts: [], shielded: false };
                 for (k in 0...2) {
-                    var m = new Mesh(geoAt(team, 0), W3.modelMat[team]);
+                    var m = new Mesh(geoAt(team, 0), md.mat);
                     m.bounds = new NullBounds(true);
                     W3.view.scene.addChild(m);
                     b.parts.push({ m: m, pose: 0, pitchIndex: -1 });
@@ -2604,7 +2601,8 @@ function W.createView()
             var shielded = torso >= 1000;                         // an upper body with the shield: pose torso - 1000 of slot 9, pitch included
             if (b.shielded != shielded) {
                 b.shielded = shielded;
-                b.parts[1].m.material = W3.modelMat[shielded ? 9 : team];
+                var shieldModel = W3.models.get(shielded ? 9 : team);
+                b.parts[1].m.material = shieldModel == null ? null : shieldModel.mat;
                 b.parts[1].pose = -1;
             }
             for (k in 0...2) {
@@ -2615,19 +2613,20 @@ function W.createView()
                 var pitchIndex = -1;
                 var slot = team;
                 if (k == 1 && shielded) { slot = 9; no -= 1000; }
-                else if (k == 1 && W3.modelPitchCount[team] > 0) {
+                else if (k == 1 && md.pitchCount > 0) {
                     var pitchPose = -1;
-                    if (poses[k] >= W3.modelPitchStart[team] && poses[k] < W3.modelPitchStart[team] + 28) pitchPose = poses[k] - W3.modelPitchStart[team];
+                    if (poses[k] >= md.pitchStart && poses[k] < md.pitchStart + 28) pitchPose = poses[k] - md.pitchStart;
                     else if (poses[k] >= 62 && poses[k] < 66) pitchPose = 28 + poses[k] - 62;
-                    if (pitchPose >= 0 && pitchPose < W3.modelPitchPoseCount[team]) {
+                    if (pitchPose >= 0 && pitchPose < md.pitchPoseCount) {
                         var pitchDegrees = Math.max(-15.0, Math.min(15.0, -pitch * 57.29578));
-                        pitchIndex = Std.int(Math.floor((pitchDegrees + 15.0) * (W3.modelPitchCount[team] - 1) / 30.0 + 0.5));
-                        no = W3.modelBase[team] + pitchIndex * W3.modelPitchPoseCount[team] + pitchPose;
+                        pitchIndex = Std.int(Math.floor((pitchDegrees + 15.0) * (md.pitchCount - 1) / 30.0 + 0.5));
+                        no = md.base + pitchIndex * md.pitchPoseCount + pitchPose;
                     }
                 }
                 // building a pose takes a few ms: one per frame at most, the others keep the pose they have one frame longer
-                if ((part.pose != poses[k] || part.pitchIndex != pitchIndex) && (W3.modelGeo[slot][no] != null || W3.posesBuilt < 1)) {
-                    if (W3.modelGeo[slot][no] == null) W3.posesBuilt++;
+                var built = W3.models.get(slot).geo.exists(no);
+                if ((part.pose != poses[k] || part.pitchIndex != pitchIndex) && (built || W3.posesBuilt < 1)) {
+                    if (!built) W3.posesBuilt++;
                     part.m.geometry = geoAt(slot, no);
                     part.pose = poses[k];
                     part.pitchIndex = pitchIndex;
@@ -2642,9 +2641,9 @@ function W.createView()
             else if (tp >= 62 && tp < 66) hi = 28 + tp - 62;
             else if (shielded) hi = tp - 1000;
             var hand = team == 12 ? 1 : team;                     // (12: the VIP, a CT with a body of his own)
-            if (weapon >= 0 && hi >= 0 && hand < 2 && W3.weaponGeo != null && weapon < W3.weaponGeo.length && W3.hands != null) {
+            if (weapon >= 0 && hi >= 0 && hand < 2 && W3.weaponGeo != null && weapon < W3.weaponCount && W3.hands != null) {
                 if (b.gun == null) {
-                    b.gun = new Mesh(W3.weaponGeo[weapon], W3.weaponMat);
+                    b.gun = new Mesh(W3.weaponMap.get(weapon), W3.weaponMat);
                     b.gun.bounds = new NullBounds(true);
                     b.parts[1].m.addChild(b.gun);
                     b.gunKey = -1; b.gunWeapon = weapon;
@@ -2652,28 +2651,27 @@ function W.createView()
                 var pi = b.parts[1].pitchIndex;
                 var key = hi * 64 + pi + 1 + (shielded ? 100000 : 0);
                 if (b.gunKey != key) {
-                    var row = W3.hands[shielded ? 2 : hand].rows[pi >= 0 ? pi + 1 : 0];
-                    var o = hi * 12;
-                    var raw = [row[o], row[o + 1], row[o + 2], 0, row[o + 3], row[o + 4], row[o + 5], 0, row[o + 6], row[o + 7], row[o + 8], 0, row[o + 9], row[o + 10], row[o + 11], 1];
+                    var hm = W3.hands[shielded ? 2 : hand].rows.get(pi >= 0 ? pi + 1 : 0).get(hi).iterator();
+                    var raw = [hm.next(), hm.next(), hm.next(), 0, hm.next(), hm.next(), hm.next(), 0, hm.next(), hm.next(), hm.next(), 0, hm.next(), hm.next(), hm.next(), 1];
                     b.gun.transform = new Matrix3D(new FloatVector(0, false, raw, true));
                     b.gunKey = key;
                 }
-                if (b.gunWeapon != weapon) { b.gun.geometry = W3.weaponGeo[weapon]; b.gunWeapon = weapon; }
+                if (b.gunWeapon != weapon) { b.gun.geometry = W3.weaponMap.get(weapon); b.gunWeapon = weapon; }
                 b.gun.visible = true;
             } else if (b.gun != null) b.gun.visible = false;
         });
         // Dropped weapons reuse the baked p_ weapon geometry, detached from the player hand mesh.
         var csDroppedWeaponMeshes = new haxe.ds.StringMap<Mesh>();
         createCallback('w3DropWeapon', function(id:String, weapon:Int, x:Float, y:Float, z:Float, yaw:Float) {
-            if (W3.weaponGeo == null || W3.weaponMat == null || weapon < 0 || weapon >= W3.weaponGeo.length || W3.view == null) return;
+            if (W3.weaponGeo == null || W3.weaponMat == null || weapon < 0 || weapon >= W3.weaponCount || W3.view == null) return;
             var m = csDroppedWeaponMeshes.get(id);
             if (m == null) {
-                m = new Mesh(W3.weaponGeo[weapon], W3.weaponMat);
+                m = new Mesh(W3.weaponMap.get(weapon), W3.weaponMat);
                 m.bounds = new NullBounds(true);
                 W3.view.scene.addChild(m);
                 csDroppedWeaponMeshes.set(id, m);
-            } else if (m.geometry != W3.weaponGeo[weapon]) {
-                m.geometry = W3.weaponGeo[weapon];
+            } else if (m.geometry != W3.weaponMap.get(weapon)) {
+                m.geometry = W3.weaponMap.get(weapon);
             }
             m.x = x; m.y = z + 2.0; m.z = -y;
             m.rotationY = yaw * 57.29578;
@@ -2709,22 +2707,22 @@ function W.createView()
                 vm.bounds = new NullBounds(true);
                 vm.visible = false;
                 W3.view.scene.addChild(vm);
-                if (W3.vm == null) W3.vm = [];
-                W3.vm[i] = { mesh: vm, sub: sub, poses: [], key: -1 };
+                if (W3.vm == null) W3.vm = new haxe.ds.IntMap();
+                W3.vm.set(i, { mesh: vm, sub: sub, poses: new haxe.ds.IntMap(), key: -1 });
                 return 'ok';
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
         });
         // key: which pose, vertices: its positions the first time it is shown (kept here afterwards), s: the sprite scale (bob), shift: downward
         // shift as a fraction of the focal length, scale: world scale about the eye
         createCallback('w3VM', function(i:Int, key:Int, vertices:Array<Float>, s:Float, shift:Float, scale:Float) {
-            var e = W3.vm[i];
+            var e = W3.vm.get(i);
             if (W3.vmShown != e) {
                 if (W3.vmShown != null) W3.vmShown.mesh.visible = false;
                 W3.vmShown = e;
             }
-            if (vertices != null) e.poses[key] = new FloatVector(0, false, vertices, true);
+            if (vertices != null) e.poses.set(key, new FloatVector(0, false, vertices, true));
             if (e.key != key) {
-                e.sub.updateVertexData(e.poses[key]);
+                e.sub.updateVertexData(e.poses.get(key));
                 e.key = key;
             }
             var cam = W3.view.camera;
@@ -2760,7 +2758,7 @@ function W.createView()
         });
         // break debris: one set of shapes and eight opacity steps per material, meshes are pooled
         createCallback('w3GibLoad', function(mat:Int, text:String, img:String, color:Int) {
-            if (W3.gibs == null) { W3.gibs = []; W3.gibPool = []; }
+            if (W3.gibs == null) { W3.gibs = new haxe.ds.IntMap(); W3.gibPool = new haxe.ds.IntMap(); W3.gibPoolN = 0; }
             var shapes = [];
             var mats = [];
             if (text != '') {
@@ -2796,7 +2794,7 @@ function W.createView()
                 g.addSubGeometry(subGeometry(s.v, s.idx));
                 geoms.push(g);
             }
-            W3.gibs[mat] = { geoms: geoms, mats: mats };
+            W3.gibs.set(mat, { geoms: geoms, mats: mats });
             return geoms.length;
         });
         // the props (engine/props.lua): a shape per kind, all of one picture; y is up here and the map's y is turned round
@@ -2831,24 +2829,27 @@ function W.createView()
         createCallback('w3Gibs', function(d) {
             if (W3.gibPool == null) return;
             var n = Std.int(d.length / 9);
+            var dit = d.iterator();                                // (an iterator: d[i] of a long array is slow on the older script engines)
             for (i in 0...n) {
-                var o = i * 9;
-                var set = W3.gibs[Std.int(d[o + 6])];
-                var geo = set.geoms[Std.int(d[o + 7])];
-                var mat = set.mats[Std.int(d[o + 8]) - 1];
-                var m = W3.gibPool[i];
+                var gx = dit.next(); var gy = dit.next(); var gz = dit.next();
+                var grx = dit.next(); var gry = dit.next(); var grz = dit.next();
+                var set = W3.gibs.get(Std.int(dit.next()));
+                var geo = set.geoms[Std.int(dit.next())];
+                var mat = set.mats[Std.int(dit.next()) - 1];
+                var m = W3.gibPool.get(i);
                 if (m == null) {
                     m = new Mesh(geo, mat);
                     W3.view.scene.addChild(m);
-                    W3.gibPool[i] = m;
+                    W3.gibPool.set(i, m);
+                    if (i >= W3.gibPoolN) W3.gibPoolN = i + 1;
                 }
                 if (m.geometry != geo) m.geometry = geo;
                 if (m.material != mat) m.material = mat;
-                m.x = d[o]; m.y = d[o + 1]; m.z = d[o + 2];
-                m.rotationX = d[o + 3]; m.rotationY = d[o + 4]; m.rotationZ = d[o + 5];
+                m.x = gx; m.y = gy; m.z = gz;
+                m.rotationX = grx; m.rotationY = gry; m.rotationZ = grz;
                 m.visible = true;
             }
-            for (i in n...W3.gibPool.length) W3.gibPool[i].visible = false;
+            for (i in n...W3.gibPoolN) W3.gibPool.get(i).visible = false;
         });
         createCallback('w3Sky', function(on:Bool) {
             for (m in W3.skyMeshes) m.visible = on;

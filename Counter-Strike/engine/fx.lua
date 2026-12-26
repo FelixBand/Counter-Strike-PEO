@@ -553,7 +553,7 @@ GM.on('createHud', function()
     end
     runHaxeCode([==[
         var W3 = game.variables.get('w3');
-        var FXE = { sets: [], shapes: [], pool: [], mat: null, glow: null };
+        var FXE = { sets: [], shapes: new haxe.ds.IntMap(), shapeN: 0, pool: new haxe.ds.IntMap(), poolN: 0, mat: null, glow: null };
         createCallback('fxInit', function(caps:Array<Int>, shellText:String) {
             try {
                 var bmp = BitmapData.fromFile(Paths.modsImages('cstrike/generated/fx/effects'));
@@ -611,7 +611,8 @@ GM.on('createHud', function()
                         uv.push(f[i * 5 + 3]); uv.push(f[i * 5 + 4]);
                         idx.push(i);
                     }
-                    FXE.shapes.push(geometry(pos, uv, idx).geom);
+                    FXE.shapes.set(FXE.shapeN, geometry(pos, uv, idx).geom);
+                    FXE.shapeN++;
                 }
                 var p = FXE.glow.material._screenPass;
                 return 'ok ' + Std.string(p._blendFactorSource) + ' ' + Std.string(p._blendFactorDest);
@@ -619,11 +620,11 @@ GM.on('createHud', function()
         });
         createCallback('fxDecals', function(d) {
             var s = FXE.sets[0];
+            var dit = d.iterator();      // (an iterator: d[i] of a long array is slow on the older script engines)
             for (q in 0...Std.int(d.length / 21)) {
-                var o = q * 21 + 1;
-                var slot = Std.int(d[o - 1]);
-                for (i in 0...12) s.pos.set(slot * 12 + i, d[o + i]);
-                for (i in 0...8) s.uv.set(slot * 8 + i, d[o + 12 + i]);
+                var slot = Std.int(dit.next());
+                for (i in 0...12) s.pos.set(slot * 12 + i, dit.next());
+                for (i in 0...8) s.uv.set(slot * 8 + i, dit.next());
             }
             s.sub.updateVertexData(s.pos);
             s.sub.updateUVData(s.uv);
@@ -646,21 +647,22 @@ GM.on('createHud', function()
         });
         createCallback('fxShells', function(d) {
             var n = Std.int(d.length / 7);
+            var dit = d.iterator();
             for (i in 0...n) {
-                var o = i * 7;
-                var geom = FXE.shapes[Std.int(d[o])];
-                var m = FXE.pool[i];
+                var geom = FXE.shapes.get(Std.int(dit.next()));
+                var m = FXE.pool.get(i);
                 if (m == null) {
                     m = new Mesh(geom, FXE.mat);
                     W3.view.scene.addChild(m);
-                    FXE.pool[i] = m;
+                    FXE.pool.set(i, m);
+                    if (i >= FXE.poolN) FXE.poolN = i + 1;
                 }
                 if (m.geometry != geom) m.geometry = geom;
-                m.x = d[o + 1]; m.y = d[o + 2]; m.z = d[o + 3];
-                m.rotationX = d[o + 4]; m.rotationY = d[o + 5]; m.rotationZ = d[o + 6];
+                m.x = dit.next(); m.y = dit.next(); m.z = dit.next();
+                m.rotationX = dit.next(); m.rotationY = dit.next(); m.rotationZ = dit.next();
                 m.visible = true;
             }
-            for (i in n...FXE.pool.length) FXE.pool[i].visible = false;
+            for (i in n...FXE.poolN) FXE.pool.get(i).visible = false;
         });
         createCallback('fxClip', function(tag:String, x:Float, w:Float) {
             var s = game.modchartSprites.get(tag);
