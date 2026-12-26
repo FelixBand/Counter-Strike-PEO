@@ -14,9 +14,15 @@ ST = { hits = 0, shots = 0, wins = 0, kills = 0, counted = -1, dirty = false, ne
     pend = { 0, 0, 0, 0 }, pendMiss = 0, pendScore = 0,
     zone = { head = 0, chest = 0, stomach = 0, legs = 0 }, index = { head = 1, chest = 2, stomach = 3, legs = 4 } }
 
+-- Psych Online averages the accuracy of every match you play, and in a shooter that figure says very little: off by default, every
+-- bullet counts as a perfect hit (100 %) so a match cannot pull the average down. /cl_track_accuracy 1 brings back the real numbers.
+cvar('cl_track_accuracy', 0, { own = true, help = '1 = the results screen counts where your bullets landed (accuracy), 0 = always 100 %' })
+GM.on('help', function(say) say('RESULTS: /cl_track_accuracy 0|1  (0: accuracy always 100 %, so it cannot ruin your average)', 42) end)
+
 -- one of my bullets was fired; zoneName is where it hit a player (nil = it hit nothing)
 function ST.bullet(zoneName)
     if RP.replay then return end
+    if CV.cl_track_accuracy == 0 then zoneName = 'head' end          -- accuracy is not counted: a perfect hit
     ST.shots = ST.shots + 1
     local i = zoneName and ST.index[zoneName]
     if i then
@@ -110,6 +116,7 @@ function ST.finish()
     if RP.replay then return end
     local ok, err = pcall(RP.save)                           -- the replay goes into Psych's replay file before it is written
     if not ok then debugPrint('replay: could not save: ' .. tostring(err)) end
+    if CV.cl_track_accuracy == 0 and ST.hits == 0 then ST.bullet('head') end      -- (no shot fired at all: 0 of 0 would be 0 %, not 100 %)
     ST.dirty = true
     ST.flush(true)
     local r = runHaxeCode([[
