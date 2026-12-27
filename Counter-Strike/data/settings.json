@@ -1,0 +1,10 @@
+[
+	{
+		"save": "hd",
+		"name": "HD Models",
+		"type": "bool",
+		"description": "Uses HD models in-game.\nDisabling may improve performance.",
+		"value": false
+	},
+]
+
