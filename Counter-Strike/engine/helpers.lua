@@ -131,6 +131,7 @@ end
 local function startVoice(path, volume, pan, pitch, record)
     directionalSoundId = directionalSoundId + 1
     record.id, record.path, record.vol, record.pan, record.at = directionalSoundId, path, volume, pan, clock
+    RAW.get('sound', path)                                  -- (the original, when it is there: loaded once)
     csSound(record.id, path, volume, pan, pitch or 1)
     directionalSounds[#directionalSounds + 1] = record
 end
@@ -195,7 +196,8 @@ local function startAmbientEmitter(e, lx, ly, lz, angle)
         if not inRange then return end
     end
     local id = directionalSoundId + 1
-    local ok = csLoop(id, e.path, volume, pan, e.pitch)
+    RAW.get('sound', e.path)
+    local ok = csLoop(id, e.path, volume, pan, e.pitch, RAW.loops[e.path] or 0)
     if ok == false then
         e.failed = true
         return
@@ -404,6 +406,7 @@ function setIcon(tag, name) setProperty(tag .. '.animation.frameName', name) end
 -- a white picture of the sheet; it scales from its top left corner, whatever picture it shows
 function mkIcon(tag, name, x, y, color, scale)
     if again(tag) then return end
+    RAW.share('cstrike/generated/fx/hud')
     makeAnimatedLuaSprite(tag, 'cstrike/generated/fx/hud', x, y, 'sparrow')
     setIcon(tag, name)
     setProperty(tag .. '.scale.x', scale or 1)

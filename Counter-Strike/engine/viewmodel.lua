@@ -125,6 +125,7 @@ end
 
 function createMuzzleFlash()              -- the first-person weapon is a 3D model (BSP.vm); only the muzzle flash is a sprite
     makeLuaSprite('csFlash', '', 0, 0)
+    RAW.share('cstrike/generated/fx/muzzle')
     loadGraphic('csFlash', 'cstrike/generated/fx/muzzle', 72, 72)       -- the two muzzle flash sprites of the game, three pictures each
     setObjectCamera('csFlash', 'other')
     setBlendMode('csFlash', 'add')

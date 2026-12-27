@@ -166,7 +166,7 @@ function onCreate()
         };
         createCallback('csSound', function(id:Int, path:String, vol:Float, pan:Float, pitch:Float) {
             try {
-                var snd = FlxG.sound.play(Paths.sound(path), vol);
+                var snd = FlxG.sound.play(game.variables.get('csRaw').sound(path), vol);
                 if (snd != null) {
                     snd.pan = pan;
                     snd.pitch = pitch;
@@ -178,9 +178,9 @@ function onCreate()
         });
         game.variables.set('csAudioLastStatus', 'no ambient loop has been attempted');
         game.variables.set('csAudioLastError', '');
-        createCallback('csLoop', function(id:Int, path:String, vol:Float, pan:Float, pitch:Float) {
+        createCallback('csLoop', function(id:Int, path:String, vol:Float, pan:Float, pitch:Float, from:Float) {
             try {
-                var asset = Paths.sound(path);
+                var asset = game.variables.get('csRaw').sound(path);
                 if (asset == null) {
                     game.variables.set('csAudioLastError', 'csLoop: Paths.sound returned null for ' + path);
                     game.variables.set('csAudioLastStatus', 'FAILED');
@@ -193,6 +193,7 @@ function onCreate()
                     return false;
                 }
                 snd.autoDestroy = false;
+                snd.loopTime = from;                             // (a .wav with an intro: it is played once)
                 snd.pan = pan;
                 snd.pitch = pitch;
                 csRememberDirectionalSound(id, snd, true);
@@ -590,5 +591,6 @@ function onCreatePost()
         tonumber(getVar('csOverlayY')) or 0
     )
     if V.shader then BSP.preload() end
+    if RAW.on then RAW.finish() end                         -- (engine/raw.lua: a file that is still needed later opens again)
     runHaxeCode("game.variables.set('csHudReady', true);")
 end

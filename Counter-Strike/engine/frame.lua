@@ -939,6 +939,7 @@ function onDestroy()
     if type(_G.csMouseBack) == 'function' then pcall(csMouseBack) end
     if type(_G.csLoopStopAll) == 'function' then pcall(csLoopStopAll) end
     if type(_G.csRoomClose) == 'function' then pcall(csRoomClose) end
+    if RAW.host.close then pcall(RAW.host.close) end
 end
 
 

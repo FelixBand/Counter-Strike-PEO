@@ -556,7 +556,7 @@ GM.on('createHud', function()
         var FXE = { sets: new haxe.ds.IntMap(), setN: 0, shapes: new haxe.ds.IntMap(), shapeN: 0, pool: new haxe.ds.IntMap(), poolN: 0, mat: null, glow: null, bodyT: 0.0, bodyN: 0, ctorT: 0.0, updT: 0.0 };
         createCallback('fxInit', function(caps:Array<Int>, shellText:String) {
             try {
-                var bmp = BitmapData.fromFile(Paths.modsImages('cstrike/generated/fx/effects'));
+                var bmp = game.variables.get('csRaw').bitmap('cstrike/generated/fx/effects');
                 if (bmp == null) return 'no picture';
                 var tex = new RectangleBitmapTexture(bmp);
                 function geometry(pos, uv, idx) {
@@ -707,9 +707,11 @@ GM.on('createHud', function()
             shapes[#shapes + 1] = line
         end
     end
+    RAW.get('image', 'cstrike/generated/fx/effects')
     FX.log = tostring((fxInit({ DECALS, LIGHTS, SOFT }, table.concat(shapes, '\n'))))
     ready = string.sub(FX.log, 1, 2) == 'ok'
     if not ready then debugPrint('effects off: ' .. FX.log) return end
+    RAW.share('cstrike/generated/fx/flashlight')
     for i, tag in ipairs({ 'csLightE', 'csLightF', 'csLightB' }) do
         makeLuaSprite(tag, 'cstrike/generated/fx/flashlight', 0, 0)
         setObjectCamera(tag, 'other')

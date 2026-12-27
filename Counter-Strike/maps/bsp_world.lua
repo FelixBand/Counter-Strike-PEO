@@ -13,10 +13,11 @@ local function took(t0, text) return string.format(' [%.1f s, %.1f MB]', osClock
 local name = ctx.map
 
 -- ===== map data ==============================================================================================================
-local text = getTextFromFile('maps/' .. name .. '/world.txt')
-if type(text) ~= 'string' then return nil end
-local sec = {}
-do
+local sec = RAW.world(name)                                 -- (out of the original .bsp, when it is there)
+if not sec then
+    local text = getTextFromFile('maps/' .. name .. '/world.txt')
+    if type(text) ~= 'string' then return nil end
+    sec = {}
     local cur
     for line in string.gmatch(text, '[^\n]+') do
         line = string.gsub(line, '\r$', '')
@@ -33,14 +34,14 @@ do
 end
 
 -- planes / nodes use the file's 0-based numbering
-local pnx, pny, pnz, pd = {}, {}, {}, {}
-for i, r in ipairs(sec.planes) do pnx[i - 1], pny[i - 1], pnz[i - 1], pd[i - 1] = r[1], r[2], r[3], r[4] end
+local pnx, pny, pnz, pd, clipTree, drawTree = unpack(sec.hulls or { {}, {}, {}, {} })
+for i, r in ipairs(sec.planes or {}) do pnx[i - 1], pny[i - 1], pnz[i - 1], pd[i - 1] = r[1], r[2], r[3], r[4] end
 local function tree(rows)
     local t = { p = {}, a = {}, b = {} }
     for i, r in ipairs(rows) do t.p[i - 1], t.a[i - 1], t.b[i - 1] = r[1], r[2], r[3] end
     return t
 end
-local clipTree, drawTree = tree(sec.clip), tree(sec.nodes)
+clipTree, drawTree = clipTree or tree(sec.clip), drawTree or tree(sec.nodes)
 
 local EMPTY, SOLID, SKY = -1, -2, -6
 local function solidContents(c) return c == SOLID or c == SKY end
@@ -1154,8 +1155,8 @@ for _, r in ipairs(sec.water or {}) do
     waters[#waters + 1] = { head = r[1], skin = r[2], fr = r[3], fg = r[4], fb = r[5], dens = r[6], x0 = r[7], y0 = r[8], z0 = r[9],
         x1 = r[10], y1 = r[11], z1 = r[12] }
 end
-for _, r in ipairs(sec.nodes) do
-    for k = 2, 3 do if r[k] <= -3 and r[k] > -15 and r[k] ~= SKY then worldWater = true end end
+for _, t in ipairs({ drawTree.a, drawTree.b }) do
+    for _, c in pairs(t) do if c <= -3 and c > -15 and c ~= SKY then worldWater = true end end
 end
 W.hasWater = #waters > 0 or worldWater
 local RANK = { [-3] = 1, [-4] = 2, [-5] = 3 }                -- RankForContents: the stronger liquid wins where volumes overlap
@@ -1624,9 +1625,10 @@ function W.placeAt(x, y, z)
 end
 
 local siteGoal = {}
+W.sites = sites
 function W.siteGoal(letter)                                 -- a spot bots can stand on inside the site
     if siteGoal[letter] then return unpack(siteGoal[letter]) end
-    local b = sites[letter]
+    local b = sites[letter] or sites.A or sites.B            -- (a map with one site: it is both)
     if not b then return 0, 0, 0 end                         -- maps without bomb sites
     local cx, cy = (b[1] + b[4]) / 2, (b[2] + b[5]) / 2
     local best, bd = nil, huge
@@ -2132,7 +2134,7 @@ end
 local siteSpotCache = {}
 function W.siteSpots(letter)                                -- standing places inside a bomb site (for planting)
     if siteSpotCache[letter] then return siteSpotCache[letter] end
-    local b, list = sites[letter], {}
+    local b, list = sites[letter] or sites.A or sites.B, {}
     if b then
         for _, a in ipairs(stand) do
             if a.cx >= b[1] and a.cx <= b[4] and a.cy >= b[2] and a.cy <= b[5] and a.cz >= b[3] - 40 and a.cz <= b[6] + 40 then
@@ -2162,6 +2164,9 @@ end
 W.radarScale = sec.meta[1][3]
 W.radarImage = 'maps/' .. name .. '/radar'
 W.radarW, W.radarH = floor(sec.meta[1][1] * sec.meta[1][3] + 0.5), floor(sec.meta[1][2] * sec.meta[1][3] + 0.5)      -- radar.png size in pixels
+for _, big in ipairs({ '', '_hi' }) do                      -- (a map without converted files: drawn by raw/world.lua)
+    if RAW.get('image', W.radarImage .. big) then RAW.host.share(W.radarImage .. big) end
+end
 -- the big copy (4x, dev-tools/make_radars.py) the circular minimap scrolls over; nil when it has not been made
 W.radarHi = checkFileExists('images/maps/' .. name .. '/radar_hi.png') and ('maps/' .. name .. '/radar_hi') or nil
 
@@ -2285,7 +2290,7 @@ function W.createView()
             return { mesh: m, sub: sub };
         }
         function textured(path, masked) {
-            var bmp = BitmapData.fromFile(Paths.modsImages(path));
+            var bmp = game.variables.get('csRaw').bitmap(path);
             if (bmp == null) throw 'missing image ' + path;
             var mat = new TextureMaterial(new RectangleBitmapTexture(bmp), true, false, false);
             if (masked) mat.alphaThreshold = 0.5;
@@ -2293,25 +2298,22 @@ function W.createView()
             return mat;
         }
 
-        createCallback('w3Init', function(name:String, mapText:String, lightText:String) {
+        // The lines of maps/<name>/mesh.txt and those of the lightmap layer, as text; out of the original files (engine/raw/mesh.lua) as lists, with lists of numbers in them
+        createCallback('w3Init', function(name:String, original:Bool, mapText, lightText) {
             var log = '';
             try {
-                var lines = mapText.split('\n');
-                var lightLines = lightText == null ? [] : lightText.split('\n');
+                var lines = original ? mapText : mapText.split('\n');
+                var lightLines = original ? lightText : lightText.split('\n');
+                var made = game.variables.get('csRaw');
                 var head = lines[0].split(' ');
                 var data = { sky: Std.parseInt(head[0]), pages: Std.parseInt(head[1]), meshes: [], v2: head.length > 3 };
                 var n = Std.parseInt(head[2]);
                 for (k in 0...n) {
                     var h = lines[1 + k * 3].split(' ');
-                    var v = [];
-                    for (f in lines[2 + k * 3].split(' ')) v.push(Std.parseFloat(f));
-                    var ix = [];
-                    for (f in lines[3 + k * 3].split(' ')) ix.push(Std.parseInt(f));
+                    var v = original ? lines[2 + k * 3] : floats(lines[2 + k * 3]);
+                    var ix = original ? lines[3 + k * 3] : ints(lines[3 + k * 3]);
                     var lv = null;                              // lightmap-layer vertices, expanded by the Lua side
-                    if (lightLines[k] != null && lightLines[k] != '') {
-                        lv = [];
-                        for (f in lightLines[k].split(' ')) lv.push(Std.parseFloat(f));
-                    }
+                    if (lightLines[k] != null && lightLines[k] != '') lv = original ? lightLines[k] : floats(lightLines[k]);
                     data.meshes.push({ tex: Std.parseInt(h[0]), v: v, lv: lv, i: ix, door: h.length > 3 ? Std.parseInt(h[3]) : 0, kind: h.length > 4 ? Std.parseInt(h[4]) : 0, alpha: h.length > 5 ? Std.parseInt(h[5]) : 255,
                         wave: h.length > 19 ? { m: null, au: Std.parseFloat(h[10]), av: Std.parseFloat(h[11]), u: Std.parseFloat(h[12]), v: Std.parseFloat(h[13]), w: Std.parseFloat(h[14]), h: Std.parseFloat(h[15]),
                             l: Std.parseInt(h[16]), r: Std.parseInt(h[17]), t: Std.parseInt(h[18]), b: Std.parseInt(h[19]) } : null,
@@ -2333,18 +2335,19 @@ function W.createView()
                 var pages = [];
                 var pageTex = [];
                 for (i in 0...data.pages) {
-                    var abmp = BitmapData.fromFile(Paths.modsImages('maps/' + name + '/atlas' + i));
+                    var abmp = original ? made.bitmap('maps/' + name + '/atlas' + i) : BitmapData.fromFile(Paths.modsImages('maps/' + name + '/atlas' + i));
                     if (abmp == null) throw 'missing image atlas' + i;
                     var rt = new RectangleBitmapTexture(abmp);
                     pageTex.push(rt);
                     var pm = new TextureMaterial(rt, true, false, false);
                     pm.alphaThreshold = 0.5;
-                    pm.bothSides = true;
+                    pm.bothSides = !original;                    // the engine draws the sides that face you: the back of de_chateau's ivy lies in the wall and fights with it
                     pages.push(pm);
                 }
                 // lit faces are drawn twice: the texture times 1.75 (the game's overbright), then the lightmap multiplied over it
                 var litPages = [];
                 var lightMat = null;
+                var holesMat = null;                             // the lightmap over textures with holes (kind 5): only where they were drawn
                 if (data.v2 && Std.parseInt(head[3]) > 0) {
                     try {
                         var lps = [];
@@ -2354,7 +2357,7 @@ function W.createView()
                             lp.bothSides = true;
                             lps.push(lp);
                         }
-                        var lbmp = BitmapData.fromFile(Paths.modsImages('maps/' + name + '/lightmap'));
+                        var lbmp = original ? made.bitmap('maps/' + name + '/lightmap') : BitmapData.fromFile(Paths.modsImages('maps/' + name + '/lightmap'));
                         if (lbmp == null) throw 'missing image lightmap';
                         var lm2 = new TextureMaterial(new RectangleBitmapTexture(lbmp), true, false, false);
                         lm2.blendMode = 9;                       // BlendMode.MULTIPLY: on desktop openfl's BlendMode is an Int underneath, a string never matches
@@ -2362,12 +2365,20 @@ function W.createView()
                         lm2.bothSides = true;
                         litPages = lps;
                         lightMat = lm2;
+                        var hm = new TextureMaterial(lm2.texture, true, false, false);
+                        hm.blendMode = 9;
+                        hm.colorTransform = new ColorTransform(0.875, 0.875, 0.875, 1);
+                        hm.depthCompareMode = 1;                 // Context3DCompareMode.EQUAL
+                        hm._screenPass.depthCompareMode = 1;
+                        hm._screenPass._blendFactorSource = 1;             // DESTINATION_COLOR, over the SOURCE_COLOR of MULTIPLY: twice the product, so up to 1.75 x the texture (as when it was baked)
+                        holesMat = hm;
                     } catch (e:Dynamic) {
                         log += 'lightmap off (' + Std.string(e) + '); ';   // draw the plain textures rather than nothing
                     }
                 }
                 W3.litPages = litPages;
                 W3.lightMat = lightMat;
+                W3.holesMat = holesMat;
                 W3.lightMeshes = [];
                 var sky = new ColorMaterial(data.sky);
                 sky.bothSides = true;
@@ -2410,7 +2421,7 @@ function W.createView()
                     return rm;
                 }
                 for (m in data.meshes) {
-                    var mat = m.tex < 0 ? sky : m.kind == 4 ? rayMat(Std.int(m.tex), m.alpha) : (m.kind >= 2 ? waterMat(Std.int(m.tex), m.alpha, m.kind == 3) : (m.kind == 1 && lightMat != null ? litPages[Std.int(m.tex)] : pages[Std.int(m.tex)]));
+                    var mat = m.tex < 0 ? sky : m.kind == 4 ? rayMat(Std.int(m.tex), m.alpha) : (m.kind >= 2 && m.kind < 5 ? waterMat(Std.int(m.tex), m.alpha, m.kind == 3) : (m.kind == 1 && lightMat != null ? litPages[Std.int(m.tex)] : pages[Std.int(m.tex)]));
                     var made = mesh(m.v, m.i, mat);
                     W3.world.push(made.mesh);
                     if (m.move != null) {                          // a texture that moves (see w3Camera)
@@ -2425,8 +2436,8 @@ function W.createView()
                         } else W3.stepping.push(m.move);
                     }
                     var parts = [made.mesh];
-                    if (m.kind == 1 && lightMat != null && m.lv != null) {         // the lightmap layer: the same triangles, so the depths are identical
-                        var lm = mesh(m.lv, m.i, lightMat);
+                    if ((m.kind == 5 ? holesMat : m.kind == 1 ? lightMat : null) != null && m.lv != null) {         // the lightmap layer: the same triangles, so the depths are identical
+                        var lm = mesh(m.lv, m.i, m.kind == 5 ? holesMat : lightMat);
                         W3.world.push(lm.mesh);
                         W3.lightMeshes.push(lm.mesh);
                         parts.push(lm.mesh);
@@ -2489,7 +2500,7 @@ function W.createView()
         // sprite can fade on its own. Materials FX_BLEND + 0..7 are blended (alpha 1/8 .. 8/8), FX_ADD + 0..7 additive.
         createCallback('w3FxLoad', function(img:String) {
             try {
-                var bmp = BitmapData.fromFile(Paths.modsImages(img));
+                var bmp = game.variables.get('csRaw').bitmap(img);
                 if (bmp == null) return 'error: missing image ' + img;
                 var tex = new RectangleBitmapTexture(bmp);
                 var first = W3.mats.length;
@@ -2638,6 +2649,7 @@ function W.createView()
             if (W3.lightMat == null || W3.litPages == null) return false;
             for (lp in W3.litPages) lp.colorTransform = new ColorTransform(tex, tex, tex, 1);
             W3.lightMat.colorTransform = new ColorTransform(light, light, light, 1);
+            if (W3.holesMat != null) W3.holesMat.colorTransform = new ColorTransform(light / 2, light / 2, light / 2, 1);
             return true;
         });
         // ---- real 3D players (dev-tools/bake_meshes.py): one shared geometry per pose, swapped on the soldier's two meshes
@@ -2680,7 +2692,7 @@ function W.createView()
                         shared.set(b, s);
                     }
                     var t1 = prof ? timerCls.stamp() : 0.0;
-                    var posList = floats(lineAt.get(2 + no * 3));
+                    var posList = W3.given != null ? W3.given : floats(lineAt.get(2 + no * 3));
                     var t2 = prof ? timerCls.stamp() : 0.0;
                     var sub = new SubGeometry();
                     sub.updateVertexData(new FloatVector(0, false, posList, true));
@@ -2700,10 +2712,16 @@ function W.createView()
                 }
                 // geo: the poses built so far (pose number -> geometry). A map and a record, never arrays: on the older script engines
                 // reading a[i] of a long array costs time proportional to its length, and this is read for every player every frame.
-                W3.models.set(team, { geo: new haxe.ds.IntMap(), make: makePose, base: n, mat: textured(img, true), pitchCount: pitchCount, pitchStart: pitchStart, pitchPoseCount: pitchPoseCount, total: total });
+                W3.models.set(team, { geo: new haxe.ds.IntMap(), make: makePose, base: n, mat: textured(img, true), pitchCount: pitchCount, pitchStart: pitchStart, pitchPoseCount: pitchPoseCount, total: total, lazy: head[7] == 'lazy' });
                 geoAt(team, 0);                                // (a bad file fails here, at load, not later)
                 return 'ok ' + n + ' poses, ' + pitchCount + ' pitch samples';
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
+        });
+        // a pose of a model that is read from the original .mdl: its positions come when w3Body asks for them (it returns slot * 10000 + pose)
+        createCallback('w3Pose', function(slot:Int, no:Int, positions:Array<Float>) {
+            W3.given = positions;
+            geoAt(slot, no);
+            W3.given = null;
         });
         // ---- weapons in the soldiers' hands (dev-tools/bake_weapons.py): one geometry per p_ model, parented to the torso mesh
         function parseHands(text) {
@@ -2748,7 +2766,8 @@ function W.createView()
         });
         createCallback('w3Body', function(id:String, team:Int, legs:Int, torso:Int, x:Float, y:Float, z:Float, dz:Float, yawLeg:Float, yawTorso:Float, pitch:Float, weapon:Int) {
             var md = W3.models == null ? null : W3.models.get(team);
-            if (md == null) return;
+            if (md == null) return -1;
+            var want = -1;
             var T = W3.timer;                                    // r_profile 1: a slow call says which part of it was slow
             var prof = T != null && game.variables.get('csProf') == true;
             var tA = prof ? T.stamp() : 0.0;
@@ -2797,7 +2816,9 @@ function W.createView()
                 }
                 // building a pose takes a few ms: one per frame at most, the others keep the pose they have one frame longer
                 var built = W3.models.get(slot).geo.exists(no);
-                if ((part.pose != poses[k] || part.pitchIndex != pitchIndex) && (built || W3.posesBuilt < 1)) {
+                if (!built && W3.models.get(slot).lazy) {            // (these are quick: three a frame)
+                    if (want < 0 && W3.posesBuilt < 3) { W3.posesBuilt++; want = slot * 10000 + no; }
+                } else if ((part.pose != poses[k] || part.pitchIndex != pitchIndex) && (built || W3.posesBuilt < 1)) {
                     if (!built) W3.posesBuilt++;
                     var tg0 = prof ? T.stamp() : 0.0;
                     var geoNow = geoAt(slot, no);
@@ -2856,6 +2877,7 @@ function W.createView()
                     + ' ms (new gun mesh ' + Std.int(tGunNew * 1000) + ', hand matrix lookup ' + Std.int(tHands * 1000) + ', Matrix3D ' + Std.int(tMat * 1000) + ', gun.transform = ' + Std.int(tXf * 1000)
                     + ', gun.geometry = ' + Std.int(tGunGeo * 1000) + ', gun.visible = ' + Std.int(tVis * 1000) + ') |' + tBuilt);
             }
+            return want;
         });
         // Dropped weapons reuse the baked p_ weapon geometry, detached from the player hand mesh.
         var csDroppedWeaponMeshes = new haxe.ds.StringMap<Mesh>();
@@ -3133,10 +3155,17 @@ function W.createView()
         createCallback('w3Pressed', function(i:Int, on:Bool) { W3.moving[i].on = on; });
     ]==])
     local meshText = getTextFromFile('maps/' .. name .. '/mesh.txt')
+    if not meshText then return 'maps/' .. name .. ' has no walls to draw: its .bsp could not be read' end
     if type(w3Init) ~= 'function' then return 'the 3D setup script did not run' end
     local t0 = osClock()
-    local expandedText, lightText = expandMeshText(meshText)
-    local result = w3Init(name, expandedText, lightText)
+    local original = type(meshText) == 'table' and meshText                  -- (made from the original files, see engine/raw/mesh.lua)
+    local result
+    if original then
+        result = w3Init(name, true, original.lines, original.lights)
+        meshText = original.heads
+    else
+        result = w3Init(name, false, expandMeshText(meshText))
+    end
     debugPrint('3D view: ' .. tostring(result) .. took(t0, meshText))
     if type(result) == 'string' and string.sub(result, 1, 2) == 'ok' then
         W.findPressed(meshText)
@@ -3169,6 +3198,7 @@ function W.skyLoad(mapName)
             return
         end
         paths[i] = 'skybox/' .. sky .. suffix
+        RAW.get('image', paths[i])
     end
     local v = {}
     for f = 1, 6 do
@@ -3220,7 +3250,10 @@ local function vmSkin(e, m)
 end
 local function vmRow(e, f)                                  -- the vertices of a baked frame, turned into numbers when it is first needed
     local row = e.rows[f]
-    if type(row) == 'string' then
+    if not row then                                         -- (a model out of the original files)
+        row = e.row(f)
+        e.rows[f] = row
+    elseif type(row) == 'string' then
         local text = row
         row = {}
         for n in string.gmatch(text, '%S+') do row[#row + 1] = tonumber(n) end
@@ -3243,14 +3276,23 @@ local VM_SCALE, VM_KEYS, vmLoaded, vmNear = 0.5, { 'usp', 'ak47', 'm3', 'awp', '
     'shield_usp', 'shield_glock18', 'shield_deagle', 'shield_p228', 'shield_fiveseven', 'shield_knife', 'shield_hegrenade', 'shield_flashbang', 'shield_smokegrenade' }, {}, false
 function W.vmLoad(slot)                                     -- false when this weapon has no baked 3D view model
     if vmLoaded[slot] ~= nil then return vmLoaded[slot] end
-    local key = VM_KEYS[slot]
+    local key, t0 = VM_KEYS[slot], osClock()
+    if key and RAW and RAW.view and type(w3VMLoad) == 'function' then      -- straight from the .mdl (engine/raw/viewmodels.lua)
+        local e, uv, index, image = RAW.view(slot, key)
+        local r = e and w3VMLoad(slot, vmPose(e, 0, e.map), uv, index, image)
+        if e then debugPrint('3D view model ' .. key .. ': ' .. tostring(r) .. took(t0, '')) end
+        if type(r) == 'string' and string.sub(r, 1, 2) == 'ok' then
+            vmModels[slot], vmLoaded[slot] = e, true
+            return true
+        end
+    end
     local file = 'models/weapons3d/v_' .. tostring(key) .. '.txt'
     local image = 'cstrike/generated/models/v3d_' .. (slot > 29 and 'shield' or tostring(key))
     if not (key and checkFileExists(file) and checkFileExists('images/' .. image .. '.png') and type(w3VMLoad) == 'function') then
         vmLoaded[slot] = false
         return false
     end
-    local text, t0 = getTextFromFile(file), osClock()
+    local text = getTextFromFile(file)
     local lines = {}
     for ln in string.gmatch(text, '[^\r\n]+') do lines[#lines + 1] = ln end
     local _, _, _, nf, bones = string.match(lines[1], '(%d+) (%d+) (%d+) (%d+) ?(%d*)')
@@ -3334,8 +3376,9 @@ end
 -- number when it is the first), the positions, and the triangles of a first one. Poses with the same spots and counts have the same
 -- triangles, only listed in another order.
 local function poseText(file)
-    local out, first, groupOf = {}, {}, {}
-    for line in string.gmatch(getTextFromFile(file), '[^\r\n]+') do out[#out + 1] = line end
+    local out, first, groupOf, text = {}, {}, {}, getTextFromFile(file)
+    if string.find(text, '^[^\n]* lazy\n') then return text end         -- (out of the .mdl, engine/raw/players.lua: it is like this already)
+    for line in string.gmatch(text, '[^\r\n]+') do out[#out + 1] = line end
     for i = 2, #out - 2, 3 do                               -- info ("number vertices triangles"), vertices, triangles
         local pose, uv = (i - 2) / 3, string.gsub(out[i + 1], '%S+ %S+ %S+ (%S+ %S+)', '%1')
         local key = (string.match(out[i], '%d+ (.*)') or '') .. '|' .. uv
@@ -3435,19 +3478,28 @@ function W.shields() return not loadModels() and shieldOk end       -- are the u
 function W.hostageBlends() return not loadModels() and hostagesOk and hostageBlends end
 
 -- weapon: zero-based index into the p_ weapon models (after those of VM_KEYS: 29 USP and 30 M4A1 without silencer, 31 the shield on the ground)
+local RAW_BODY = { [0] = 't', 'ct', 'h0', 'h1', [9] = 'ct_shield', [VIP_SLOT] = 'vip' }
+local function showBody(...)                                -- w3Body, with the poses it does not have yet
+    local want = w3Body(...)
+    while want and want >= 0 do
+        local slot, no = floor(want / 10000), want % 10000
+        w3Pose(slot, no, RAW.module('players').pose(RAW_BODY[slot], no))
+        want = w3Body(...)
+    end
+end
 local bodyShown = {}              -- slot -> whether its body is on screen; hiding one that is hidden already is a call for nothing
 function W.soldier(slot, team, legs, torso, aimYaw, legYaw, dz, x, y, z, camX, camY, pitch, weapon, vip)
     if loadModels() then return end
     if vip and vipModel then team = VIP_SLOT end
     bodyShown[slot] = true
-    w3Body('P' .. slot, team, legs, torso, x, y, z, dz, legYaw, aimYaw, pitch or 0, (weaponsOk and weapon) or -1)
+    showBody('P' .. slot, team, legs, torso, x, y, z, dz, legYaw, aimYaw, pitch or 0, (weaponsOk and weapon) or -1)
 end
 
 -- a hostage is only ever a 3D model (poses 0-5 crouching, 6-9 standing, 10-17 walking, 18-23 dying, 24-27 flinching). Returns false when the models are not there.
 function W.hostage(slot, skin, pose, yaw, x, y, z)
     if loadModels() or not hostagesOk then return false end
     bodyShown[slot] = true
-    w3Body('P' .. slot, 2 + skin, -1, pose, x, y, z, 0, yaw, yaw, 0, -1)
+    showBody('P' .. slot, 2 + skin, -1, pose, x, y, z, 0, yaw, yaw, 0, -1)
     return true
 end
 
@@ -3499,6 +3551,7 @@ local function loadFx()                                     -- once; false when 
         debugPrint('effect sprites: not baked (run  python dev-tools/bake_sprites.py <cstrike/sprites> <valve/sprites>)')
         return false
     end
+    RAW.get('image', 'cstrike/generated/fx/sprites')
     local r = w3FxLoad('cstrike/generated/fx/sprites')
     debugPrint('effect sprites: ' .. tostring(r))
     local base = tonumber(string.match(tostring(r), '^ok (%d+)'))

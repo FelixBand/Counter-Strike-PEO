@@ -26,6 +26,14 @@ for behaviour and numbers, do not paste their code into this mod.
   are not drawn.
 - A pushed crate (cs_estate) carries nobody: who stands on it stays behind when it slides away. Bots don't push it on purpose.
 
+## The original files (`cstrike/`, `valve/`, see `engine/raw/`)
+
+- Still converted, also with the folders there: `hud.png`, `scope.png`, the round glows, `cliprelease1` and nine stereo sounds.
+- Skies are read from `.tga` only, not from the `.bmp` files next to them.
+- A map without a `.nav` file has no bots: they could learn the map by walking around in it, as the original bots do.
+- Light on ordinary walls stops at full brightness, so very bright spots lose some of their colour (in converted maps too).
+- Try it on a phone (is the folder readable there, how long does a map take?) and with player models from the internet.
+
 ## Mobile controls
 
 - Try them on a real phone: does the mod load there at all, are the buttons in the right place, how long are the frames?

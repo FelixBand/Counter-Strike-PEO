@@ -24,6 +24,27 @@ binary, on whichever system you run it. PyInstaller does not cross-compile, so b
 
 ---
 
+# The original game files, without converting
+
+Put the `cstrike` and/or `valve` folder of your own Counter-Strike 1.6 in the folder of the mod, next to `maps`, `images` and `scripts`:
+
+    mods/Counter-Strike/cstrike/maps/de_dust2.bsp
+    mods/Counter-Strike/cstrike/cstrike.wad
+    mods/Counter-Strike/valve/halflife.wad
+
+The game then reads them as they are, and nothing has to be converted. `.gitignore` keeps both folders out of the repository.
+
+- **An original file wins over its converted one.** What is not there, or is broken, comes from the converted files as before, so one folder
+  alone works too. Without the folders nothing changes.
+- **Your own maps:** `cstrike/maps/<name>.bsp`, with its `.wad` files in `cstrike`. A new map shows up in Freeplay after any map was started once.
+  Bots need a `<name>.nav` next to it.
+- **Still converted:** `hud.png`, `scope.png` and the stereo sounds.
+
+The code is `engine/raw.lua` (finding and reading files, pictures, sounds) with one file per kind in `engine/raw/`. A part that fails turns itself
+off, and says so on the screen: its files then come converted. `RAW.finish()` closes the files and drops the big tables when the map stands.
+
+---
+
 # Asset tools
 
 These read assets from your own Counter-Strike 1.6 installation.

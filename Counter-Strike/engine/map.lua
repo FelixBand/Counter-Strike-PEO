@@ -38,7 +38,9 @@ function AMB.start()
         wav = string.gsub(wav, '^/', '')
         wav = string.gsub(wav, '%.wav$', '')
         local lower = string.lower(wav)
-        if wav ~= '' and loops[lower] and health > 0 and flags % 32 < 16 then
+        -- (a wav that is not in the list, of a map that was dropped in: its original says whether it loops)
+        local loop = loops[lower] or RAW.get('sound', 'cstrike/' .. wav) and RAW.loops['cstrike/' .. wav]
+        if wav ~= '' and loop and health > 0 and flags % 32 < 16 then
             local path = 'cstrike/' .. wav
             if not checkFileExists('sounds/' .. path .. '.ogg') then path = 'cstrike/' .. lower end
             if checkFileExists('sounds/' .. path .. '.ogg') then
@@ -49,8 +51,9 @@ function AMB.start()
                 elseif flags % 8 >= 4 then reach = 1000 / 1.25
                 elseif flags % 16 >= 8 then reach = 1000 / 0.8
                 else reach = 1000 / 1.25 end
+                RAW.get('sound', path)
                 playLoop(path, x, y, reach, volume, (pitch > 0 and pitch or 100) / 100, z)
-                ambientPaths[#ambientPaths + 1] = { path = path, volume = volume, pitch = (pitch > 0 and pitch or 100) / 100 }
+                ambientPaths[#ambientPaths + 1] = { path = path, volume = volume, pitch = (pitch > 0 and pitch or 100) / 100, from = RAW.loops[path] or 0 }
                 n = n + 1
             else
                 skipped = skipped + 1
@@ -65,8 +68,8 @@ function AMB.start()
             local a = ambientPaths[i]
             local path = tostring(a.path):gsub('\\', '\\\\'):gsub('"', '\\\"')
             haxeLines[#haxeLines + 1] = string.format(
-                'var csAmbient%d = FlxG.sound.play(Paths.sound("%s"), 0.0, true); if (csAmbient%d != null) { csAmbient%d.autoDestroy = false; csAmbient%d.pitch = %.4f; csAmbient%d.pause(); csAmbientVoices.push({ id: %d, sound: csAmbient%d }); }',
-                i, path, i, i, i, a.pitch, i, i, i
+                'var csAmbient%d = FlxG.sound.play(game.variables.get("csRaw").sound("%s"), 0.0, true); if (csAmbient%d != null) { csAmbient%d.autoDestroy = false; csAmbient%d.pitch = %.4f; csAmbient%d.loopTime = %.3f; csAmbient%d.pause(); csAmbientVoices.push({ id: %d, sound: csAmbient%d }); }',
+                i, path, i, i, i, a.pitch, i, a.from, i, i, i
             )
         end
         haxeLines[#haxeLines + 1] = "createCallback('csLoopStopAll', function() { for (record in csAmbientVoices.copy()) try { record.sound.stop(); } catch (e:Dynamic) {} csAmbientVoices = []; });"

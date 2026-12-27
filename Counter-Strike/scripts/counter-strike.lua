@@ -25,6 +25,7 @@
 -- the engine; the gamemode (gamemodes/<id>/, picked by the map in onCreate: see engine/gamemode.lua) loads after it
 local MODULES = {
     'engine/constants',
+    'engine/raw',
     'engine/gamemode',
     'engine/weapons',
     'engine/generated',

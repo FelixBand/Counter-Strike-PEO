@@ -102,8 +102,17 @@ local function readWorld()
 end
 
 -- the lines of one section ({} when the map has none); only meant for the small ones (@gamemode, @weapons)
+local sections = {}                                         -- (a gamemode switched in play asks again: the original map is not read twice)
 function GM.section(name)
-    local text, out = readWorld(), {}
+    if sections[name] then return sections[name] end
+    local text, out = nil, {}
+    local world = type(_G.songPath) == 'string' and RAW.world(_G.songPath)
+    if world then
+        for i, row in ipairs(world[name] or {}) do out[i] = table.concat(row, ' ') end
+        sections[name] = out
+        return out
+    end
+    text = readWorld()
     if not text then return out end
     local at = string.find(text, '\n@' .. name, 1, true)
     if not at then return out end

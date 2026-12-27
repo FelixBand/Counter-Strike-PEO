@@ -307,7 +307,7 @@ end
 function H.createRadar()
     for _, name in ipairs(BSP.mode == 'bomb' and { 'A', 'B' } or {}) do
         local sx, sy = BSP.siteGoal(name)
-        mkText('csMMT' .. name, name, MM_X + sx * MMS - 10, MM_Y + sy * MMS - 8, 20, 14, 'FFD060', 'center')
+        if BSP.sites[name] then mkText('csMMT' .. name, name, MM_X + sx * MMS - 10, MM_Y + sy * MMS - 8, 20, 14, 'FFD060', 'center') end
     end
 end
 function H.radar(place)
@@ -318,7 +318,7 @@ function H.radar(place)
     if BSP.mode == 'bomb' then
         for _, name in ipairs({ 'A', 'B' }) do
             local sx, sy = BSP.siteGoal(name)
-            if sx then
+            if BSP.sites[name] then
                 V.siteLabels = true
                 setProperty('csMMT' .. name .. '.visible', true)
                 local out = place('csMMT' .. name, sx, sy, 10, 2)
@@ -524,7 +524,7 @@ function H.command(cmd, arg, words, ctx)
         end
         if giveWeapon(me, want) then deploy(want) say('gave ' .. weapons[want].name) else say('cannot carry more') end
     elseif cmd == 'bot_add' and not BSP.hasNav then
-        say('This map has no nav mesh (.nav), so bots cannot walk it. Convert it with its .nav file to use bots.')
+        say('This map has no nav mesh (.nav), so bots cannot walk it. Put its .nav file beside the .bsp to use bots.')
     elseif cmd == 'bot_add' then
         if not needBotAuthority() then return end
         local count, teamArg = 1, words[2]

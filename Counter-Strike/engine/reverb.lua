@@ -125,7 +125,7 @@ end
 
 function RV.tick()
     if RV.queue[RV.at] and type(_G.csPreload) == 'function' then
-        csPreload(RV.queue[RV.at])
+        if not RAW.get('sound', RV.queue[RV.at]) then csPreload(RV.queue[RV.at]) end
         RV.at = RV.at + 1
     elseif not RV.floors and not MAT.rows and next(MAT.used) then
         RV.floors = true

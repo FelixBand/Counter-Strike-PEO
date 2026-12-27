@@ -87,7 +87,7 @@ end
 GM.on('mapLoaded', function()
     MAT.grid, MAT.doors, MAT.used, MAT.rows = {}, {}, {}, nil
     local file = 'maps/' .. tostring(_G.songPath) .. '/materials.txt'
-    if BSP and checkFileExists(file) then MAT.rows = string.gmatch(getTextFromFile(file), '[^\r\n]+') end
+    if BSP and checkFileExists(file) then MAT.rows = string.gmatch(getTextFromFile(file) or '', '[^\r\n]+') end
 end, true)
 GM.on('worldTick', function() if MAT.rows then MAT.load(150) end end, true)
 

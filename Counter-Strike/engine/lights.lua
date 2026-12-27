@@ -71,7 +71,7 @@ GM.on('createHud', function()
         // pictures: a line "u0 v0 u1 v1 half-width half-height roll" each; sprites: a line "first-picture upright additive red green blue alpha own-material" each
         createCallback('fxSpritesInit', function(pictures:String, sprites:String) {
             try {
-                var bmp = BitmapData.fromFile(Paths.modsImages('cstrike/generated/fx/map_sprites'));
+                var bmp = game.variables.get('csRaw').bitmap('cstrike/generated/fx/map_sprites');
                 if (bmp == null) return 'no picture';
                 var tex = new RectangleBitmapTexture(bmp);
                 var n = 0;
@@ -168,6 +168,7 @@ GM.on('createHud', function()
     end
     for name in pairs(missing) do debugPrint('map sprite ' .. name .. ' is not baked (run  python dev-tools/bake_sprites.py)') end
     if #rows == 0 then return end
+    RAW.get('image', 'cstrike/generated/fx/map_sprites')
     local said = tostring((fxSpritesInit(table.concat(pictures, '\n'), table.concat(rows, '\n'))))
     ready = string.sub(said, 1, 2) == 'ok'
     if ready then BSP.drawSprites = draw else debugPrint('map sprites off: ' .. said) end
