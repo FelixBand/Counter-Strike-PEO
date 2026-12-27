@@ -17,3 +17,6 @@ for key, label in pairs(EQUIP_PRICE) do
     local price = OG.price(label)
     if price and price > 0 and EQUIP[key] and price ~= EQUIP[key].price then OGPRICES[key] = { EQUIP[key].price, price } EQUIP[key].price = price end
 end
+
+-- bots: who they are comes from BotProfile.db (names, skill, aggression, reaction time, the guns they like to buy). 0 = the old random bots.
+cvar('bot_profiles', 1, { help = '1 = bots are the profiles of BotProfile.db (skill, aggression, weapon preferences), 0 = random bots (host)' })

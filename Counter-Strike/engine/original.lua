@@ -99,3 +99,82 @@ function OG.price(key)
     local v = t and t[lower(key)]
     return v and tonumber(string.match(v, '%$%s*(%d+)')) or nil
 end
+
+-- ===== BotProfile.db ========================================================================================================
+-- Who the bots are: Default, then the templates a profile names ("Elite+Shotgun Crusher": Elite, then Shotgun, then its own lines), as in
+-- the game's BotProfileManager. A template with WeaponPreference lines replaces the list of what came before ("none" empties it).
+-- OG.profiles() -> { { name, skill, aggression, teamwork, react, attackDelay, cost, mask, pitch, skin, prefs = { 'm4a1', ... } }, ... }
+-- in the order of the file; skill, aggression and teamwork are 0 .. 1, react and attackDelay seconds, mask the difficulties it suits
+-- (1 easy, 2 normal, 4 hard, 8 expert).
+local DIFFICULTY = { easy = 1, normal = 2, hard = 4, expert = 8 }
+local profiles, byName
+local function loadProfiles()
+    if profiles ~= nil then return profiles end
+    profiles = false
+    local list = lines('BotProfile.db')
+    if not list then return false end
+    local default, templates, out, cur = nil, {}, {}, nil
+    for _, l in ipairs(list) do
+        local key, value = string.match(l, '^([%w_]+)%s*=%s*(.-)%s*$')
+        if cur and key then
+            key = lower(key)
+            if key == 'weaponpreference' then
+                cur.hasPrefs = true
+                if lower(value) == 'none' then cur.prefs = {} else cur.prefs[#cur.prefs + 1] = lower(value) end
+            else
+                cur.attrs[key] = value
+            end
+        elseif lower(l) == 'end' then
+            if cur then
+                if cur.kind == 'default' then default = cur
+                elseif cur.kind == 'template' then templates[lower(cur.name)] = cur
+                else out[#out + 1] = cur end
+            end
+            cur = nil
+        elseif not cur then
+            local first, second = string.match(l, '^(%S+)%s*(.*)$')
+            if lower(first) == 'default' then cur = { kind = 'default', attrs = {}, prefs = {} }
+            elseif lower(first) == 'template' and second ~= '' then cur = { kind = 'template', name = second, attrs = {}, prefs = {} }
+            elseif second ~= '' then cur = { kind = 'profile', kinds = first, name = second, attrs = {}, prefs = {} } end
+        end
+    end
+    profiles, byName = {}, {}
+    for _, p in ipairs(out) do
+        local attrs, prefs = {}, {}
+        local function apply(from)
+            if not from then return end
+            for k, v in pairs(from.attrs) do attrs[k] = v end
+            if from.hasPrefs then prefs = {} for i, v in ipairs(from.prefs) do prefs[i] = v end end
+        end
+        apply(default)
+        for kind in string.gmatch(p.kinds, '[^+]+') do apply(templates[lower(kind)]) end
+        apply(p)
+        local mask = 0
+        for part in string.gmatch(attrs.difficulty or 'NORMAL', '[^+]+') do mask = mask + (DIFFICULTY[lower(part)] or 0) end
+        local function num(key, fallback) return tonumber(attrs[key]) or fallback end
+        local profile = {
+            name = p.name, skill = num('skill', 50) / 100, aggression = num('aggression', 50) / 100, teamwork = num('teamwork', 75) / 100,
+            react = num('reactiontime', 0.3), attackDelay = num('attackdelay', 0), cost = num('cost', 0), mask = mask > 0 and mask or 2,
+            pitch = num('voicepitch', 100), skin = num('skin', 0), prefs = prefs,
+        }
+        profiles[#profiles + 1] = profile
+        byName[lower(p.name)] = profile
+    end
+    return profiles
+end
+function OG.profiles() return loadProfiles() or nil end
+-- a bot by its name ("Crusher" or "Crusher (Bot)")
+function OG.profile(name)
+    if not loadProfiles() or type(name) ~= 'string' then return end
+    return byName[lower((string.gsub(name, '%s*%(Bot%)%s*$', '')))]
+end
+-- the profiles that suit a difficulty (0 easy .. 3 expert), in the order of the file
+function OG.eligible(difficulty)
+    local all = loadProfiles()
+    if not all then return end
+    local bit, out = ({ [0] = 1, 2, 4, 8 })[difficulty or 1] or 2, {}
+    for _, p in ipairs(all) do
+        if floor(p.mask / bit) % 2 == 1 then out[#out + 1] = p end
+    end
+    return #out > 0 and out or all
+end

@@ -733,7 +733,8 @@ function CH.profile(b)                                      -- a voice: a random
     end
     if #list == 0 then list = CHATTER_DB.profiles end
     local p
-    for _, q in ipairs(CHATTER_DB.profiles) do if q[1] == b.name then p = q end end       -- the voice of the name the bot has
+    local plain = string.gsub(b.name or '', '%s*%(Bot%)%s*$', '')
+    for _, q in ipairs(CHATTER_DB.profiles) do if q[1] == plain then p = q end end       -- the voice of the name the bot has
     p = p or list[getRandomInt(1, #list)]
     c.pitch, c.profile = p[2], p[1]
 end

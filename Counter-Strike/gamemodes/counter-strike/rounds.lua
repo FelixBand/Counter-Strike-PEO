@@ -159,9 +159,12 @@ end
 
 function botName(sid, team)                          -- a common name from BotProfile.db (the same on every client, no two bots alike)
     local n = tonumber(sid:match('(%d+)$'))
+    local real = OG.profiles()                           -- (the file itself; the baked copy of it when the folder is not there)
     local list = type(_G.CHATTER_DB) == 'table' and CHATTER_DB.profiles
     local name
-    if n and list and #list > 0 then
+    if n and real and #real > 0 then
+        name = real[((n * 53) % #real) + 1].name
+    elseif n and list and #list > 0 then
         name = list[((n * 53) % #list) + 1][1]
     else
         name = (team == 1 and 'CT BOT ' or 'T BOT ') .. (sid:match('(%d+)$') or sid)
@@ -169,9 +172,24 @@ function botName(sid, team)                          -- a common name from BotPr
     return name .. ' (Bot)'
 end
 
+-- The name of a bot follows from its id (every client works it out), and its profile from its name: so the host picks an id whose name is
+-- a profile that suits the difficulty and is not in the game yet.
+local function profileFits(sid, team)
+    if CV.bot_profiles == 0 or not OG.profiles() then return true end
+    local name = botName(sid, team)
+    for _, s in pairs(ships) do if s.name == name then return false end end
+    local p = OG.profile(name)
+    local bit = ({ [0] = 1, 2, 4, 8 })[AI and AI.difficulty or 1] or 2
+    return not p or floor(p.mask / bit) % 2 == 1
+end
+
 function createBot(team)
     if not BSP.hasNav then return nil end                -- bots walk the nav mesh: no nav, no bots
-    repeat timers.botSeq = (timers.botSeq or 0) + 1 until not ships["csbot" .. timers.botSeq]
+    local tries = 0
+    repeat
+        timers.botSeq = (timers.botSeq or 0) + 1
+        tries = tries + 1
+    until not ships["csbot" .. timers.botSeq] and (tries > 300 or profileFits("csbot" .. timers.botSeq, team))
     local sid = "csbot" .. timers.botSeq
     local bot = createShip(sid, botName(sid, team), false, true, team)
     bot.lateJoin = true

@@ -29,9 +29,15 @@ end
 
 function AI.init(b)
     if b.skill then return end
-    b.skill = max(0.05, min(1, (SKILL[AI.difficulty] or 0.72) + getRandomFloat(-0.12, 0.08)))
-    b.aggr = getRandomFloat(0, 1)
-    b.teamwork = getRandomFloat(0.35, 1)
+    local prof = CV.bot_profiles ~= 0 and OG.profile(b.name)       -- BotProfile.db: this name's skill, aggression, teamwork, reaction time, guns
+    if prof then
+        b.prof = prof
+        b.skill, b.aggr, b.teamwork = max(0.1, prof.skill), prof.aggression, prof.teamwork
+    else
+        b.skill = max(0.05, min(1, (SKILL[AI.difficulty] or 0.72) + getRandomFloat(-0.12, 0.08)))
+        b.aggr = getRandomFloat(0, 1)
+        b.teamwork = getRandomFloat(0.35, 1)
+    end
     b.ai = b.ai or {}
     if CH then CH.profile(b) end
 end
@@ -573,7 +579,7 @@ function AI.fight(b, e, dist, dt)
     end
     if not a.engaged then
         a.engaged = clock
-        a.react = clock + (0.5 - 0.36 * sk + AI.rnd(0, 0.14)) * ((a.alertUntil or 0) > clock and 0.55 or 1)
+        a.react = clock + (b.prof and b.prof.react + AI.rnd(0, 0.12) or 0.5 - 0.36 * sk + AI.rnd(0, 0.14)) * ((a.alertUntil or 0) > clock and 0.55 or 1)
         a.fmT, a.fmMode = 0, 'shoot'
         AI.radio(b, e)
     end

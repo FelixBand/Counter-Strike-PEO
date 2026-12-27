@@ -47,6 +47,10 @@ off, and says so on the screen: its files then come converted. `RAW.finish()` cl
 order), the prices of the buy menu and the round-end titles of `resource/cstrike_english.txt`. Without the `cstrike` folder `OG` answers nil and the
 code keeps its own numbers, so nothing changes for a mod that ships converted files only.
 
+**Bots from `BotProfile.db`**: a bot's name picks its profile (Default, then its templates, then its own lines, like the game's profile manager):
+skill, aggression, teamwork, reaction time and `WeaponPreference` (what it tries to buy first). The host picks bot ids whose name is a profile of
+the current `/bot_difficulty`, once per game. `/bot_profiles 0` (host) brings the old random bots back.
+
 ---
 
 # Asset tools

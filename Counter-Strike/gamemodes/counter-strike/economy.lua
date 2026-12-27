@@ -256,8 +256,18 @@ function botBuyPreferences(b)
         if a.score == c.score then return a.id < c.id end
         return a.score > c.score
     end)
-    b.botBuyPrefs = {}
-    for _, item in ipairs(scored) do b.botBuyPrefs[#b.botBuyPrefs + 1] = item.id end
+    -- the guns the profile asks for (WeaponPreference, best first) come before everything the scores above made of it
+    local mine, have = {}, {}
+    for _, key in ipairs(b.prof and b.prof.prefs or {}) do
+        for id, w in ipairs(weapons) do
+            if w.key == key and not w.hidden and w.slot == 1 then mine[#mine + 1] = id have[id] = true break end        -- ("shield" is not a gun: the code above buys that)
+        end
+    end
+    b.botBuyPrefs, b.botProfPrefs = {}, #mine
+    for _, id in ipairs(mine) do b.botBuyPrefs[#b.botBuyPrefs + 1] = id end
+    for _, item in ipairs(scored) do
+        if not have[item.id] then b.botBuyPrefs[#b.botBuyPrefs + 1] = item.id end
+    end
     return b.botBuyPrefs
 end
 
@@ -332,7 +342,11 @@ function botBuy(b) -- CS-style: preferences first for harder bots, otherwise cho
         local candidates = botAffordableCandidates(b, prefs, 0)
         if #candidates > 0 then
             local pick
-            if b.skill >= 0.70 then
+            local first = candidates[1]
+            local wanted = false                                         -- is the first gun it can pay for one of the profile's own choices?
+            for i = 1, b.botProfPrefs or 0 do if prefs[i] == first then wanted = true end end
+            if wanted then pick = first                                  -- BuyState: the first WeaponPreference that it can pay for
+            elseif b.skill >= 0.70 then
                 -- Harder bots bias toward their strongest preferences, with some variety.
                 pick = candidates[getRandomInt(1, min(3, #candidates))]
             else
