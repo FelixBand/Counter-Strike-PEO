@@ -4,15 +4,15 @@
 Psych Online compares the charts of the host and the other players. When they differ it offers to verify/repair the mod, which downloads the
 update. Changing the number below in every chart is therefore the "everyone must update" switch.
 
-    python dev-tools/bump_chart_version.py            add one to the current version (or start at 1)
-    python dev-tools/bump_chart_version.py 5          set it to 5
-    python dev-tools/bump_chart_version.py --dry-run  only say what would change
-    python dev-tools/bump_chart_version.py 3 path/to/MyMapPack another/mod    only these mod folders
+    python dev-tools/bump_version.py            add one to the current version (or start at 1)
+    python dev-tools/bump_version.py 5          set it to 5
+    python dev-tools/bump_version.py --dry-run  only say what would change
+    python dev-tools/bump_version.py 3 path/to/MyMapPack another/mod    only these mod folders
 
-Without folders it handles every mod in the repository (any folder with a data/<song>/<song>.json: Counter-Strike, CS-Addon-example, packs
-you put beside them). The number is also written to GOLDSRC_VERSION in bsp2port.py, so charts made by the converter from now on carry it.
+Without folders it handles every mod in the repository (any folder with a data/<song>/<song>.json: Counter-Strike, mod-template, packs
+you put beside them).
 """
-import json, re, sys
+import json, sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -55,10 +55,6 @@ def main():
         changed += 1
     print(f'{KEY} = {version}: {changed} chart(s) {"would change" if dry else "updated"} in {len(mods)} mod folder(s)'
           + (f', {skipped} skipped' if skipped else ''))
-    conv = Path(__file__).with_name('bsp2port.py')
-    text = conv.read_text(encoding='utf-8')
-    new, n = re.subn(r'^(GOLDSRC_VERSION = )\d+', rf'\g<1>{version}', text, flags=re.M)
-    if n and new != text and not dry: conv.write_text(new, encoding='utf-8'); print(f'  bsp2port.py now stamps new charts with {version}')
 
 
 if __name__ == '__main__':

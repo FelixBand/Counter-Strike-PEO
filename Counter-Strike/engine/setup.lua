@@ -4,7 +4,7 @@ local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, 
 function onCreate()
     GM.boot()                                               -- pick the gamemode (the map can ask for one) and load it
     loadMap()
-    if not BSP then return end                              -- not a converted map: onCreatePost says so
+    if not BSP then return end                              -- no map: onCreatePost says so
     addHaxeLibrary('FlxSpriteUtil', 'flixel.util')
     addHaxeLibrary('FlxTextFormat', 'flixel.text')           -- the coloured names in the kill feed
     if inRoom() then
@@ -324,13 +324,16 @@ end
 -- ===== setup (after the engine objects exist) ===================================================================================
 function onCreatePost()
     if not BSP then
-        debugPrint('Counter-Strike: no converted map for the song "' .. tostring(_G.songPath) .. '" (maps/<song>/world.txt is missing)')
-        makeLuaText('csNoMap', 'There is no converted map for this song.\nmaps/' .. tostring(_G.songPath) .. '/world.txt is missing.', 1000, 140, 300)
+        local map = tostring(_G.songPath)
+        local why = not RAW.on and 'The game files are missing.\nPut the cstrike and valve folders of Counter-Strike 1.6 in ' .. RAW.dir
+            or RAW.find('maps/' .. map .. '.bsp') and 'cstrike/maps/' .. map .. '.bsp could not be read.' or 'There is no cstrike/maps/' .. map .. '.bsp'
+        debugPrint(why)
+        makeLuaText('csNoMap', why, 1000, 140, 300)
         setTextSize('csNoMap', 32)
         addLuaText('csNoMap')
         return
     end
-    -- hide everything FNF; the game is drawn by the 3D view of maps/bsp_world.lua
+    -- hide everything FNF; the game is drawn by the 3D view of engine/bsp_world.lua
     setProperty('camHUD.visible', false)
     setProperty('camGame.visible', false)
     setProperty('boyfriend.visible', false)
@@ -407,7 +410,9 @@ function onCreatePost()
             }
             var csScopeSprite = game.modchartSprites.get('csScope');
             if (csScopeSprite != null) {
-                // Keep the scope image centered (rounded so the bars meet it on whole pixels).
+                // The circle is as tall as the screen, in the middle of it (rounded so the bars meet it on whole pixels).
+                csScopeSprite.scale.set(csViewH / csScopeSprite.frameHeight, csViewH / csScopeSprite.frameHeight);
+                csScopeSprite.updateHitbox();
                 var csSX = Math.round(csOverlayX + (csViewW - csScopeSprite.width) * 0.5);
                 var csSY = Math.round(csOverlayY + (csViewH - csScopeSprite.height) * 0.5);
                 var csSW = csScopeSprite.width;
@@ -458,7 +463,7 @@ function onCreatePost()
     RP.init()                                               -- watching a replay, or recording this match?
     meSid = RP.replay and 'viewer' or (online and getPlayerSelfSID() or 'me')
 
-    -- the 3D view (maps/bsp_world.lua)
+    -- the 3D view (engine/bsp_world.lua)
     local ok, err, info = pcall(BSP.createView)
     RV.start()
     if AMB then AMB.start() end
@@ -490,9 +495,8 @@ function onCreatePost()
         setProperty(csBar .. '.visible', false)
         addLuaSprite(csBar, true)
     end
+    RAW.share('cstrike/generated/fx/scope')
     makeLuaSprite('csScope', 'cstrike/generated/fx/scope', 0, 0)
-    setProperty('csScope.x', (OVERLAY_W - getProperty('csScope.width')) / 2 + OVERLAY_X)
-    setProperty('csScope.y', (OVERLAY_H - getProperty('csScope.height')) / 2 + OVERLAY_Y)
     -- Lay the bars out now that the scope image size is known.
     runHaxeCode([==[
         var csLayoutHandler = game.variables.get('csOverlayResizeHandler');
@@ -513,12 +517,13 @@ function onCreatePost()
     MMS = BSP.radarScale
     V.radarD = 210                                      -- diameter on screen, pixels
     V.radarStill, V.radarMove = 850, 1500               -- map units from the middle to the rim standing still / running
-    if BSP.radarHi and initLuaShader and initLuaShader('radar') then
+    if initLuaShader and initLuaShader('radar') then
         makeLuaSprite('csRadar', '', MM_X, MM_Y)
         makeGraphic('csRadar', V.radarD, V.radarD, 'FFFFFF')
         setObjectCamera('csRadar', 'other')
         addLuaSprite('csRadar', true)
         setSpriteShader('csRadar', 'radar')
+        RAW.share(BSP.radarHi)
         setShaderSampler2D('csRadar', 'radarTex', BSP.radarHi)
         setShaderFloatArray('csRadar', 'uA', { 0.5, 0.5, 0.1, 0.1 })
         setShaderFloatArray('csRadar', 'uB', { 1, 0, 0, 0 })
@@ -528,6 +533,7 @@ function onCreatePost()
         setProperty('csMMme.x', MM_X + V.radarD / 2 - 5)
         setProperty('csMMme.y', MM_Y + V.radarD / 2 - 5)
     else
+        RAW.share(BSP.radarImage)
         makeLuaSprite('csRadar', BSP.radarImage, MM_X, MM_Y)
         setObjectCamera('csRadar', 'other')
         addLuaSprite('csRadar', true)

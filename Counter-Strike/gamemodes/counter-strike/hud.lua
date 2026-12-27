@@ -539,7 +539,8 @@ GM.on('hudSlow', function()
 
     local a = ammo[me.weapon]
     if V.modeOf == me.weapon and V.modeWas ~= a.burstMode then
-        centerMsg(a.burstMode and 'Switched to Burst-Fire mode' or weapons[me.weapon].auto and 'Switched to automatic' or 'Switched to semi-automatic')
+        centerMsg(a.burstMode and OG.title('Switch_To_BurstFire', 'Switched to Burst-Fire mode')
+            or weapons[me.weapon].auto and OG.title('Switch_To_FullAuto', 'Switched to automatic') or OG.title('Switch_To_SemiAuto', 'Switched to semi-automatic'))
     end
     V.modeOf, V.modeWas = me.weapon, a.burstMode
     setText('csCenter', V.center and clock < V.centerUntil and V.center or '')
@@ -555,16 +556,16 @@ GM.on('hudSlow', function()
     if V.canBuy and game.phase ~= PH_WAIT then hint('buy', byInput('Press B to buy weapons and equipment, F1 to buy a set at once.', 'Tap BUY for weapons and equipment.')) end
     if game.phase ~= PH_LIVE then return end
     if weapons[me.weapon].kind == nil and a.clip == 0 and a.reserve == 0 then
-        hint('ammo', 'You are out of ammunition.\nReturn to a buy zone to purchase more.')
+        hint('ammo', OG.title('Hint_out_of_ammo', 'You are out of ammunition.\nReturn to a buy zone to purchase more.'))
     end
     if game.mode == 'hostage' then
-        if me.team == 0 then hint('hostT', 'Prevent the Counter-Terrorists from\nrescuing the hostages!')
-        elseif BSP.inRescue(me.x, me.y, me.jumpZ, 0) then hint('rescue', 'You are in a hostage rescue zone.\nFind the hostages and bring them here!') end
+        if me.team == 0 then hint('hostT', OG.title('Hint_prevent_hostage_rescue', 'Prevent the Counter-Terrorists from\nrescuing the hostages!'))
+        elseif BSP.inRescue(me.x, me.y, me.jumpZ, 0) then hint('rescue', OG.title('Hint_hostage_rescue_zone', 'You are in a hostage rescue zone.\nFind the hostages and bring them here!')) end
         for _, h in ipairs(hosts) do
-            if h.state == 1 and h.leader == me.sid then hint('lead', 'Lead the hostage to the rescue point!\nUse him again to stop him from following.') end
+            if h.state == 1 and h.leader == me.sid then hint('lead', OG.title('Hint_lead_hostage_to_rescue_point', 'Lead the hostage to the rescue point!')) end
         end
     end
-    if me.kills > 0 then hint('kill', 'You killed an Enemy!\nWin the round by eliminating the opposing force.') end
+    if me.kills > 0 then hint('kill', OG.title('Hint_win_round_by_killing_enemy', 'You killed an Enemy!\nWin the round by eliminating the opposing force.')) end
 end)
 
 -- ===== radar ===== what the original's shows of a player: higher or lower than you, the bomb, the VIP, who is on the radio

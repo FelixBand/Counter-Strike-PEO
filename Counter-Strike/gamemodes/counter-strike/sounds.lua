@@ -1,5 +1,5 @@
--- (gamemode counter-strike) the announcer, hostage voices, hit, pain and death sounds. The files are baked by dev-tools/bake_sounds.py
--- from cstrike/sound; a sound that is not there is skipped, never an error.
+-- (gamemode counter-strike) the announcer, hostage voices, hit, pain and death sounds. A sound that
+-- is not there is skipped, never an error.
 local floor = math.floor
 
 SFX = {}
@@ -83,14 +83,18 @@ function SFX.armor() if has('cstrike/items/kevlar') then playCsSound('cstrike/it
 
 -- ===== radio (CBasePlayer::Radio; the menus are cstrike's radio1-3, here on X, C and V because Z is the scoreboard) ==================
 RADIO = {
-    { title = 'Radio Commands', { 'Cover Me!', 'ct_coverme' }, { 'You Take the Point.', 'takepoint' }, { 'Hold This Position.', 'position' },
-        { 'Regroup Team.', 'regroup' }, { 'Follow Me.', 'followme' }, { 'Taking Fire...Need Assistance!', 'fireassis' } },
-    { title = 'Group Radio Commands', { 'Go go go!', 'com_go' }, { 'Team, fall back!', 'fallback' }, { 'Stick together, team.', 'sticktog' },
-        { 'Get in position and wait for my go.', 'com_getinpos' }, { 'Storm the Front!', 'stormfront' }, { 'Report in, team.', 'com_reportin' } },
-    { title = 'Radio Responses/Reports', { 'Affirmative.', 'ct_affirm' }, { 'Enemy spotted.', 'ct_enemys' }, { 'Need backup.', 'ct_backup' },
-        { 'Sector clear.', 'clear' }, { "I'm in position.", 'ct_inpos' }, { 'Reporting in.', 'ct_reportingin' },
-        { "Get out of there, it's gonna blow!", 'blow' }, { 'Negative.', 'negative' }, { 'Enemy down.', 'enemydown' } },
+    { title = 'Radio Commands', { 'Cover_me', 'ct_coverme' }, { 'You_take_the_point', 'takepoint' }, { 'Hold_this_position', 'position' },
+        { 'Regroup_team', 'regroup' }, { 'Follow_me', 'followme' }, { 'Taking_fire', 'fireassis' } },
+    { title = 'Group Radio Commands', { 'Go_go_go', 'com_go' }, { 'Team_fall_back', 'fallback' }, { 'Stick_together_team', 'sticktog' },
+        { 'Get_in_position_and_wait', 'com_getinpos' }, { 'Storm_the_front', 'stormfront' }, { 'Report_in_team', 'com_reportin' } },
+    { title = 'Radio Responses/Reports', { 'Affirmative', 'ct_affirm' }, { 'Enemy_spotted', 'ct_enemys' }, { 'Need_backup', 'ct_backup' },
+        { 'Sector_clear', 'clear' }, { 'In_position', 'ct_inpos' }, { 'Reporting_in', 'ct_reportingin' },
+        { 'Get_out_of_there', 'blow' }, { 'Negative', 'negative' }, { 'Enemy_down', 'enemydown' } },
 }
+
+for _, page in ipairs(RADIO) do                              -- what is said, in the words of the game
+    for _, line in ipairs(page) do line[1] = OG.title(line[1], (string.gsub(line[1], '_', ' '))) end
+end
 
 function SFX.radio(s, page, n)                               -- player s says line n of a page; only his team hears it
     if ORD then ORD.hear(s, page, n) end                     -- the bots of his team listen too

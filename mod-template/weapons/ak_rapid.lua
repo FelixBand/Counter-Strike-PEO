@@ -1,4 +1,4 @@
--- An example weapon for a map pack. It only exists in a map whose world.txt lists it:
+-- An example weapon for a map pack. It only exists in a map whose data/<map>/map.txt lists it:
 --
 --     @weapons
 --     weapons/ak_rapid

@@ -2,7 +2,7 @@
 local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
 
 -- Letters of the game's sound/materials.txt: C concrete, M metal, D dirt, V vent, G grate, T tile, S slosh, W wood, P computer, Y glass,
--- F flesh, N snow. maps/<map>/materials.txt (dev-tools/bsp2port.py) has every face that isn't concrete; without the file all is concrete.
+-- F flesh, N snow. maps/<map>/materials.txt (made by engine/raw/world.lua) has every face that isn't concrete.
 MAT = { doors = {}, used = {}, CELL = 128 }
 
 -- FireBullets3: what a wall leaves of the bullet's penetration power, and what its damage is multiplied by from there on

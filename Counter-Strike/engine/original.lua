@@ -79,12 +79,18 @@ local function loadStrings()
     local s = OG.read('resource/cstrike_english.txt')
     if not s then return false end
     strings = {}
-    for line in string.gmatch(s, '[^\r\n]+') do
-        local key, value = string.match(line, '^%s*"([^"]+)"%s*"(.*)"%s*$')
-        if key then
-            value = string.gsub(string.gsub(value, '\\n', '\n'), '\\"', '"')
-            if strings[lower(key)] == nil then strings[lower(key)] = value end
+    s = '\n' .. string.gsub(s, '\r', '')
+    local at = 1
+    while true do                                            -- "key" "value"; a value can go on over more lines
+        local _, from, key = string.find(s, '\n[ \t]*"([^"\n]+)"[ \t]*"', at)
+        if not from then break end
+        local to = from
+        repeat to = string.find(s, '"', to + 1, true) until not to or string.byte(s, to - 1) ~= 92     -- (\" is a quote in the text)
+        if not to then break end
+        if strings[lower(key)] == nil then
+            strings[lower(key)] = string.gsub(string.gsub(string.sub(s, from + 1, to - 1), '\\n', '\n'), '\\"', '"')
         end
+        at = to
     end
     return strings
 end
@@ -92,6 +98,11 @@ end
 function OG.lang(key, fallback)
     local t = loadStrings()
     return t and t[lower(key)] or fallback
+end
+-- a message of the game (its titles.txt): OG.title('Game_bomb_drop', '%s1 dropped the bomb', name)
+function OG.title(key, fallback, name)
+    local text = OG.lang('Cstrike_TitlesTXT_' .. key, fallback)
+    return name and (string.gsub(text, '%%s1', function() return name end)) or text
 end
 -- the price in a text of the buy menu (CStrike_AK47Price = ": $2500"), or nil
 function OG.price(key)

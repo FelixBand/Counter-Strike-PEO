@@ -139,7 +139,7 @@ function updateViewModel(dt)
     local slot = viewSlot(spec or me)
     local zoom = spec and (spec.zoom or 0) or V.zoom
     local show = (me.alive or spec ~= nil) and (zoom == 0 or zoomTan(weapons[held], zoom) > 0.4) and V.shader and not V.buyOpenHide and not V.cam
-    -- the 3D view model (models/weapons3d, dev-tools/bake_weapons.py)
+    -- the 3D view model (models/weapons3d, engine/raw/viewmodels.lua)
     if not (show and BSP.vmLoad(slot)) then
         BSP.vmHide()
         setProperty('csFlash.visible', false)
@@ -163,7 +163,7 @@ function updateViewModel(dt)
     end
     local clip = clipOf(who, action)
     if not clip then action, elapsed, clip = 'idle', 0, clipOf(who, 'idle') end
-    -- CS_FIRSTPERSON_VM_INTERPOLATION_V1: keep sub-frame progress instead of snapping to the nearest baked sample;
+    -- CS_FIRSTPERSON_VM_INTERPOLATION_V1: keep sub-frame progress instead of snapping to the nearest sample;
     -- w3VM blends the adjacent vertex poses in the Away3D geometry.
     local frameOffset = 0
     if clip.count > 1 then frameOffset = min(clip.count - 1, max(0, elapsed / clip.dur * (clip.count - 1))) end

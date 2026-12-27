@@ -1,11 +1,12 @@
 -- (engine/raw) Everybody and everything seen from outside, out of the .mdl files: players, VIP, hostages, bomb, grenades, the weapons in the hand and where
--- that hand is. The same as dev-tools/bake_meshes, bake_blends, bake_weapons, bake_hostages, bake_vip and bake_bomb, in the same order.
+-- that hand is.
 -- The ~1000 poses of a body are not worked out while loading: the first line of its text ends with "lazy", only pose 0 has positions in it, and M.pose
--- gives those of another one when it is first shown (see addPose in maps/bsp_world.lua).
+-- gives those of another one when it is first shown (see addPose in engine/bsp_world.lua).
 local Mdl = RAW.module('mdl')
 local floor, sin, acos, sqrt, max, min = math.floor, math.sin, math.acos, math.sqrt, math.max, math.min
 local format, concat = string.format, table.concat
 local M = {}
+LEG_DZ, HIP_DROP = {}, {}                                   -- (globals, per team: 0 and 1; see engine/frame.lua)
 
 local function open(file) return Mdl.open('models/' .. file .. '.mdl') or error('no ' .. file .. '.mdl', 0) end
 local function sequence(m, name)
@@ -28,7 +29,7 @@ local function texture(list, m, t)                          -- the entry of text
     return e
 end
 -- width: side by side, the highest first (without it: below each other); pad: room between them, with the last column and row once more in it. Gives its
--- size and the function that makes it: last of all, so that a file that breaks leaves no picture behind for the converted model
+-- size and the function that makes it: last of all, so that a file that breaks leaves no picture behind
 local function picture(key, list, width, pad)
     local commands, order, x, y, shelf, wide = {}, {}, 0, 0, 0, width or 0
     for i, e in ipairs(list) do order[i] = e end
@@ -140,7 +141,7 @@ local function place(bones, a, b, t)
         end
     end
 end
--- a moment of a sequence: the poses it is blended from, straight up to straight down (as bake_assets.seq_blend, the middle column of nine)
+-- a moment of a sequence: the poses it is blended from, straight up to straight down (the middle column of nine)
 local function moment(m, q, frame, k)
     k.poses = {}
     for i, blend in ipairs(q.blends == 9 and { 1, 4, 7 } or q.blends == 2 and { 0, 1 } or { 0 }) do k.poses[i] = { m:pose(q, frame, blend) } end
@@ -206,7 +207,7 @@ local function uvText(g, w, h)
     for i, e in ipairs(g.uv) do out[i] = format('%.4f %.4f', (e[2] + e[1].x) / w, (e[3] + e[1].y) / h) end
     return concat(out, ' ')
 end
--- the text of a body, see poseText in maps/bsp_world.lua. chains: { first, number, steps, round } of the poses that get others in between
+-- the text of a body, see w3ModelsLoad in engine/bsp_world.lua. chains: { first, number, steps, round } of the poses that get others in between
 local function finish(key, b, list, chains, width)
     local count, w, h, draw = #b.keys + 1, picture(key, list, width)
     b.between, b.n, b.upper = {}, count, b.upper or {}
@@ -300,6 +301,12 @@ local function player(key)
         stand(b, b.keys[no], b.groups.legs.bones, 0)
         b.pelvisZ[no] = at[b.pelvis][12]
     end
+    local dz = {}                                           -- how far the hips of each pose of the legs are above those of standing or crouching
+    for no = 0, 23 do
+        stand(b, b.keys[no], b.groups.legs.bones, 0)
+        dz[no + 1] = at[b.pelvis][12] - b.pelvisZ[b.keys[no].up == 18 and 1 or 0]
+    end
+    if key ~= 'vip' then LEG_DZ[key == 't' and 0 or 1], HIP_DROP[key == 't' and 0 or 1] = dz, b.pelvisZ[0] + 36 - b.pelvisZ[1] - 18 end
     b.handBones = chain(m, { [b.pelvis] = true, [b.hand] = true })
     return finish(key, b, list, { { 4, 8, 4, true }, { 12, 6, 6, true }, { 18, 6, 6, true }, { 52, 5, 4 }, { 57, 5, 4 } })
 end

@@ -1,4 +1,4 @@
--- Brushes that move and are no doors (@movers in world.txt, W.movers in maps/bsp_world.lua): crates you push (func_pushable), a brush that
+-- Brushes that move and are no doors (W.movers in engine/bsp_world.lua): crates you push (func_pushable), a brush that
 -- turns (func_rotating), a bird on its round (func_tracktrain). The last two follow from the shared clock and need no messages.
 -- A crate slides along with whoever walks into it. Everybody works that out from the bodies he sees, so it answers at once; the host's KM
 -- message (every crate that is not at home: id, how far it is moved, its speed) settles it, five times a second while one moves.

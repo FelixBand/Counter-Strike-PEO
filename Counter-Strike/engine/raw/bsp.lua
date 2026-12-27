@@ -1,4 +1,4 @@
--- (engine/raw) A GoldSrc map (.bsp, version 30): the same tables as the class Bsp of dev-tools/bsp2port.py, with every index counting from 0 as in the file.
+-- (engine/raw) A GoldSrc map (.bsp, version 30): its lumps as tables, with every index counting from 0 as in the file.
 local i32, u16, i16, f32, u8, str = RAW.i32, RAW.u16, RAW.i16, RAW.f32, RAW.u8, RAW.str
 local M, last = {}, nil
 

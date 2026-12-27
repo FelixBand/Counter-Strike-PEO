@@ -56,7 +56,7 @@ function dropBomb(s, silent)
     removeBomb(s)
     bomb.carrier = nil
     bomb.dropped = { x = x, y = y, z = oz, vx = fx * BOMB_TOSS, vy = fy * BOMB_TOSS, vz = 0, ground = false, age = 0 }
-    if me and me.team == 0 and not silent then centerMsg((s.name or '?') .. ' dropped the bomb') end
+    if me and me.team == 0 and not silent then centerMsg(OG.title('Game_bomb_drop', '%s1 dropped the bomb', s.name or '?')) end
 end
 
 function pickupBomb(s)
@@ -64,7 +64,7 @@ function pickupBomb(s)
     setBombCarrier(s.sid)
     bomb.dropped = nil
     if CH then CH.bombPickedUp(s) end
-    if me and me.team == 0 then centerMsg(s == me and 'You picked up the bomb!' or (s.name or '?') .. ' picked up the bomb') end
+    if me and me.team == 0 then centerMsg(s == me and OG.title('Got_bomb', 'You picked up the bomb!') or OG.title('Game_bomb_pickup', '%s1 picked up the bomb', s.name or '?')) end
     if s.isLocal then playCsSound('cstrike/weapons/clipin1') end
 end
 

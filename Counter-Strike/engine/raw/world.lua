@@ -1,6 +1,6 @@
--- (engine/raw) What maps/<map>/world.txt and materials.txt hold, straight from the .bsp and the .nav: collision, bot navigation, spawns, zones, doors,
--- triggers, sounds... The same rows in the same order as write_world and material_rows of dev-tools/bsp2port.py, which explain them.
--- RAW.world(map) gives the sections as tables: maps/bsp_world.lua and GM.section take those, so no text is written and read again.
+-- (engine/raw) A map without its looks, straight from the .bsp and the .nav: collision, bot navigation, spawns, zones, doors, triggers, sounds...
+-- RAW.world(map) gives the sections as tables of rows: engine/bsp_world.lua and GM.section take those. What a map can't say itself goes in
+-- data/<map>/map.txt, if there is one: @gamemode, @weapons and @mode, each with its lines under it.
 local B = RAW.module('bsp')
 local i32, u16, f32, u8, str = RAW.i32, RAW.u16, RAW.f32, RAW.u8, RAW.str
 local floor, ceil, abs, max, min, sqrt, rad, huge = math.floor, math.ceil, math.abs, math.max, math.min, math.sqrt, math.rad, math.huge
@@ -16,7 +16,7 @@ for team, words in pairs({ t = 'info_player_deathmatch info_player_terrorist inf
         other = 'info_player_coop info_player_teamspawn info_ctfspawn info_ctfspawn_team1 info_ctfspawn_team2 info_spawn info_player_spawn' }) do
     for w in pairs(set(words)) do SPAWNS[w] = team end
 end
--- (bomb site A where the map doesn't say it: see bsp2port.py)
+-- (bomb site A where the map doesn't say it)
 local SITE_A = { de_aztec = { -2048, 1056 }, de_dust = { 1952, 608 }, de_inferno = { 288, 2784 }, de_vertigo = { -312, 208 } }
 
 local function whole(v)                                     -- as Python rounds: a half goes to the even side
@@ -264,8 +264,8 @@ local function spawnRows(b)
     return all, proper
 end
 
-local function siteRows(b, areas, old)
-    local signs, list, any = {}, {}, false
+local function siteRows(b, areas)
+    local signs, list = {}, {}
     for _, e in ipairs(b.entities) do
         local letter = e.classname == 'infodecal' and e.origin and match(lower(e.texture or ''), '^{site([ab])$')
         if letter then local x, y = vec(e.origin) signs[#signs + 1] = { string.upper(letter), x, y } end
@@ -297,17 +297,7 @@ local function siteRows(b, areas, old)
                     end
                 end
             end
-            any = any or letter
             list[#list + 1] = { letter, box(b, i) }
-        end
-    end
-    if not any then                                         -- the letters of the converted file
-        for _, r in ipairs(list) do
-            local x, y = (r[2] + r[5]) / 2, (r[3] + r[6]) / 2
-            for _, o in ipairs(old or {}) do
-                local x0, y0, x1, y1 = tonumber(o[2]), tonumber(o[3]), tonumber(o[5]), tonumber(o[6])
-                if x0 and y0 and x1 and y1 and x >= x0 and x <= x1 and y >= y0 and y <= y1 then r[1] = o[1] break end
-            end
         end
     end
     local sites, rest = {}, {}                              -- one box a letter; what is left joins the nearest
@@ -613,9 +603,9 @@ local function logicRows(b, doors, paths)
     return rows
 end
 
--- the lines of a small section of the converted file: what someone wrote there by hand stays (@gamemode, @weapons, @mode, the letters of @sites)
+-- the lines of a section of data/<map>/map.txt
 local function kept(text, name)
-    local _, at = string.find(text, '\n@' .. name .. '%s*\n')
+    local _, at = string.find(text, '\n@' .. name .. '[ \t]*\n')
     local rows = {}
     for line in string.gmatch(at and sub(text, at + 1, (string.find(text, '\n@', at, true) or #text + 1) - 1) or '', '[^\r\n]+') do
         local row = {}
@@ -625,14 +615,9 @@ local function kept(text, name)
     return rows[1] and rows or nil
 end
 
--- without all its textures the converted mesh is drawn (raw/mesh.lua): the rest then comes from the same, converted version of the map
-local function complete(b, map, file)
-    if RAW.complete and RAW.file('maps/' .. map .. '/' .. file) and not RAW.complete(b) then error('a .wad file is missing', 0) end
-end
 local function make(map)
     local b = B.open(map)
     if not b then return end
-    complete(b, map, 'world.txt')
     local world = b.models[0]
     if not world then error('a map without a world', 0) end
     for _, m in pairs(b.models) do
@@ -643,7 +628,8 @@ local function make(map)
     sort(b)
     local ok, areas = pcall(readNav, map)
     if not ok then debugPrint('original files: ' .. map .. '.nav: ' .. tostring(areas)) areas = {} end
-    local old = RAW.exists('maps/' .. map .. '/world.txt') and RAW.file('maps/' .. map .. '/world.txt') or ''
+    local own = 'data/' .. map .. '/map.txt'
+    own = checkFileExists(own) and '\n' .. string.gsub(getTextFromFile(own), '\r', '') .. '\n' or ''
     local s, proper, doors = { hulls = hulls(b), models = b.solid }, nil, {}
     s.water = waterRows(b)
     s.spawns, proper = spawnRows(b)
@@ -666,7 +652,7 @@ local function make(map)
         end
     end
     for _, p in ipairs(points) do s.rescue[#s.rescue + 1] = p end
-    s.sites = siteRows(b, areas, kept(old, 'sites'))
+    s.sites = siteRows(b, areas)
     s.nav, s.navplace = navRows(b, areas)
     s.ladders, s.doors, s.breakables = ladderRows(b, s.nav), doorRows(b), breakableRows(b)
     s.movers, s.paths = moverRows(b)
@@ -678,18 +664,18 @@ local function make(map)
     s.meta = { { w, h, 230 / max(w, h) } }
     local mode = s.sites[1] and 'bomb' or (s.hostages[1] or s.rescue[1]) and 'hostage' or s.vipstart[1] and 'vip' or s.escapezone[1] and 'escape'
         or (proper or s.buyzones[1]) and 'elim' or 'sandbox'
-    s.mode = kept(old, 'mode') or { { mode } }
-    s.gamemode, s.weapons = kept(old, 'gamemode') or mode == 'sandbox' and { { 'sandbox' } } or nil, kept(old, 'weapons')
+    s.mode = kept(own, 'mode') or { { mode } }
+    s.gamemode, s.weapons = kept(own, 'gamemode') or mode == 'sandbox' and { { 'sandbox' } } or nil, kept(own, 'weapons')
     return s
 end
 
 local last, lastMap
-function RAW.world(map)                                     -- nil: take world.txt
+function RAW.world(map)                                     -- nil: there is no such map
     if lastMap ~= map then
         last, lastMap = nil, map
         if RAW.on then
             local ok, s = pcall(make, map)
-            if ok then last = s else debugPrint('original files: no world of ' .. map .. ' (' .. tostring(s) .. '), the converted one is used') end
+            if ok then last = s else debugPrint('original files: no world of ' .. map .. ' (' .. tostring(s) .. ')') end
         end
     end
     return last
@@ -697,36 +683,27 @@ end
 function M.drop() last, lastMap = nil, nil end
 local function there(map) return RAW.find('maps/' .. map .. '.bsp') ~= nil end
 
--- ===== world.txt as a text (for whoever reads the file) =======================================================================
-local ORDER = { 'planes', 'clip', 'nodes', 'models', 'water', 'spawns', 'hostages', 'rescue', 'buyzones', 'vipzone', 'vipstart', 'escapezone', 'sites', 'nav', 'navplace',
-    'ladders', 'doors', 'breakables', 'movers', 'paths', 'usables', 'ambients', 'sprites', 'clear', 'rooms', 'logic', 'meta', 'gamemode', 'weapons', 'mode' }
-local MAY_MISS = set 'vipzone vipstart escapezone movers paths clear'
-RAW.text[#RAW.text + 1] = { '^maps/([^/]+)/world%.txt$', has = there, make = function(map)
-    local s, out = RAW.world(map), {}
-    if not s then error('see above', 0) end
-    local function line(...)
-        local r = { ... }
-        for i, v in ipairs(r) do r[i] = type(v) == 'number' and (v == floor(v) and abs(v) < 1e6 and string.format('%d', v) or string.format('%.6g', v)) or v end
-        out[#out + 1] = table.concat(r, ' ')
+-- ===== the radar (images/maps/<map>/radar.png and radar_hi.png): the overview of the game, or else the floor of the map =========
+local function overview(map, b, k)                          -- the commands that draw overviews/<map>.bmp at k pixels per unit
+    local info, path = RAW.find('overviews/' .. map .. '.txt'), RAW.find('overviews/' .. map .. '.bmp')
+    if not info or not path then return end
+    info = RAW.read(info)
+    local zoom, ox, oy = tonumber(match(info, '%f[%a]ZOOM%s+(%S+)')), match(info, '%f[%a]ORIGIN%s+(%S+)%s+(%S+)')
+    ox, oy = tonumber(ox), tonumber(oy)
+    local d = RAW.read(path, 0, 54)
+    local at, w, h = i32(d, 10), i32(d, 18), i32(d, 22)
+    if not (zoom and zoom > 0 and ox and oy and sub(d, 1, 2) == 'BM' and u16(d, 28) == 8 and i32(d, 30) == 0 and w > 0 and w % 4 == 0 and h > 0 and at >= 1078) then return end
+    local colours, pal = {}, RAW.read(path, at - 1024, 1024)
+    for i = 0, 1023, 4 do
+        local blue, green, red = u8(pal, i), u8(pal, i + 1), u8(pal, i + 2)
+        colours[i + 1], colours[i + 2], colours[i + 3], colours[i + 4] = red, green, blue, green == 255 and red == 0 and blue == 0 and 0 or 255      -- (pure green: nothing there)
     end
-    for _, name in ipairs(ORDER) do
-        local rows, h = s[name], s.hulls
-        if name == 'planes' then
-            line('@planes')
-            for i = 0, h.planes - 1 do line(h[1][i], h[2][i], h[3][i], h[4][i]) end
-        elseif name == 'clip' or name == 'nodes' then
-            local t = name == 'clip' and h[5] or h[6]
-            line('@' .. name)
-            for i = 0, (name == 'clip' and h.clips or h.nodes) - 1 do line(t.p[i], t.a[i], t.b[i]) end
-        elseif rows and (rows[1] or not MAY_MISS[name]) then
-            line('@' .. name)
-            for _, r in ipairs(rows) do line(unpack(r)) end
-        end
-    end
-    return table.concat(out, '\n') .. '\n'
-end }
-
--- ===== the radar of a map that came without one (images/maps/<map>/radar.png and radar_hi.png) ==================================
+    -- 8192 / zoom units fit across it. Its rows go from the bottom up. The top is the north (+y) with ROTATED 1, else the east (+x)
+    local u = 8192 / zoom / w
+    local s, x, y = k * u, k * (b.ox + ox), k * (b.oy - oy)
+    local m = match(info, '%f[%a]ROTATED%s+1') and { s, 0, 0, -s, x - s * w / 2, y + s * h / 2 } or { 0, s, s, 0, x - s * h / 2, y - s * w / 2 }
+    return { { 'indexed', 'map', path, at, w, h, RAW.encode(colours, 1024) }, { 'draw', 'map', unpack(m) } }
+end
 local function floorCells(b)                                -- no nav: the highest floor in every 32 x 32 units, seen from above; runs of one height are one row
     local CELL, top, budget = 32, {}, 2e6
     local m = b.models[0]
@@ -782,12 +759,17 @@ local function floorCells(b)                                -- no nav: the highe
     return out
 end
 RAW.image[#RAW.image + 1] = { '^maps/([^/]+)/radar(_?h?i?)$', has = function(map, big)
-    return (big == '' or big == '_hi') and there(map) and not RAW.exists('images/maps/' .. map .. '/radar' .. big .. '.png')
+    return (big == '' or big == '_hi') and there(map)
 end, make = function(map, big)
     local s, b = RAW.world(map), B.open(map)
     if not s then return end
-    if not s.areas[1] then s.areas, s.cells = floorCells(b), true end
     local w, h, scale = unpack(s.meta[1])
+    local seen = overview(map, b, scale * (big == '' and 1 or 4))
+    if seen then
+        local f = big == '' and 1 or 4
+        return RAW.picture('maps/' .. map .. '/radar' .. big, floor(w * scale + 0.5) * f, floor(h * scale + 0.5) * f, seen)
+    end
+    if not s.areas[1] then s.areas, s.cells = floorCells(b), true end
     local k, zs, list = scale * (big == '' and 1 or 4), {}, {}
     for i, a in ipairs(s.areas) do list[i], zs[i] = a, a.z0 end
     table.sort(zs)
@@ -806,19 +788,24 @@ end, make = function(map, big)
 end }
 
 -- ===== materials.txt: the faces that are not concrete =========================================================================
+local WORDS = { { 'V', 'duct vent' }, { 'G', 'grate grill flrgrt' }, { 'Y', 'glass window' }, { 'P', 'comp monitor' }, { 'N', 'snow' },
+    { 'M', 'metal steel iron galv pipe fence chain ladder rail truck tank barrel locker' }, { 'W', 'wood plank crate crt door_w' }, { 'T', 'tile lino' },
+    { 'D', 'dirt mud gravel grass' } }
+local function guess(name)                                  -- without sound/materials.txt: what the texture is called
+    for _, w in ipairs(WORDS) do for word in string.gmatch(w[2], '%S+') do if string.find(name, word, 1, true) then return w[1] end end end
+end
 local function letters()                                    -- texture (its first 12 characters) -> letter, of the game's sound/materials.txt
     local path, t = RAW.find('sound/materials.txt'), {}
-    for line in string.gmatch(path and RAW.read(path) or '', '[^\r\n]+') do
+    if not path then return setmetatable(t, { __index = function(_, name) return guess(name) end }) end
+    for line in string.gmatch(RAW.read(path), '[^\r\n]+') do
         local letter, name = match(gsub(line, '//.*', ''), '^%s*(%a)%s+(%S+)')
         name = name and sub(lower(name), 1, 12)
         if name and not t[name] then t[name] = string.upper(letter) end
     end
-    return path and t
+    return t
 end
 RAW.text[#RAW.text + 1] = { '^maps/([^/]+)/materials%.txt$', has = there, make = function(map)
     local b, list = B.open(map), letters()
-    if not list then return end                             -- (the converter guesses from the names then)
-    complete(b, map, 'materials.txt')
     local world = b.models[0]
     local mats, rows, seen = {}, {}, {}
     for i, t in pairs(b.textures) do

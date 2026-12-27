@@ -1,27 +1,17 @@
 -- (engine/gamemode split) shared-state module: its top-level names are real globals, loaded by scripts/counter-strike.lua.
 local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
 
--- GoldSrc ambient_generic emitters. The map converter writes @ambients rows; only loop-point WAVs are played.
+-- GoldSrc ambient_generic emitters (@ambients of the map); only sounds that loop are played.
 AMB = { started = false }
 function AMB.start()
     if AMB.started then return end
-    if not BSP or BSP.ambientsPresent ~= true then
-        debugPrint('ambient sounds: missing @ambients section; run python3 dev-tools/bake_ambients.py')
-        AMB.started = true
-        return
-    end
-    if type(BSP.ambients) ~= 'table' or #BSP.ambients == 0 then
+    if not BSP or #BSP.ambients == 0 then
         debugPrint('ambient sounds: no ambient_generic emitters in this map')
         AMB.started = true
         return
     end
-    local file = 'sounds/cstrike/loops.txt'
-    if not checkFileExists(file) then
-        debugPrint('ambient sounds: missing ' .. file .. '; run dev-tools/bake_sounds.py')
-        return
-    end
-    local loops = {}
-    for line in string.gmatch(getTextFromFile(file), '[^\r\n]+') do
+    local loops, file = {}, 'sounds/cstrike/loops.txt'      -- the .ogg files that loop; a .wav says it itself
+    for line in string.gmatch(checkFileExists(file) and getTextFromFile(file) or '', '[^\r\n]+') do
         line = string.lower(string.gsub(line, '^%s*(.-)%s*$', '%1'))
         if line ~= '' then loops[line] = true end
     end
@@ -38,8 +28,8 @@ function AMB.start()
         wav = string.gsub(wav, '^/', '')
         wav = string.gsub(wav, '%.wav$', '')
         local lower = string.lower(wav)
-        -- (a wav that is not in the list, of a map that was dropped in: its original says whether it loops)
-        local loop = loops[lower] or RAW.get('sound', 'cstrike/' .. wav) and RAW.loops['cstrike/' .. wav]
+        local loop
+        if RAW.get('sound', 'cstrike/' .. wav) then loop = RAW.loops['cstrike/' .. wav] else loop = loops[lower] end
         if wav ~= '' and loop and health > 0 and flags % 32 < 16 then
             local path = 'cstrike/' .. wav
             if not checkFileExists('sounds/' .. path .. '.ogg') then path = 'cstrike/' .. lower end
@@ -79,21 +69,20 @@ function AMB.start()
     end
     AMB.started = true
     debugPrint('ambient sounds: ' .. n .. ' emitters (' .. skipped .. ' skipped) from ' .. #BSP.ambients)
-    if n == 0 then debugPrint('ambient sounds: no matching loop assets; re-run dev-tools/bake_sounds.py on cstrike/sound') end
 end
 
 function loadMap()
     local name = _G.songPath
     if type(resetAmbientEmitters) == 'function' then resetAmbientEmitters() end
     AMB.started = false
-    if type(name) ~= 'string' or not checkFileExists('maps/' .. name .. '/world.txt') then return end
-    local chunk, err = loadstring(getTextFromFile('maps/bsp_world.lua'), 'bsp_world')
+    if type(name) ~= 'string' or not RAW.find('maps/' .. name .. '.bsp') then return end
+    local chunk, err = loadstring(getTextFromFile('engine/bsp_world.lua'), 'bsp_world')
     if not chunk then debugPrint(tostring(err)) return end
     BSP = chunk({ PHYS = PHYS, map = name })
     if BSP then
         BSP.sound = WTR.sound
         local have = {}
-        BSP.playAt = function(path, x, y, dist, volume, pitch)         -- break debris sounds (dev-tools/bake_gibs.py imports them)
+        BSP.playAt = function(path, x, y, dist, volume, pitch)         -- break debris sounds
             if have[path] == nil then have[path] = checkFileExists('sounds/' .. path .. '.ogg') and true or false end
             if have[path] then playAt(path, x, y, dist, volume, pitch) end
         end

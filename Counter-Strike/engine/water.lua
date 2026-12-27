@@ -1,6 +1,5 @@
--- (engine) water: sounds, drowning. The movement itself is in maps/bsp_world.lua (from pm_shared.c). Loaded by scripts/counter-strike.lua.
--- The player sounds need pl_wade1-4, pl_swim1-4 and pl_slosh1-4 in sounds/cstrike/player (dev-tools/bake_assets.py converts them from
--- your cstrike/sound/player); without them the water is silent.
+-- (engine) water: sounds, drowning. The movement itself is in engine/bsp_world.lua (from pm_shared.c). Loaded by scripts/counter-strike.lua.
+-- The player sounds are pl_wade, pl_swim and pl_slosh 1-4 of sound/player; without them the water is silent.
 local floor, min = floor, min
 
 WTR = { have = {}, AIRTIME = 12 }

@@ -1,7 +1,7 @@
 -- assassination maps (as_): one CT is the VIP. He has to reach a safety zone (@vipzone); who he is comes from the host (VP message)
 local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
 
-VIP = { zones = BSP and BSP.vipZones or {}, last = {}, NO_BUY = 'You are the VIP: you cannot buy anything.' }
+VIP = { zones = BSP and BSP.vipZones or {}, last = {}, NO_BUY = OG.title('VIP_cant_buy', 'You are the VIP: you cannot buy anything.') }
 local SPEED = 227
 GM.on('mapLoaded', function() VIP.zones = BSP and BSP.vipZones or {} end)
 

@@ -220,7 +220,7 @@ function handleNet(sid, body)
                 local vx = tonumber(v[6])                                -- flying when the thrower sent the velocity
                 bomb.dropped = { x = tonumber(v[2]) or who.x, y = tonumber(v[3]) or who.y, z = tonumber(v[4]) or who.jumpZ,
                     vx = vx or 0, vy = tonumber(v[7]) or 0, vz = tonumber(v[8]) or 0, ground = vx == nil, age = 0 }
-                if me and me.team == 0 then centerMsg((who.name or '?') .. ' dropped the bomb') end
+                if me and me.team == 0 then centerMsg(OG.title('Game_bomb_drop', '%s1 dropped the bomb', who.name or '?')) end
             end
         elseif v[1] == 'C' and sid == authoritySid() and not bomb.planted then      -- the host's view, repeated every 2 s
             local c = v[2]

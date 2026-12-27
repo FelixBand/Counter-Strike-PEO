@@ -1,6 +1,6 @@
 -- This is a Counter-Strike clone made in Psych Online as a cool experiment as to what Psych Online can do.
 -- Silent 4 minute "song" = lobby + shared clock; everything FNF is hidden. The world (BSP map, soldiers, weapons) is drawn by the
--- Away3D view of maps/bsp_world.lua; the models are baked from the GoldSrc ones (dev-tools/README.md).
+-- Away3D view of engine/bsp_world.lua, out of the files of the game itself: the folders cstrike and valve next to this one (engine/raw.lua).
 --   BF side = Counter-Terrorists (blue), Opponent side = Terrorists (orange). Alone in a room you get bots.
 --
 -- Units: 1 tile = 40 px = 40 GoldSrc units, so speeds, ranges and heights below are the real CS numbers.
@@ -29,7 +29,6 @@ local MODULES = {
     'engine/original',
     'engine/gamemode',
     'engine/weapons',
-    'engine/generated',
     'engine/state',
     'engine/helpers',
     'engine/players',

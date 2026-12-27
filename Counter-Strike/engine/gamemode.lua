@@ -12,7 +12,7 @@
 --     function H.afterMe(dt) ... end
 --
 -- and the engine calls them with GM.call('afterMe', dt) at the matching place of the frame. A hook the gamemode does not have is
--- skipped. See HOOKS below for the list. A map picks its gamemode with a section "@gamemode" followed by the id in world.txt
+-- skipped. See HOOKS below for the list. A map picks its gamemode with a section "@gamemode" followed by the id in data/<map>/map.txt (see engine/raw/world.lua)
 -- (the default is counter-strike); any mod in the global mods can bring a gamemodes/<id>/ folder.
 --
 -- HOOKS (all optional)
@@ -60,8 +60,16 @@ local function dropExtras()
     end
 end
 
+local SETUP = { createRadar = true, createHud = true }       -- run once: a listener that fails must not take the rest of the screen with it
 function GM.call(name, ...)
     local list = GM.extra[name]
+    if SETUP[name] then
+        for _, fn in ipairs(list or {}) do
+            local ok, err = pcall(fn, ...)
+            if not ok then debugPrint(name .. ': ' .. tostring(err)) end
+        end
+        list = nil
+    end
     if list then for i = 1, #list do if list[i](...) == true then return true end end end
     local cur = GM.cur
     local fn = cur and cur[name]
@@ -88,42 +96,10 @@ end
 
 local DEFAULT = 'counter-strike'
 
--- maps/<song>/world.txt is read once: "@name" starts a section, its lines follow until the next "@"
-local worldText
-local function readWorld()
-    if worldText ~= nil then return worldText end
-    worldText = false
-    local name = _G.songPath
-    if type(name) == 'string' and checkFileExists('maps/' .. name .. '/world.txt') then
-        local text = getTextFromFile('maps/' .. name .. '/world.txt')
-        if type(text) == 'string' then worldText = text end
-    end
-    return worldText
-end
-
--- the lines of one section ({} when the map has none); only meant for the small ones (@gamemode, @weapons)
-local sections = {}                                         -- (a gamemode switched in play asks again: the original map is not read twice)
+-- the rows of a small section of the map, as lines ({} when it has none)
 function GM.section(name)
-    if sections[name] then return sections[name] end
-    local text, out = nil, {}
-    local world = type(_G.songPath) == 'string' and RAW.world(_G.songPath)
-    if world then
-        for i, row in ipairs(world[name] or {}) do out[i] = table.concat(row, ' ') end
-        sections[name] = out
-        return out
-    end
-    text = readWorld()
-    if not text then return out end
-    local at = string.find(text, '\n@' .. name, 1, true)
-    if not at then return out end
-    local from = string.find(text, '\n', at + 1, true)
-    while from do
-        local to = string.find(text, '\n', from + 1, true) or (#text + 1)
-        local line = string.gsub(string.sub(text, from + 1, to - 1), '%s+$', '')
-        if string.sub(line, 1, 1) == '@' then break end
-        if line ~= '' then out[#out + 1] = line end
-        from = to <= #text and to or nil
-    end
+    local world, out = type(_G.songPath) == 'string' and RAW.world(_G.songPath), {}
+    for i, row in ipairs(world and world[name] or {}) do out[i] = table.concat(row, ' ') end
     return out
 end
 

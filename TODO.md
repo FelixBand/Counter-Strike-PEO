@@ -1,12 +1,7 @@
 # Todo
 
-Things that are still missing or not true to the original. The first two lists were left out on purpose: they are big, or they could
-cost frames. References: CSSDK and ReGameDLL_CS (s1lentq) for the game rules, xash3d-fwgs for the engine. CSSDK and xash3d are GPL v3: read them
-for behaviour and numbers, do not paste their code into this mod.
-
-## Needs new data first (converter or baked assets)
-
-- **Tactical shield for Terrorists** (they may pick one up in the original): only the Counter-Terrorist upper bodies with it are baked.
+Things that are still missing or not true to the original. References: CSSDK and ReGameDLL_CS (s1lentq) for the game rules, xash3d-fwgs for the
+engine. CSSDK and xash3d are GPL v3: read them for behaviour and numbers, do not paste their code into this mod.
 
 ## Could cost frames: measure before and after
 
@@ -14,6 +9,8 @@ for behaviour and numbers, do not paste their code into this mod.
 
 ## Rules and features
 
+- **Tactical shield for Terrorists** (they may pick one up in the original): only the Counter-Terrorists' upper bodies with it are made
+  (`engine/raw/players.lua`).
 - VIP rounds: the bots who guard the VIP lose nearly every round on as_oilrig (2 wins in 25). as_oilrig also misses the helicopter above its safety zone.
 - Bots rarely plant the bomb (2 plants in 14 rounds), and the team that wins the first round keeps its rifles and often wins the rest.
 - Bots get stuck on cs_militia now and then, at a fence nobody can see (about 5 % of the time).
@@ -28,10 +25,10 @@ for behaviour and numbers, do not paste their code into this mod.
 
 ## The original files (`cstrike/`, `valve/`, see `engine/raw/`)
 
-- Still converted, also with the folders there: `hud.png`, `scope.png`, the round glows, `cliprelease1` and nine stereo sounds.
+- `sounds/cstrike/` holds the sounds as `.ogg`, for a `cstrike` and `valve` without their `sound` folder. With those folders in the repository it can go.
 - Skies are read from `.tga` only, not from the `.bmp` files next to them.
 - A map without a `.nav` file has no bots: they could learn the map by walking around in it, as the original bots do.
-- Light on ordinary walls stops at full brightness, so very bright spots lose some of their colour (in converted maps too).
+- Light on ordinary walls stops at full brightness, so very bright spots lose some of their colour.
 - Try it on a phone (is the folder readable there, how long does a map take?) and with player models from the internet.
 
 ## Mobile controls

@@ -9,7 +9,7 @@ local cpu = (type(os) == 'table' and os.clock) or nil
 cvar('r_profile', 0, { own = true, min = 0, max = 1, help = 'every 2 s, print which calls into the Haxe side take the frame time (to find what makes it slow)' })
 
 local WATCH = {
-    -- the 3D view (maps/bsp_world.lua)
+    -- the 3D view (engine/bsp_world.lua)
     'w3Body', 'w3BodyHide', 'w3Quad', 'w3Hide', 'w3Smoke', 'w3SmokeDraw', 'w3Camera', 'w3VM', 'w3VMHide', 'w3Door', 'w3Show', 'w3Gibs',
     'w3Prop', 'w3PropHide', 'w3DropWeapon', 'w3DropWeaponHide', 'w3Near', 'w3Invalidate', 'w3Exposure', 'w3Lightmap', 'w3Sky', 'w3SkyBoxShow',
     -- the effects (engine/fx.lua)

@@ -1,4 +1,4 @@
--- (engine/raw) A GoldSrc studio model (.mdl, IDST version 10): the class Mdl of dev-tools/goldsrc_mdl.py. Lists count from 1; bone and texture NUMBERS stay as in the file (from 0).
+-- (engine/raw) A GoldSrc studio model (.mdl, IDST version 10). Lists count from 1; bone and texture NUMBERS stay as in the file (from 0).
 local i32, i16, u16, f32, u8, str = RAW.i32, RAW.i16, RAW.u16, RAW.f32, RAW.u8, RAW.str
 local floor, sin, cos, acos, sqrt, abs, min, max = math.floor, math.sin, math.cos, math.acos, math.sqrt, math.abs, math.min, math.max
 local M = {}

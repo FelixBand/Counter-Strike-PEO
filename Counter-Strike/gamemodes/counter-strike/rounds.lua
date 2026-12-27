@@ -159,13 +159,10 @@ end
 
 function botName(sid, team)                          -- a common name from BotProfile.db (the same on every client, no two bots alike)
     local n = tonumber(sid:match('(%d+)$'))
-    local real = OG.profiles()                           -- (the file itself; the baked copy of it when the folder is not there)
-    local list = type(_G.CHATTER_DB) == 'table' and CHATTER_DB.profiles
+    local real = OG.profiles()
     local name
     if n and real and #real > 0 then
         name = real[((n * 53) % #real) + 1].name
-    elseif n and list and #list > 0 then
-        name = list[((n * 53) % #list) + 1][1]
     else
         name = (team == 1 and 'CT BOT ' or 'T BOT ') .. (sid:match('(%d+)$') or sid)
     end

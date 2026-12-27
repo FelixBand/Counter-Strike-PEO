@@ -1,7 +1,4 @@
 .DS_Store
-dev-tools/cstrike
 __pycache__
-dist
-build
 update.sh
 Counter-Strike/weeks/cstrike-maps.json

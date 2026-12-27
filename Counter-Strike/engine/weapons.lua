@@ -4,7 +4,7 @@ local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, 
 -- ===== weapons are data =====================================================================================================
 -- `weapons` is a list: the position in it is the weapon's id (sent over the network, so every player needs the same list in the
 -- same order). The gamemode defines its own weapons (gamemodes/counter-strike/weapons.lua) and calls Weapons.adopt(weapons); a map
--- can add more with a "@weapons" section in world.txt (one path per line, e.g. weapons/ak_rapid), each file returning one weapon
+-- can add more with a "@weapons" section in data/<map>/map.txt (one path per line, e.g. weapons/ak_rapid), each file returning one weapon
 -- table or a list of them:
 --
 --     return { key = 'ak_rapid', name = 'AK-47 Rapid', base = 'ak47', cycle = 0.05, damage = 24, price = 3000, buy = 'Rifles' }

@@ -1,6 +1,6 @@
--- (engine/raw) The pictures of the sprites (.spr), of decals.wad and the empty shells: bake_sprites.py, bake_effects.py, bake_muzzle of bake_assets.py
--- and the 1.6 half of bake_hud.py. A piece the originals don't have (a player with only one of the two folders) is cut out of the converted picture.
--- Not from the originals: the round glows, the sparks and the speck of effects.png, the Source look and the radar marks of hud.png, scope.png (drawn by dev-tools).
+-- (engine/raw) The pictures of the sprites (.spr), of decals.wad, the empty shells, the scope and the HUD of 1.6.
+-- Drawn here, because the game lights walls with them and has no picture for it: the round glows, the sparks and the speck of `effects`.
+-- images/hud_source.png (dev-tools/hud_source.py) is the look of Counter-Strike: Source, the other half of the HUD sheet.
 local i32, i16, byte, floor, max, min = RAW.i32, RAW.i16, string.byte, math.floor, math.max, math.min
 local M, FX = {}, 'cstrike/generated/fx/'
 
@@ -14,7 +14,7 @@ end
 local function find(name)
     local path = RAW.find('sprites/' .. name .. '.spr')
     if path then return path end
-    for dir in pairs(RAW.list('sprites')) do                -- (a map can keep its own in a folder: the name in world.txt has lost it)
+    for dir in pairs(RAW.list('sprites')) do                -- (a map can keep its own in a folder: the name in BSP.sprites has lost it)
         path = not string.find(dir, '.', 1, true) and RAW.find('sprites/' .. dir .. '/' .. name .. '.spr')
         if path then return path end
     end
@@ -52,7 +52,7 @@ local function open(name)                                   -- { path, format, t
     return s
 end
 
--- 256 x r g b a for the game. how(r, g, b, a) may change a colour, which comes as the format of the sprite says (see bake_sprites.py)
+-- 256 x r g b a for the game. how(r, g, b, a) may change a colour, which comes as the format of the sprite says
 local ADDITIVE, INDEXALPHA, ALPHATEST = 1, 2, 3
 local function palette(s, how)
     local t, c, last = {}, s.colours, (s.count - 1) * 3
@@ -106,34 +106,18 @@ end
 local function power(n) local p = 1 while p < n do p = p * 2 end return p end
 
 -- ===== sprites.png and map_sprites.png ======================================================================================
-local function converted(name)                              -- the sprites of a converted atlas: name -> { mode, type, frames }
-    local out, now = {}, nil
-    for line in string.gmatch(RAW.file('models/fx/' .. name .. '.txt') or '', '[^\r\n]+') do
-        local n, mode, _, _, _, kind = string.match(line, '^(%S+) (%d+) (%d+) (%d+) (%d+) (%d+)$')
-        local x, y, w, h = string.match(line, '^(%d+) (%d+) (%d+) (%d+)$')
-        if n then now = { mode = mode, type = kind, frames = {} } out[n] = now out[#out + 1] = n
-        elseif now and x then now.frames[#now.frames + 1] = { w = tonumber(w), h = tonumber(h), slot = 'old', x = tonumber(x), y = tonumber(y) } end
-    end
-    return out
-end
-local function atlas(name, names, opaque)
-    local old, items, cells, cmds, late = converted(name), {}, {}, {}, false
-    for _, n in ipairs(names or old) do
-        local s, item = open(n), old[n]
+local function atlas(name, names, opaque)                   -- a sprite that is not there is left out
+    local items, cells, cmds = {}, {}, {}
+    for _, n in ipairs(names) do
+        local s = open(n)
         if s then
             local colours = palette(s, opaque and s.format == ADDITIVE and function(r, g, b) return r, g, b, 255 end)
-            item = { mode = s.format == ADDITIVE and 1 or 0, type = s.type }
-            item.frames = load(cmds, s.frames, colours)
-        end
-        if item then
-            late = late or not s
-            item.name = n
+            local item = { name = n, mode = s.format == ADDITIVE and 1 or 0, type = s.type, frames = load(cmds, s.frames, colours) }
             items[#items + 1] = item
             for i, p in ipairs(item.frames) do cells[#cells + 1] = { p.h, p.w, #items, i, p } end
         end
     end
     if #items == 0 then error('no sprites', 0) end
-    if late then table.insert(cmds, 1, { 'file', 'old', FX .. name }) end
     table.sort(cells, function(a, b)                        -- shelves, the tallest first
         for k = 1, 4 do if a[k] ~= b[k] then return a[k] > b[k] end end
         return false
@@ -165,10 +149,10 @@ local function atlas(name, names, opaque)
     RAW.picture(FX .. name, side, tall, cmds)
     return table.concat(lines, '\n') .. '\n'
 end
-local function onMap()                                      -- the sprites of this map, or nil: the converted list
-    if not (BSP and BSP.sprites) then return end
+local SPRITES = { 'zerogxplode', 'fexplo', 'steam1', 'glow01', 'gas_puff_01', 'black_smoke1', 'black_smoke2', 'black_smoke3' }
+local function onMap()                                      -- the sprites of this map
     local names, seen = {}, {}
-    for _, r in ipairs(BSP.sprites) do
+    for _, r in ipairs(BSP and BSP.sprites or {}) do
         if not seen[r[4]] then seen[r[4]] = true names[#names + 1] = r[4] end
     end
     table.sort(names)
@@ -219,25 +203,51 @@ local function shrink(f, alpha)                             -- the opacity of a 
     return out
 end
 
-local function effects()
-    local cmds, order, tiles, old, shellOf = { { 'file', 'old', FX .. 'effects' } }, {}, {}, {}, {}
-    local shell, oldW, oldH
-    for line in string.gmatch(RAW.file('models/fx/effects.txt'), '[^\r\n]+') do
-        local n, x, y, w, h = string.match(line, '^(%a[%w_]*) (%d+) (%d+) (%d+) (%d+)$')
-        if n then
-            old[#old + 1] = n
-            old[n] = { slot = 'old', x = tonumber(x), y = tonumber(y), w = tonumber(w), h = tonumber(h) }
-        elseif shell then shellOf[shell], shell = line, nil
-        elseif not oldW then oldW, oldH = string.match(line, '(%d+) (%d+)')
-        else shell = string.match(line, '^shell (%a+)$') end
+-- 24 glows of 32 x 32 (a dynamic light loses brightness in a straight line; it fades by taking another tile), four sparks (a streak that cools
+-- down) of 32 x 8 on top of each other, the speck of 4 x 4 and an empty tile under it
+local GLOWS = { { 'white', 255, 255, 255 }, { 'muzzle', 255, 214, 150 }, { 'fire', 255, 176, 70 } }
+local SPARKS = { { 255, 250, 214 }, { 255, 224, 130 }, { 255, 170, 60 }, { 190, 88, 24 } }
+local function drawn(cmds, tile)
+    local t, n = {}, 0
+    local function pixel(r, g, b, a) t[n + 1], t[n + 2], t[n + 3], t[n + 4] = floor(r), floor(g), floor(b), floor(a) n = n + 4 end
+    for y = 0, 31 do
+        for _, c in ipairs(GLOWS) do
+            for k = 1, 8 do
+                for x = 0, 31 do
+                    local dx, dy = (x + 0.5) / 16 - 1, (y + 0.5) / 16 - 1
+                    local v = max(1 - math.sqrt(dx * dx + dy * dy), 0) * k / 8
+                    pixel(c[2] * v, c[3] * v, c[4] * v, 255)
+                end
+            end
+        end
+        local c, across = SPARKS[floor(y / 8) + 1], math.abs((y % 8 + 0.5) / 4 - 1)
+        for x = 0, 31 do
+            local along = (x + 0.5) / 32
+            pixel(c[1], c[2], c[3], 255 * min(max(1.25 - across * (1.4 + 2 * (1 - along)), 0), 1) * min(along * 1.6, 1))
+        end
+        for _ = 1, 4 do pixel(60, 56, 50, y < 4 and 200 or 0) end
     end
+    cmds[#cmds + 1] = { 'pixels', 'drawn', 804, 32, 4, RAW.encode(t, n) }
+    for i, c in ipairs(GLOWS) do
+        for k = 1, 8 do tile(c[1] .. k, { slot = 'drawn', x = (i * 8 + k - 9) * 32, y = 0, w = 32, h = 32 }) end
+    end
+    for k = 1, 4 do tile('spark' .. k, { slot = 'drawn', x = 768, y = k * 8 - 8, w = 32, h = 8 }) end
+    tile('speck', { slot = 'drawn', x = 800, y = 0, w = 4, h = 4 })
+end
+
+local function effects()
+    local cmds, order, tiles = {}, {}, {}
     local function tile(name, p)
         if tiles[name] == nil then order[#order + 1] = name end
         tiles[name] = p
     end
-    local function rest(pattern)                            -- what the originals did not give
-        for _, n in ipairs(old) do if string.match(n, pattern) and not tiles[n] then tile(n, old[n]) end end
+    local function need(name, count)                        -- what the files do not have is not seen
+        for i = 1, count or 1 do
+            local n = count and name .. i or name
+            if not tiles[n] then tile(n, { slot = 'drawn', x = 800, y = 8, w = 4, h = 4 }) end
+        end
     end
+    drawn(cmds, tile)
     local wad = own('decals.wad')
     if wad then                                             -- a decal has one colour, the last of its palette; the index of a pixel is how opaque it is
         local d = RAW.read(wad, 0, 12)
@@ -263,8 +273,7 @@ local function effects()
             for i, p in ipairs(load(cmds, found[c[1]], ramp)) do tile(found[c[1]][i].name, p) end
         end
     end
-    for n in string.gmatch(DECALS, '%S+') do rest('^' .. n .. '$') end
-    for _, n in ipairs({ 'white', 'muzzle', 'fire' }) do rest('^' .. n .. '%d+$') end
+    for n in string.gmatch(DECALS, '%S+') do need(n) end
     local sheet, x = {}, 0                                  -- the puffs of a wall that is hit: smaller, of one colour each
     for _, p in ipairs(PUFFS) do
         local s = open(p[2])
@@ -281,7 +290,7 @@ local function effects()
                 x = x + 36
             end
         end
-        rest('^' .. p[1] .. '%d+$')
+        need(p[1], 10)
     end
     if x > 0 then
         local t, n = {}, 0
@@ -296,7 +305,7 @@ local function effects()
         end
         cmds[#cmds + 1] = { 'pixels', 'puffs', x, 36, 4, RAW.encode(t, n) }
     end
-    for _, b in ipairs({ { 'spray', 'bloodspray', 2 }, { 'blot', 'blood', 3 } }) do
+    for _, b in ipairs({ { 'spray', 'bloodspray', 2, 5 }, { 'blot', 'blood', 3, 3 } }) do
         local s = open(b[2])
         if s then
             local colours = palette(s, function(r, g, bl, a)
@@ -307,10 +316,8 @@ local function effects()
             for i = 1, #s.frames, b[3] do frames[#frames + 1] = s.frames[i] end
             for i, p in ipairs(load(cmds, frames, colours)) do tile(b[1] .. i, p) end
         end
-        rest('^' .. b[1] .. '%d+$')
+        need(b[1], b[4])
     end
-    rest('^spark%d+$')
-    rest('^speck$')
 
     local shells = {}
     for _, name in ipairs(SHELLS) do
@@ -336,15 +343,6 @@ local function effects()
                     corners[#corners + 1] = { skin, v[k] - mid[0], v[k + 2] - mid[2], v[k + 1] - mid[1], mesh[i + 2], mesh[i + 3] }
                 end
             end
-        elseif shellOf[name[1]] then                        -- the converted one: its skin is the part of the picture that its corners use
-            local f, u0, v0, u1, v1 = {}, math.huge, math.huge, 0, 0
-            for w in string.gmatch(shellOf[name[1]], '%S+') do f[#f + 1] = tonumber(w) end
-            for i = 4, #f, 5 do
-                f[i], f[i + 1] = f[i] * oldW, f[i + 1] * oldH
-                u0, v0, u1, v1 = min(u0, floor(f[i])), min(v0, floor(f[i + 1])), max(u1, math.ceil(f[i])), max(v1, math.ceil(f[i + 1]))
-            end
-            tile('skin_' .. name[1], { slot = 'old', x = u0, y = v0, w = u1 - u0, h = v1 - v0 })
-            for i = 1, #f, 5 do corners[#corners + 1] = { 'skin_' .. name[1], f[i], f[i + 1], f[i + 2], f[i + 3] - u0, f[i + 4] - v0 } end
         end
         if #corners > 0 then shells[#shells + 1] = { name[1], corners } end
     end
@@ -380,16 +378,15 @@ local function effects()
     return table.concat(lines, '\n') .. '\n'
 end
 
--- a text and its picture belong together: whichever is asked for first makes both, and when one fails both are the converted ones
+-- a text and its picture belong together: whichever is asked for first makes both
 local function pair(name, has, make)
     RAW.text[#RAW.text + 1] = { '^models/fx/' .. name .. '%.txt$', has = has, make = make }
     RAW.image[#RAW.image + 1] = { '^' .. FX .. name .. '$', has = has, make = function() return RAW.get('text', 'models/fx/' .. name .. '.txt') and true end }
 end
-pair('sprites', function() return find('black_smoke1') or find('zerogxplode') end, function() return atlas('sprites') end)
-pair('map_sprites', function()
-    for _, n in ipairs(onMap() or converted('map_sprites')) do if find(n) then return true end end
-end, function() return atlas('map_sprites', onMap(), true) end)
-pair('effects', function() return own('decals.wad') or find('blood') end, effects)
+local function any(names) for _, n in ipairs(names) do if find(n) then return true end end end
+pair('sprites', function() return any(SPRITES) end, function() return atlas('sprites', SPRITES) end)
+pair('map_sprites', function() return any(onMap()) end, function() return atlas('map_sprites', onMap(), true) end)
+pair('effects', function() return true end, effects)
 
 -- ===== the pictures of the HUD ===============================================================================================
 local function image(name, has, make) RAW.image[#RAW.image + 1] = { '^' .. FX .. name .. '$', has = has, make = make } end
@@ -424,35 +421,78 @@ local function rects(file)                                  -- hud.txt / weapon_
     end
     return out
 end
--- The sheet stays the converted one; the pictures of 1.6 in it are drawn over by those of the originals. Only for who has the look of 1.6
--- (cl_hud 0): the other half of the sheet is the look of Source.
--- shortcut: a picture that has another size in this hud.txt stays the converted one; hud.xml has to be made too when that is wanted
-image('hud', function() return CV and CV.cl_hud == 0 and own('sprites/hud.txt') end, function()
-    local cmds, hud, guns, sheets = { { 'file', 'old', FX .. 'hud' }, { 'copy', 'old', 0, 0 } }, rects('hud'), {}, {}
-    local xml, tall = RAW.file('images/' .. FX .. 'hud.xml'), 0
-    for name, x, y, w, h in string.gmatch(xml, 'name="([^"]+)" x="(%d+)" y="(%d+)" width="(%d+)" height="(%d+)"') do
-        x, y, w, h = tonumber(x), tonumber(y), tonumber(w), tonumber(h)
-        tall = max(tall, y + h)
-        local kind, gun = string.match(name, '^([wsad])_(%w+)$')
-        local r = hud[name]
-        if kind == 'd' and not r then r = hud[({ mp5 = 'd_mp5navy', hegrenade = 'd_grenade' })[gun]]
-        elseif kind and kind ~= 'd' then
-            guns[gun] = guns[gun] or rects('weapon_' .. (gun == 'mp5' and 'mp5navy' or gun))
-            r = guns[gun][({ w = 'weapon', s = 'weapon_s', a = 'ammo' })[kind]]
+-- The sheet of the HUD: the look of Source, and under it the pictures of 1.6, white so that the game can tint them: the names of hud.txt,
+-- d_<weapon> its death notice, w_ and s_<weapon> the weapon list (normal, picked), a_<weapon> its ammo, pain_0 .. 3 (front, right, back, left).
+local HUD = 'cross dollar minus plus suit_full suithelmet_full stopwatch divider buyzone c4 defuser rescue escape vipsafety bombticking bombticking1 '
+    .. 'bucket1 bucket2 bucket3 bucket4 bucket5 d_skull d_headshot'
+local GUNS = 'usp ak47 m3 awp glock18 deagle mp5 m4a1 knife hegrenade flashbang smokegrenade p228 fiveseven elite xm1014 tmp mac10 ump45 p90 '
+    .. 'galil famas sg552 aug scout sg550 g3sg1 m249 c4'
+local OWN = 'images/hud_source'
+local function sheet()
+    local cmds, hud, want, sheets = { { 'file', 'own', 'hud_source' }, { 'copy', 'own', 0, 0 } }, rects('hud'), {}, {}
+    local xml, tall = string.gsub(RAW.file(OWN .. '.xml'), '</TextureAtlas>%s*$', ''), 0
+    for y, h in string.gmatch(xml, ' y="(%d+)" width="%d+" height="(%d+)"') do tall = max(tall, y + h + 1) end
+    local function add(name, r)
+        if not r then return end
+        local key = r[1] .. ' ' .. (r[6] or 1)
+        if sheets[key] == nil then
+            local s = open(r[1])
+            local f = s and s.frames[r[6] or 1]
+            sheets[key] = f and load(cmds, { f }, palette(s, function(red, g, b) return 255, 255, 255, max(red, g, b) end))[1] or false
         end
-        local pain = string.match(name, '^pain_(%d)$')
-        if pain then r = { '640_pain', 0, 0, w, h, tonumber(pain) + 1 } end
-        if r and r[4] == w and r[5] == h then
-            local key = r[1] .. ' ' .. (r[6] or 1)
-            if sheets[key] == nil then
-                local s = open(r[1])
-                local f = s and s.frames[r[6] or 1]
-                sheets[key] = f and load(cmds, { f }, palette(s, function(red, g, b) return 255, 255, 255, max(red, g, b) end))[1] or false
-            end
-            local p = sheets[key]
-            if p and r[2] + w <= p.w and r[3] + h <= p.h then put(cmds, p, x, y, r[2], r[3], w, h) end
-        end
+        local p = sheets[key]
+        local w, h = r[4] or p and p.w, r[5] or p and p.h
+        if p and r[2] + w <= p.w and r[3] + h <= p.h then want[#want + 1] = { name, p, r[2], r[3], w, h } end
     end
-    return RAW.picture(FX .. 'hud', 1024, tall + 1, cmds)
+    for i = 0, 9 do add('number_' .. i, hud['number_' .. i]) end
+    for n in string.gmatch(HUD, '%S+') do add(n, hud[n]) end
+    for gun in string.gmatch(GUNS, '%S+') do
+        local t = rects('weapon_' .. (gun == 'mp5' and 'mp5navy' or gun))
+        add('w_' .. gun, t.weapon)
+        add('s_' .. gun, t.weapon_s)
+        add('a_' .. gun, t.ammo)
+        add('d_' .. gun, hud['d_' .. (({ mp5 = 'mp5navy', hegrenade = 'grenade' })[gun] or gun)])
+    end
+    for i = 0, 3 do add('pain_' .. i, { '640_pain', 0, 0, nil, nil, i + 1 }) end
+    for i, name in ipairs({ 'dot', 'dot_up', 'dot_down' }) do want[#want + 1] = { name, i, 0, 0, 8, 8 } end     -- the marks of the radar: rectangles in 1.6 too
+
+    table.sort(want, function(a, b) if a[6] ~= b[6] then return a[6] > b[6] end if a[5] ~= b[5] then return a[5] > b[5] end return a[1] < b[1] end)
+    local lines, x, y, row, placed = { (xml) }, 0, tall, 0, {}
+    for _, r in ipairs(want) do
+        local name, p, w, h = r[1], r[2], r[5], r[6]
+        local key = type(p) == 'table' and table.concat({ p.slot, p.x, p.y, r[3], r[4], w, h }, ' ') or name
+        if not placed[key] then                             -- (guns with the same ammo share one)
+            if x + w + 1 > 1024 then x, y, row = 0, y + row, 0 end
+            placed[key] = { x, y }
+            if type(p) == 'table' then put(cmds, p, x, y, r[3], r[4], w, h)
+            elseif p == 1 then cmds[#cmds + 1] = { 'rect', x + 1, y + 1, 6, 6, '0xffffffff' }
+            else
+                cmds[#cmds + 1] = { 'rect', x, y + (p == 2 and 1 or 4), 8, 3, '0xffffffff' }
+                cmds[#cmds + 1] = { 'rect', x + 3, y + (p == 2 and 4 or 0), 2, 4, '0xffffffff' }
+            end
+            x, row = x + w + 1, max(row, h + 1)
+        end
+        local at = placed[key]
+        lines[#lines + 1] = string.format('<SubTexture name="%s" x="%d" y="%d" width="%d" height="%d"/>', name, at[1], at[2], w, h)
+    end
+    RAW.picture(FX .. 'hud', 1024, y + row, cmds)
+    return table.concat(lines, '\n') .. '\n</TextureAtlas>\n'
+end
+RAW.text[#RAW.text + 1] = { '^images/' .. FX .. 'hud%.xml$', has = function() return true end, make = sheet }
+image('hud', function() return true end, function() return RAW.get('text', 'images/' .. FX .. 'hud.xml') and true end)
+
+-- the scope: four quarters of a circle of 256 x 256. The rows of a .tga go from the bottom up, so each quarter is the one of the other half
+image('scope', function() return own('sprites/scope_arc.tga') end, function()
+    local cmds = {}
+    for _, q in ipairs({ { '_nw', 0, 256 }, { '_ne', 256, 256 }, { '_sw', 0, 0 }, { '', 256, 0 } }) do
+        local path = own('sprites/scope_arc' .. q[1] .. '.tga')
+        local d = path and RAW.read(path, 0, 18)
+        if not d or byte(d, 3) ~= 2 or byte(d, 17) ~= 32 or i16(d, 12) ~= 256 or i16(d, 14) ~= 256 then error('scope_arc' .. q[1] .. '.tga is not the one of the game', 0) end
+        cmds[#cmds + 1] = { 'raw', 'q' .. q[1], path, 18 + byte(d, 1), 256, 256 }
+        cmds[#cmds + 1] = { 'copy', 'q' .. q[1], q[2], q[3] }
+    end
+    cmds[#cmds + 1] = { 'rect', 0, 256, 512, 1, '0xff000000' }
+    cmds[#cmds + 1] = { 'rect', 256, 0, 1, 512, '0xff000000' }
+    return RAW.picture(FX .. 'scope', 512, 512, cmds)
 end)
 return M

@@ -1,8 +1,7 @@
--- (engine/raw) What is drawn of a map, out of its .bsp and the .wad files it names: maps/<map>/mesh.txt, its texture pages and its lightmap page, and its
--- sky. The port of build_mesh of dev-tools/bsp2port.py and of dev-tools/bake_skies.py: the same pages, the same meshes in the same order, with two differences:
---   * mesh.txt is handed over as tables (see w3Init in maps/bsp_world.lua): writing and reading that many numbers as text takes longer than all the rest;
---   * faces with holes in their texture (fences, plants) are not baked face by face, texture x light, into the pages (up to 20 million pixels a map). They are
---     cut along the repeats of the texture like the others, with a lightmap layer that only touches the pixels they drew: kind 5.
+-- (engine/raw) What is drawn of a map, out of its .bsp and the .wad files it names: its meshes, texture pages and lightmap page, and its sky.
+--   * the meshes are handed over as tables (see w3Init in engine/bsp_world.lua): that many numbers as text take longer than all the rest;
+--   * faces with holes in their texture (fences, plants) are cut along the repeats of the texture like the others, with a lightmap layer that only
+--     touches the pixels they drew: kind 5.
 local B = RAW.module('bsp')
 local floor, ceil, max, min, abs, byte, char, sub, find, lower = math.floor, math.ceil, math.max, math.min, math.abs, string.byte, string.char, string.sub, string.find, string.lower
 local i32 = RAW.i32
@@ -170,8 +169,8 @@ local function black(t)                                     -- nothing in it giv
     end
     return t.black
 end
-local function textures(b)                                  -- texture number -> its table; the first one of a name; are they all there?
-    local out, byName, want, left, all = {}, {}, {}, 0, true
+local function textures(b)                                  -- texture number -> its table; the first one of a name
+    local out, byName, want, left, gone = {}, {}, {}, 0, {}
     local list = b.textures
     for k = 0, b.n.textures - 1 do
         local t = list[k]
@@ -208,12 +207,13 @@ local function textures(b)                                  -- texture number ->
         out[k] = out[k] or want[t.name] or nil
         if not out[k] then
             out[k] = { name = t.name, w = max(1, min(t.w, 1024)), h = max(1, min(t.h, 1024)) }
-            if not INVISIBLE[t.name] and t.name ~= 'sky' then all = false end
+            if not INVISIBLE[t.name] and t.name ~= 'sky' then gone[#gone + 1] = t.name end
         end
         if byte(t.name) == 123 and out[k].path and out[k].cut == nil then out[k].cut = find(pixels(out[k]), '\255', 1, true) ~= nil end
         byName[t.name] = byName[t.name] or out[k]
     end
-    return out, byName, all
+    if gone[1] then debugPrint('a .wad file is missing: no picture for ' .. #gone .. ' textures (' .. table.concat(gone, ', ', 1, math.min(#gone, 8)) .. ')') end
+    return out, byName
 end
 
 -- ===== pages ================================================================================================================
@@ -317,7 +317,7 @@ local function newFace(b, f, texs)
         if t > t1 then t1 = t end
     end
     if not (s1 - s0 < 1e6 and t1 - t0 < 1e6 and s0 > -1e9 and t0 > -1e9) then error('a face of the map is broken', 0) end
-    if wet then                                             -- see water_cell in bsp2port.py: the size of a cell in texels, and the step of the wave in quarter turns
+    if wet then                                             -- the size of a cell in texels, and the step of the wave in quarter turns
         local u, v = math.sqrt(a1 * a1 + a2 * a2 + a3 * a3), math.sqrt(b1 * b1 + b2 * b2 + b3 * b3)
         face.cs, face.ct = 16 * min(16, max(4, even(4 * u))), 16 * min(16, max(4, even(4 * v)))
         face.ms, face.mt = even(16 * max(u, 1) / math.pi) % 4, even(16 * max(v, 1) / math.pi) % 4
@@ -472,7 +472,7 @@ local function bake(b, face, density)
     return out, w, h
 end
 
--- ===== textures that move (moving_texture and random_tile in bsp2port.py) ====================================================
+-- ===== textures that move ================================ ====================================================
 local TILES = '0d42cf8ed7d820b43b0a374768163b2558325ec91f1362c86a88a48027b17c653f0f73c65c01794357098dd4987593e487302091b13d31674f0279c00427cb0786912f331d7832bb07e90f4884b18215d13bf4981877ba40c7ff8333de66b4129a795c0b212061053439d3d593e4100844c932f04c1819ba4828e74b82418f939f3615c97eb80602f9d34263ba19b16071e57b8ad6a480949a8f43e376c1ce81491f6376bc0d37847b472c6b05767071ac58332200736f1b579d61d4a88e98bd7712f30d83c79152163788b14da8dc5320c044d49b66231a3cd2b008743583170f4c816a9720f32823a79577fb43a5c99a25a661b4be25b0631ba6765fb3fc6f954a1eb27660961a98938c27267e11b23059b9ca1333186e810648028e38b0fe4f243b9a89bc77833d7e63e000d3022f32d65823bb6ed15044041023b1275700b261263881c6d33541b504e1d81f423b91561b53c2f63f51a13fd9734988887b09c562546e5098488ac77968e33d34d51b0c90088901d424b88b9b91961d51bf48525f6b80e873f47942a31816e5bf9d31e67378753b15c14bf0163cc84026d7803fb47203f66b8ea6cc9269c33262c69850050ff54320037353052448a57e3a395d36d87c26f7c857a9d31134d93370c575b99e84c6cd26d3332c38171418499c95776eb5565528f205c97b2379d11421d30755b75a708d1f57199bc3c20420a847194d2c89279642180e37ea33d37e19563e14097608864d4d16613007eb4403835983c414c9508912836cf96401329a85e55d20983930a65121d81c33d02a98591d11c85423d88d40a22799b5f51a71df9ab24e156249'
 -- how a face's texture moves: { key, pictures, columns, frames, frames of the other series, rate }, or nil when it stands still
 local function moving(face, byName, speed, button)
@@ -503,15 +503,9 @@ local function randomTile(face, byName)                     -- -0 .. -9: every f
 end
 
 -- ===== the map ==============================================================================================================
-local function texturesOf(b)
-    if not b.texs then b.texs = { textures(b) } end
-    return unpack(b.texs)
-end
-function RAW.complete(b) return select(2, pcall(function() return select(3, texturesOf(b)) end)) == true end    -- (b, an open map): is every texture there?
 local function build(map)
     local b = B.open(map)
-    local texs, byName, all = texturesOf(b)
-    if not all and RAW.file('maps/' .. map .. '/mesh.txt') then error('a .wad file is missing', 0) end        -- (a map of the player's own has no other)
+    local texs, byName = textures(b)
     local models, texinfo, all_faces = b.models, b.texinfo, b.faces
     local ox, oy = 64 - models[0][1], models[0][5] + 64
     local doorOf, additive, trans, water, volumes = tags(b), seeThrough(b, 5), seeThrough(b, 2), waters(b)
@@ -861,7 +855,7 @@ local function build(map)
 end
 RAW.text[#RAW.text + 1] = { '^maps/([^/]+)/mesh%.txt$', has = function(map) return RAW.find('maps/' .. map .. '.bsp') end, make = build }
 
--- ===== the sky (bake_skies.py): gfx/env/<skyname of the map><rt lf bk ft up dn>.tga, all six or the engine's own "desert" ==============
+-- ===== the sky: gfx/env/<skyname of the map><rt lf bk ft up dn>.tga, all six or the engine's own "desert" ==============
 local SIDES = { 'rt', 'bk', 'lf', 'ft', 'up', 'dn' }
 local function skyFile(name)                                -- skybox/<name>: "des" .. "rt" -> gfx/env/desrt.tga (or des_rt.tga)
     local sky, suffix = sub(name, 1, -3), sub(name, -2)

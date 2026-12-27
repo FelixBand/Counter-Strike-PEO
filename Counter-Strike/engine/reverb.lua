@@ -1,5 +1,5 @@
 -- room sound (env_sound): the echo of the place you are in and the dull sound under water, and the sounds that are read ahead.
--- Rooms come from the map's @rooms (dev-tools/bsp2port.py); most Counter-Strike maps have none and stay dry, like the original.
+-- Rooms come from the map's @rooms (env_sound); most Counter-Strike maps have none and stay dry, like the original.
 local floor, max, min, sqrt = floor, max, min, sqrt
 
 RV = { type = 0, wet = false, range = 0, nextThink = 0, queue = {}, sent = '' }

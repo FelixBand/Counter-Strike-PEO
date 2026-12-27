@@ -1,10 +1,11 @@
 -- (engine/raw) The original game files, read as they are: put the `cstrike` and/or `valve` folder of Counter-Strike 1.6 in the folder of this mod.
--- What a file of the mod holds (maps/<map>/mesh.txt, images/..., sounds/...) is then made from them at the moment it is asked for: see RAW.text,
--- RAW.image and RAW.sound. Whatever they can't give (no folder, a missing or broken file) comes from the converted files of the mod, as before.
+-- RAW.text, RAW.image and RAW.sound make what the game asks for (maps/<map>/mesh.txt, images/skybox/..., sounds/...) out of them at that moment; none
+-- of those files exist. When something is missing or broken the game goes on without it and says so.
 -- Lua strings reach Haxe only up to their first zero byte, so binary data crosses as base64. Pictures never cross: Haxe takes the pixels out of the file.
 RAW = { on = false, dir = 'mods/Counter-Strike/', games = { 'cstrike', 'valve' }, host = {}, loops = {} }
 local mod = 'mods/' .. tostring(currentModDirectory) .. '/'   -- (the folder may have another name; a map pack makes this the current mod first)
 if checkFileExists(mod .. 'scripts/counter-strike.lua', true) then RAW.dir = mod end
+if getVar and getVar('csPack') then RAW.pack = 'mods/' .. getVar('csPack') .. '/' end      -- the map comes from a pack: its cstrike and valve count too
 local floor, byte, char, sub, lower, concat = math.floor, string.byte, string.char, string.sub, string.lower, table.concat
 
 -- ===== base64 ===============================================================================================================
@@ -73,10 +74,10 @@ end
 
 -- ===== the game's own side ==================================================================================================
 -- RAW.host: list(dir) -> names, one a line; read(path, offset, length) -> base64; pic(key, width, height, commands) -> '' or the error;
--- sound(key, path, converted) -> where it loops from (ms), -1 when it does not, or the error. (The tests put their own in its place.)
+-- sound(key, path) -> where it loops from (ms), -1 when it does not, or the error. (The tests put their own in its place.)
 function RAW.haxe()
-    for _, l in ipairs({ 'BitmapData:openfl.display', 'ByteArrayData:openfl.utils', 'Rectangle:openfl.geom', 'Point:openfl.geom', 'BytesOutput:haxe.io',
-                         'GZip:lime._internal.format', 'Base64:haxe.crypto', 'StringMap:haxe.ds', 'Sound:openfl.media' }) do
+    for _, l in ipairs({ 'BitmapData:openfl.display', 'ByteArrayData:openfl.utils', 'Rectangle:openfl.geom', 'Point:openfl.geom', 'Matrix:openfl.geom', 'BytesOutput:haxe.io',
+                         'GZip:lime._internal.format', 'FlxAtlasFrames:flixel.graphics.frames', 'Base64:haxe.crypto', 'StringMap:haxe.ds', 'Sound:openfl.media' }) do
         addHaxeLibrary(string.match(l, '^[^:]+'), string.match(l, '[^:]+$'))
     end
     runHaxeCode([==[
@@ -103,13 +104,16 @@ function RAW.haxe()
             return p != null ? p : BitmapData.fromFile(Paths.modsImages(key));
         };
         // for sprites: from here on Paths.image(key), and with it makeLuaSprite, takes this picture
-        createCallback('csRawShare', function(key:String) {
-            Paths.currentTrackedAssets.set(Paths.modsImages(key), Paths.bitmapToGraphic(Paths.modsImages(key), RAWH.pics.get(key)));
+        // (xml: the names of the pictures in it, for makeAnimatedLuaSprite)
+        createCallback('csRawShare', function(key:String, xml:String) {
+            var g = Paths.bitmapToGraphic(Paths.modsImages(key), RAWH.pics.get(key));
+            Paths.currentTrackedAssets.set(Paths.modsImages(key), g);
+            if (xml != '') FlxAtlasFrames.fromSparrow(g, xml);
         });
         // in place of Paths.sound(key): the sound loaded by RAW.get('sound', key) when there is one (null: its file is broken and there is no other)
         RAWH.sound = function(key) { return RAWH.sounds.exists(key) ? RAWH.sounds.get(key) : Paths.sound(key); };
         // Reads the chunks of a .wav (8 or 16 bit PCM, like the engine) and gives the game only the ones it needs, with sizes that are true.
-        createCallback('csRawSound', function(key:String, path:String, converted:Bool) {
+        createCallback('csRawSound', function(key:String, path:String) {
             try {
                 var d = sys.io.File.getBytes(path);
                 if (d.length < 44 || d.getInt32(0) != 0x46464952 || d.getInt32(8) != 0x45564157) throw 'no .wav';
@@ -126,12 +130,17 @@ function RAW.haxe()
                 if (format < 0 || size < 4) throw 'no sound in it';
                 var channels = d.getUInt16(format + 2); var rate = d.getInt32(format + 4); var bits = d.getUInt16(format + 14);
                 if (d.getUInt16(format) != 1 || (bits != 8 && bits != 16) || channels < 1 || channels > 2 || rate < 4000 || rate > 96000) throw 'not 8 or 16 bit PCM';
-                if (channels == 2 && converted) return 'stereo';
                 var frame = Std.int(channels * bits / 8);
                 size -= size % frame;
+                if (channels == 2) {                                                        // a voice in stereo has no left and right in the world: one channel of it
+                    var half = Std.int(frame / 2); var n = Std.int(size / frame);
+                    for (i in 0...n) d.blit(data + i * half, d, data + i * frame, half);
+                    size = n * half; frame = half; channels = 1;
+                }
                 var out = new BytesOutput();
                 out.writeInt32(0x46464952); out.writeInt32(36 + size); out.writeInt32(0x45564157);
-                out.writeInt32(0x20746d66); out.writeInt32(16); out.writeFullBytes(d, format, 16);
+                out.writeInt32(0x20746d66); out.writeInt32(16); out.writeUInt16(1); out.writeUInt16(1);
+                out.writeInt32(rate); out.writeInt32(rate * frame); out.writeUInt16(frame); out.writeUInt16(bits);
                 out.writeInt32(0x61746164); out.writeInt32(size); out.writeFullBytes(d, data, size);
                 var bytes = out.getBytes();
                 var made = new Sound();
@@ -140,7 +149,7 @@ function RAW.haxe()
                 RAWH.sounds.set(key, made);
                 return loop >= 0 && loop < size / frame ? loop * 1000 / rate : -1;
             } catch (e:Dynamic) {
-                if (!converted) RAWH.sounds.set(key, null);
+                RAWH.sounds.set(key, null);
                 return Std.string(e);
             }
         });
@@ -244,8 +253,12 @@ function RAW.haxe()
                         slots.set(c[1], rawPng(rawPart(c[2], Std.parseInt(c[3]), iw * ih), 0, iw, ih, 3, pal));
                     } else if (op == 'pixels') {            // slot w h channels(3, 4) base64
                         slots.set(c[1], rawPng(Base64.decode(c[5]), 0, Std.parseInt(c[2]), Std.parseInt(c[3]), c[4] == '4' ? 6 : 2, null));
+                    } else if (op == 'raw') {               // slot path offset w h: b g r a. (Red and blue stay swapped: it is for the scope, which is black)
+                        slots.set(c[1], rawPng(rawPart(c[2], Std.parseInt(c[3]), Std.parseInt(c[4]) * Std.parseInt(c[5]) * 4), 0, Std.parseInt(c[4]), Std.parseInt(c[5]), 6, null));
                     } else if (op == 'file') {              // slot image: a picture of the mod itself
                         slots.set(c[1], BitmapData.fromFile(Paths.modsImages(c[2])));
+                    } else if (op == 'draw') {              // slot, and where it goes: the matrix a b c d x y
+                        page.draw(slots.get(c[1]), new Matrix(Std.parseFloat(c[2]), Std.parseFloat(c[3]), Std.parseFloat(c[4]), Std.parseFloat(c[5]), Std.parseFloat(c[6]), Std.parseFloat(c[7])), null, null, null, true);
                     } else if (op == 'clear') {             // colour of the page (0xaarrggbb)
                         page.fillRect(page.rect, rawColour(c[1]));
                     } else if (op == 'rect') {              // x y w h colour (0xaarrggbb)
@@ -273,11 +286,21 @@ local function names(dir)
     return t
 end
 -- the file in cstrike, else in valve, whatever its capitals: "maps/de_dust2.bsp" -> its path, or nil. Never leaves those folders.
+local function places()                                     -- the folders to look in, the first wins
+    local out = {}
+    for _, game in ipairs(RAW.games) do
+        for _, dir in ipairs({ RAW.dir, RAW.pack }) do
+            local name = names(dir)[game]
+            out[#out + 1] = name and dir .. name
+        end
+    end
+    return out
+end
 function RAW.find(file)
     file = string.gsub(file, '\\', '/')
-    for _, game in ipairs(RAW.games) do
-        local dir, ok = RAW.dir .. (names(RAW.dir)[game] or ''), names(RAW.dir)[game] ~= nil
-        for part in string.gmatch(ok and file or '', '[^/]+') do
+    for _, dir in ipairs(places()) do
+        local ok = true
+        for part in string.gmatch(file, '[^/]+') do
             local name = part ~= '..' and part ~= '.' and names(dir)[lower(part)]
             if not name then ok = false break end
             dir = dir .. '/' .. name
@@ -286,11 +309,10 @@ function RAW.find(file)
     end
 end
 function RAW.list(dir)                                      -- { name (lower case) = path } of a folder, of both games; cstrike goes first
-    local out = {}
-    for i = #RAW.games, 1, -1 do
-        local at = names(RAW.dir)[RAW.games[i]]
-        at = at and RAW.dir .. at
-        for part in string.gmatch(at and dir or '', '[^/]+') do
+    local out, from = {}, places()
+    for i = #from, 1, -1 do
+        local at = from[i]
+        for part in string.gmatch(dir, '[^/]+') do
             local name = names(at)[lower(part)]
             if not name then at = nil break end
             at = at .. '/' .. name
@@ -331,7 +353,7 @@ end
 -- ===== what the mod asks for ================================================================================================
 -- RAW.text / RAW.image / RAW.sound hold { pattern, has, make }: `has(captures of the pattern)` says, quickly, whether the originals can give it;
 -- `make(captures)` gives the text (text), makes the picture with RAW.picture (image: true), or loads the .wav and gives its path (sound);
--- false: the converted one is better. RAW.loops[key]: a loaded sound that loops, and from where (ms).
+-- false: there is none. RAW.loops[key]: a loaded sound that loops, and from where (ms).
 RAW.text, RAW.image, RAW.sound = {}, {}, {}
 local made, failed = {}, {}
 local function provider(kind, path)
@@ -345,18 +367,18 @@ local function provider(kind, path)
     end
 end
 function RAW.has(kind, path) return provider(kind, path) ~= nil end
-function RAW.get(kind, path)                                -- nil: take the converted file
+function RAW.get(kind, path)                                -- nil: there is none
     if made[kind .. path] then return made[kind .. path] end
     local p, c = provider(kind, path)
     if not p then return end
     local ok, r = pcall(p.make, unpack(c))
     if ok and r then
-        made[kind .. path] = r                              -- (until RAW.finish: world.txt is asked for more than once)
+        made[kind .. path] = r                              -- (until RAW.finish: some are asked for more than once)
         return r
     end
     failed[kind .. path] = true
     if ok and r == false then return end
-    debugPrint('original files: no ' .. path .. ' (' .. tostring(r) .. '), the converted one is used')
+    debugPrint('original files: no ' .. path .. ' (' .. tostring(r) .. ')')
 end
 -- A picture for the image `key` (as Paths.modsImages takes it), out of commands for the game: { 'indexed', slot, path, offset, w, h, palette }, ...
 -- see csRawPic. Haxe finds it in game.variables.get('csRaw').pics.
@@ -369,7 +391,7 @@ function RAW.picture(key, w, h, commands)
 end
 local shared = {}
 function RAW.share(key)                                     -- before makeLuaSprite & co: the picture `key` out of the originals, when they have it
-    if not shared[key] and RAW.get('image', key) then RAW.host.share(key) end
+    if not shared[key] and RAW.get('image', key) then RAW.host.share(key, RAW.get('text', 'images/' .. key .. '.xml') or '') end
     shared[key] = true
 end
 function RAW.module(name)                                   -- a part of engine/raw/, loaded when it is first needed
@@ -387,9 +409,9 @@ function RAW.finish()                                      -- the map stands: cl
     for _, m in pairs(RAW.modules or {}) do if type(m) == 'table' and m.drop then m.drop() end end
 end
 
-function RAW.world() end                                    -- (map) -> the sections of its world.txt as tables; nil: read the text (see raw/world.lua)
+function RAW.world() end                                    -- (map) -> what is in it, section by section (see raw/world.lua)
 function RAW.start()
-    RAW.file, RAW.exists = getTextFromFile, checkFileExists -- the converted files only
+    RAW.file, RAW.exists = getTextFromFile, checkFileExists -- the files of the mod itself
     local file, exists = getTextFromFile, checkFileExists
     if not RAW.host.read then RAW.haxe() end
     if type(RAW.host.list) ~= 'function' then return end
@@ -405,7 +427,7 @@ function RAW.start()
         return exists(path, ...)
     end
     for _, part in ipairs({ 'mesh', 'world', 'players', 'viewmodels', 'sprites', 'sounds', 'custom' }) do
-        if exists('engine/raw/' .. part .. '.lua') then     -- (a part that does not start: its files come converted)
+        if exists('engine/raw/' .. part .. '.lua') then     -- (a part that does not start: the game goes on without it)
             local ok, err = pcall(RAW.module, part)
             if not ok then debugPrint('original files: ' .. part .. ' is off: ' .. tostring(err)) RAW.failed = (RAW.failed or '') .. part .. ': ' .. tostring(err) .. '\n' end
         end

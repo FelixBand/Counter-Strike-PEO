@@ -4,7 +4,7 @@
 --
 -- For now it is built on the shooter code in gamemodes/counter-strike/ (weapons, shooting, damage, bots, grenades), and replaces
 -- the round rules, which are the part that makes Counter-Strike a game. That code moves into the engine later.
--- A map picks this mode with "@gamemode" and the line "sandbox" in its world.txt.
+-- A map picks this mode with "@gamemode" and the line "sandbox" in its data/<map>/map.txt.
 local cs = 'gamemodes/counter-strike/'
 local dir = 'gamemodes/sandbox/'
 GM.register('sandbox', {

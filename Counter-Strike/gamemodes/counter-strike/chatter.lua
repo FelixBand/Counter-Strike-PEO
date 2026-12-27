@@ -1,14 +1,14 @@
 -- (gamemode counter-strike) the bots' radio chatter, ported from ReGameDLL_CS (cs_bot_chatter.cpp): BotStatement / BotChatterInterface.
 -- A bot does not just play a sound when something happens: it queues a "statement" (a few phrases and some contexts), the statements of the
 -- whole team are spoken one at a time (the earliest first), a statement that waited too long is dropped, one that says what a teammate
--- already said is dropped, and a bot that dies cuts itself off with a "Pain" line. The lines are BotChatter.db (chatter_data.lua, baked by
--- dev-tools/bake_chatter.py); the voice of a bot is the pitch of its BotProfile.db profile. The host decides what the bots say and tells
+-- already said is dropped, and a bot that dies cuts itself off with a "Pain" line. The lines are those of
+-- BotChatter.db; the voice of a bot is the pitch of its BotProfile.db profile. The host decides what the bots say and tells
 -- the teammates with a 'V' message (bot, line, pitch): bot lines are heard by the own team only, not placed in the map.
 -- Left out: the radio verbosity "radio", the memes that change what a bot does (help me, follow me, ...) and the sniper / commander lines.
 local floor, min, max, sqrt, cos, sin, abs = math.floor, math.min, math.max, math.sqrt, math.cos, math.sin, math.abs
 
 CH = { verbosity = 'normal' }                     -- normal / minimal / off  (/bot_chatter)
-local FILES, P, ready = nil, {}, false
+local FILES, P, ready = nil, {}, nil
 local teams = { [0] = {}, [1] = {} }              -- per team: silence (time of the last line), placeTimes, plan / encourage timers
 local liveStart, roundOver = 0, false
 local COUNT_MANY = 4
@@ -19,15 +19,53 @@ local function chance(p) return getRandomFloat(0, 1) < p end
 local function d2(ax, ay, bx, by) return sqrt((ax - bx) ^ 2 + (ay - by) ^ 2) end
 
 -- ---------- the phrases --------------------------------------------------------------------------------------------------------
+local function hasFile(path)
+    if heard[path] == nil then heard[path] = type(_G.checkFileExists) ~= 'function' or checkFileExists('sounds/' .. path .. '.ogg') end
+    return heard[path]
+end
+
+-- BotPhraseManager::Initialize: the "Place" and "Chatter" blocks of BotChatter.db, with their Place / Count / Important lines and the names of their
+-- .wav files. sp: { name, place, count } (place: nil any, false undefined, or a name; count: nil any, or 1-4 where 4 is "many")
 local function init()
-    if ready then return true end
-    if type(_G.CHATTER_DB) ~= 'table' then return false end
-    FILES = CHATTER_DB.f
-    for _, d in ipairs(CHATTER_DB.phrases) do
-        P[d.name] = { name = d.name, place = d.place, important = d.important, sp = d.s, idx = 1, placeCrit = nil, countCrit = 65535 }
+    if ready ~= nil then return ready end
+    ready = false
+    local text = OG.read('BotChatter.db')
+    if not text then debugPrint('bots: no BotChatter.db in cstrike, they say nothing') return false end
+    local seen, p, place, count = {}, nil, nil, nil
+    FILES = {}
+    for line in string.gmatch(text, '[^\r\n]+') do
+        local word, value = string.match(string.gsub(line, '//.*', ''), '^%s*(%S+)%s*(%S*)')
+        local low = string.lower(word or '')
+        if not p then
+            if low == 'place' or low == 'chatter' then
+                p, place, count = { name = value, place = low == 'place', sp = {}, idx = 1, placeCrit = nil, countCrit = 65535 }, nil, nil
+                P[value] = p
+            end
+        elseif low == 'end' then p = nil
+        elseif low == 'important' then p.important = true
+        elseif low == 'place' then
+            place = value
+            if string.lower(value) == 'any' then place = nil elseif string.lower(value) == 'undefined' then place = false end
+        elseif low == 'count' then count = string.lower(value) == 'many' and COUNT_MANY or tonumber(value)
+        elseif word and low ~= 'radio' then
+            local name = string.gsub(string.gsub(low, '^.*[/\\]', ''), '%.wav$', '')
+            if not seen[name] then seen[name], FILES[#FILES + 1] = true, name end
+            if hasFile('cstrike/radio/bot/' .. name) then p.sp[#p.sp + 1] = { name, place, count } end
+        end
     end
-    ready = true
-    return true
+    table.sort(FILES)                                       -- (a line goes over the net as its number in this list)
+    for i, name in ipairs(FILES) do FILES[name] = i end
+    ready = P.Pain ~= nil and P.AgreeWithPlan ~= nil
+    return ready
+end
+
+local lengths = {}
+local function length(name)                                 -- how long a line takes (s); 1 when that cannot be told, as in the game
+    if not lengths[name] then
+        local ok, got = pcall(RAW.seconds, 'cstrike/radio/bot/' .. name)
+        lengths[name] = ok and got or 1
+    end
+    return lengths[name]
 end
 
 local function shuffle(l)
@@ -46,7 +84,7 @@ local function speakable(p)
         local s = p.sp[p.idx]
         p.idx = p.idx % n + 1
         if (p.placeCrit == nil or s[2] == nil or s[2] == p.placeCrit) and (s[3] == nil or s[3] == cc) then
-            return s[1], FILES[s[1]][2]
+            return FILES[s[1]], length(s[1])
         end
     end
     return nil
@@ -69,10 +107,6 @@ local function placeOf(x, y, z)
 end
 
 -- ---------- hearing ----------------------------------------------------------------------------------------------------------------
-local function hasFile(path)
-    if heard[path] == nil then heard[path] = type(_G.checkFileExists) ~= 'function' or checkFileExists('sounds/' .. path .. '.ogg') end
-    return heard[path]
-end
 
 -- a line of a bot of `team`: everybody on that team hears it, at the pitch of the speaker, whatever the distance (CBasePlayer::Radio)
 local talking = {}                                  -- sid -> { untilT, team }: the "who is talking" box
@@ -80,9 +114,9 @@ function CH.hear(team, fileIdx, pitch, sid)
     if not me or me.team ~= team or not FILES then return end
     local f = FILES[fileIdx]
     if not f then return end
-    local path = 'cstrike/radio/bot/' .. f[1]
+    local path = 'cstrike/radio/bot/' .. f
     if not hasFile(path) then return end
-    if sid then talking[sid] = { untilT = clock + f[2] / ((pitch or 100) / 100) + 0.15, team = team, t = clock } end
+    if sid then talking[sid] = { untilT = clock + length(f) / ((pitch or 100) / 100) + 0.15, team = team, t = clock } end
     playFlat(path, 1, (pitch or 100) / 100)
 end
 
@@ -725,18 +759,9 @@ local function botOn() return init() and isBotAuthority() end
 function CH.profile(b)                                      -- a voice: a random profile of the difficulty gives the pitch
     if not init() then return end
     local c = chat(b)
-    local bit = ({ [0] = 1, 2, 4, 8 })[AI and AI.difficulty or 1] or 2
-    local list = {}
-    for _, p in ipairs(CHATTER_DB.profiles) do
-        local mask = p[3]
-        if floor(mask / bit) % 2 == 1 then list[#list + 1] = p end
-    end
-    if #list == 0 then list = CHATTER_DB.profiles end
-    local p
-    local plain = string.gsub(b.name or '', '%s*%(Bot%)%s*$', '')
-    for _, q in ipairs(CHATTER_DB.profiles) do if q[1] == plain then p = q end end       -- the voice of the name the bot has
-    p = p or list[getRandomInt(1, #list)]
-    c.pitch, c.profile = p[2], p[1]
+    local list = OG.eligible(AI and AI.difficulty or 1)
+    local p = OG.profile(b.name) or list and list[getRandomInt(1, #list)]                  -- the voice of the name the bot has
+    if p then c.pitch, c.profile = p.pitch, p.name end
 end
 
 function CH.newRound()

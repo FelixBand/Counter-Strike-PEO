@@ -356,7 +356,7 @@ function plantBomb(x, y, z)
     setBombCarrier(nil)                                       -- the planter's C4 is used up (and he switches to his best weapon)
     bomb.dropped = nil
     bomb.planted, bomb.defused, bomb.x, bomb.y, bomb.plantMs, bomb.freqInt = true, false, x, y, nowMs(), nil
-    centerMsg('The bomb has been planted!')
+    centerMsg(OG.title('Bomb_Planted', 'The bomb has been planted!'))
     aiNoise(x, y, z or 0, 1800, 0, 'plant')
     playCsSound('cstrike/weapons/c4_plant')
     SFX.bombPlanted()
@@ -366,7 +366,7 @@ function defuseBomb(sid)
     if not bomb.planted or bomb.defused then return end
     bomb.defused, bomb.defuser = true, sid
     if CH then CH.bombDefused(AI.bombLeft()) end
-    centerMsg('The bomb has been defused!')
+    centerMsg(OG.title('Bomb_Defused', 'The bomb has been defused!'))
     playCsSound('cstrike/weapons/c4_disarmed')
     SFX.bombDefused()
 end

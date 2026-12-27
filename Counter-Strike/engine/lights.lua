@@ -1,5 +1,5 @@
--- the sprites the map places (env_glow, env_sprite): the glow round a lamp, grass, fire, snow. @sprites in maps/<map>/world.txt says where,
--- models/fx/map_sprites.txt which pictures there are (dev-tools/bake_sprites.py). The rules are the engine's (Xash3D: ref/gl/gl_sprite.c):
+-- the sprites the map places (env_glow, env_sprite): the glow round a lamp, grass, fire, snow. BSP.sprites (engine/raw/world.lua) says where,
+-- models/fx/map_sprites.txt which pictures there are (engine/raw/sprites.lua). The rules are the engine's (Xash3D: ref/gl/gl_sprite.c):
 --   a glow (rendermode 3) shines through everything while its middle is in sight. It fades with the distance and keeps its size on the
 --   screen, unless its renderfx is 14 (kRenderFxNoDissipation)
 --   rendermode 3 and 5 are added to what is behind them, the others are blended over it
@@ -166,7 +166,7 @@ GM.on('createHud', function()
                 amt / 255, fades and 1 or 0 }, ' ')
         else missing[name] = true end
     end
-    for name in pairs(missing) do debugPrint('map sprite ' .. name .. ' is not baked (run  python dev-tools/bake_sprites.py)') end
+    for name in pairs(missing) do debugPrint('map sprite ' .. name .. ' is missing') end
     if #rows == 0 then return end
     RAW.get('image', 'cstrike/generated/fx/map_sprites')
     local said = tostring((fxSpritesInit(table.concat(pictures, '\n'), table.concat(rows, '\n'))))

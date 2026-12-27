@@ -181,15 +181,10 @@ weapons = {
       speed = 250, armorMod = 1.7, deploy = 0.75, reload = 0, auto = false, mag = 1, reserve = 0, pellets = 1,
       accuracy = 0, cross = { 0, 0 }, flash = 0, slot = 0, cls = 4, price = 0, sp = 'none', kind = 'knife', fat = 16, hidden = true, viewId = 9 },
     -- the bomb (weapon_c4): slot 5, one Terrorist carries it. Hold the trigger on a bomb site for 3 s to arm it (hooks.lua, CC4::PrimaryAttack).
-    -- viewId 29 is its place in VIEW_DATA, the v_c4 view model and the p_c4 hand model once dev-tools/bake_assets.py has baked them.
+    -- viewId 29 is its place in RAW.VIEWS.
     { name = 'C4', key = 'c4', cycle = 0.3, speed = 250, deploy = 1.0, reload = 0, auto = false, mag = 1, reserve = 0, pellets = 0,
       accuracy = 0, cross = { 0, 0 }, flash = 0, slot = 5, cls = 0, price = 0, sp = 'none', kind = 'c4', damage = 0, range = 0, rangeMod = 1,
       armorMod = 1, team = 0, viewId = 29 },
 }
 
 Weapons.adopt(weapons)
-
--- until the C4 view model is baked there is nothing to draw, but the weapon still has its (unseen) clips and timings
-VIEW_DATA[29] = VIEW_DATA[29] or { clips = {
-    idle = { first = 0, count = 1, dur = 1.0, events = {}, muzzle = nil }, draw = { first = 0, count = 1, dur = 1.0, events = {}, muzzle = nil },
-    place = { first = 0, count = 1, dur = 0.75, events = {}, muzzle = nil }, arm = { first = 0, count = 1, dur = 3.0, events = {}, muzzle = nil } } }

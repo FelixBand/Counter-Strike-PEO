@@ -397,7 +397,7 @@ end
 
 function tint(tag, hex) setProperty(tag .. '.color', getColorFromHex(hex)) end
 
--- the HUD pictures of the original game, all in one sheet (dev-tools/bake_hud.py): ICONS[name] = { width, height }
+-- the HUD pictures of the original game, all in one sheet (engine/raw/sprites.lua): ICONS[name] = { width, height }
 ICONS = {}
 for name, w, h in string.gmatch(getTextFromFile('images/cstrike/generated/fx/hud.xml') or '', 'name="([^"]+)" x="%d+" y="%d+" width="(%d+)" height="(%d+)"') do
     ICONS[name] = { tonumber(w), tonumber(h) }

@@ -20,7 +20,7 @@ local names, songs = {}, {}
 for file, dir in pairs(RAW.list('maps')) do
     local name = string.match(file, '^([%w_%-]+)%.bsp$')            -- (a song's name can hold no more than this)
     name = name and string.lower(name)
-    if name and string.find(string.lower(dir), '/cstrike/', 1, true) and not string.find(shipped, '"' .. name .. '"', 1, true) then names[#names + 1] = name end
+    if name and string.sub(dir, 1, #RAW.dir) == RAW.dir and string.find(string.lower(dir), '/cstrike/', 1, true) and not string.find(shipped, '"' .. name .. '"', 1, true) then names[#names + 1] = name end
 end
 table.sort(names)
 for i, name in ipairs(names) do

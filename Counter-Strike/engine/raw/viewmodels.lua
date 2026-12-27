@@ -1,10 +1,15 @@
--- (engine/raw) The first-person weapons straight from models/v_*.mdl and models/shield/v_shield_*.mdl: dev-tools/bake_viewmodels.py, but a frame is worked out
--- when it is first shown. W.vmLoad (maps/bsp_world.lua) asks RAW.view; the frame numbers are those of VIEW_DATA (engine/generated.lua).
+-- (engine/raw) The first-person weapons out of models/v_*.mdl and models/shield/v_shield_*.mdl: their clips, the sounds and the muzzle flash in them
+-- (VIEW_DATA) and their shape. A frame is worked out when it is first shown. W.vmLoad (engine/bsp_world.lua) asks RAW.view.
 local M = RAW.module('mdl')
 local floor, max, min = math.floor, math.max, math.min
 local V = {}
 
--- the sequence of a clip: the first of these names that the model has (VIEW of dev-tools/bake_assets.py; they differ from weapon to weapon)
+-- the model of each slot: the weapons in the order of their ids (viewId in gamemodes/counter-strike/weapons.lua), then those with the shield (shield.lua)
+RAW.VIEWS = { 'usp', 'ak47', 'm3', 'awp', 'glock18', 'deagle', 'mp5', 'm4a1', 'knife', 'hegrenade', 'flashbang', 'smokegrenade', 'p228', 'fiveseven', 'elite', 'xm1014',
+    'tmp', 'mac10', 'ump45', 'p90', 'galil', 'famas', 'sg552', 'aug', 'scout', 'sg550', 'g3sg1', 'm249', 'c4',
+    'shield_usp', 'shield_glock18', 'shield_deagle', 'shield_p228', 'shield_fiveseven', 'shield_knife', 'shield_hegrenade', 'shield_flashbang', 'shield_smokegrenade' }
+
+-- the sequence of a clip: the first of these names that the model has (they differ from weapon to weapon)
 local SEQ = {
     idle = { 'idle', 'idle1' }, draw = { 'draw', 'deploy' }, reload = { 'reload' }, attach = { 'add_silencer' }, detach = { 'detach_silencer' },
     shoot = { 'shoot1', 'shoot', 'shoot_left1', 'midslash1', 'slash' }, shoot2 = { 'shoot2', 'shoot_right1', 'midslash2', 'hit' }, shoot3 = { 'shoot3' }, stab = { 'stab' },
@@ -15,12 +20,19 @@ local SEQ = {
 }
 local SILENCER = { usp = 'Bone56', m4a1 = 'Bone48' }        -- the bone it hangs on
 
-local function sequence(m, action, tail)
-    for _, name in ipairs(SEQ[action] or {}) do
-        local s = m.seqs[tail and name .. tail or name]
-        if s then return s end
+-- ... and the frames a second that are kept of it
+local RATE = { reload = 22, attach = 15, detach = 15, shoot = 30, shoot2 = 30, shoot3 = 30, up = 30, down = 30 }
+local ACTIONS = {}
+for action in pairs(SEQ) do ACTIONS[#ACTIONS + 1] = action end
+table.sort(ACTIONS)
+
+local function sequence(m, key, action, tail)
+    for _, name in ipairs(SEQ[action]) do
+        if type(name) == 'string' or key == 'c4' then
+            local s = m.seqs[tail and name .. tail or name]
+            if s then return s end
+        end
     end
-    error('no sequence for ' .. action .. (tail or ''), 0)
 end
 local function open(key) return M.open('models/' .. (string.sub(key, 1, 7) == 'shield_' and 'shield/v_' or 'v_') .. key .. '.mdl') end
 
@@ -77,24 +89,75 @@ local function shieldPicture()
     return shield
 end
 
-local function view(slot, key)
-    local m = open(key)
+-- ===== the clips ============================================================================================================
+-- of a slot: { clips = { action = { first =, count = (its frames), dur = (seconds), events = { { second, sound } }, muzzle = { x, y, size, picture }, seq = } },
+-- off = the same without the silencer }, or nil. x, y: pixels of a screen of 1280 x 720
+local FLASH = 72                                            -- the largest flash; the others stand in the middle of a cell of this size
+local function readClips(slot)
+    local key = RAW.VIEWS[slot]
+    local m = key and open(key)
+    if not m then return end
+    local side = string.sub(key, 1, 7) == 'shield_' and -1 or 1
+    local data, nf = { clips = {} }, 0
+    local function clip(into, action, seq)
+        local dur, events, muzzle = (seq.frames - 1) / seq.fps, {}, nil
+        local count = (action == 'idle' or action == 'upIdle') and 1 or max(2, floor(dur * (RATE[action] or 24) + 0.5) + 1)
+        for _, e in ipairs(seq.events) do
+            local at = m.attachments[(e[2] - 5001) / 10 + 1]
+            if e[2] == 5004 then
+                events[#events + 1] = { e[1] / seq.fps, string.gsub(string.match(e[3], '[^/\\]*$'), '%.%w+$', '') .. '' }
+            elseif e[2] >= 5001 and at and not muzzle and string.sub(action, 1, 5) == 'shoot' then
+                -- the event says at which attachment (with or without silencer, left or right pistol), its option "SI" the size S / 10 and the picture I
+                local b, option = m:world(m:pose(seq, 0))[at[1]], tonumber(e[3]) or 0
+                local x = b[1] * at[2] + b[2] * at[3] + b[3] * at[4] + b[4]
+                local y = (b[5] * at[2] + b[6] * at[3] + b[7] * at[4] + b[8]) * side
+                local z = b[9] * at[2] + b[10] * at[3] + b[11] * at[4] + b[12] - 1              -- (the gun is drawn one unit low)
+                local size = floor(option / 10)
+                muzzle = { 640 + 640 * y / x, 360 - 640 * z / x, FLASH * (size > 0 and size or 5) / 10 * 640 / x, max(1, min(2, option % 10)) }
+            end
+        end
+        into[action] = { first = nf, count = count, dur = dur, events = events, muzzle = muzzle, seq = seq }
+        nf = nf + count
+    end
+    for _, action in ipairs(ACTIONS) do
+        local seq = sequence(m, key, action)
+        if seq then clip(data.clips, action, seq) end
+    end
+    if not data.clips.idle then error('no sequence for idle', 0) end
+    if SILENCER[key] then
+        data.off = {}
+        for _, action in ipairs(ACTIONS) do
+            local seq = sequence(m, key, action, '_unsil')
+            if seq then clip(data.off, action, seq) end
+        end
+    end
+    data.frames = nf
+    return data
+end
+local still = { first = 0, count = 1, dur = 1, events = {} }
+VIEW_DATA = setmetatable({}, { __index = function(t, slot)  -- (a global) read when it is first asked for
+    if type(slot) ~= 'number' then return end
+    local ok, data = pcall(readClips, slot)
+    if not ok then debugPrint('original files: v_' .. tostring(RAW.VIEWS[slot]) .. '.mdl: ' .. tostring(data)) end
+    data = ok and data or { clips = { idle = still, draw = still, shoot = still, reload = still, pullpin = still, throw = still, place = still, arm = still } }
+    rawset(t, slot, data)
+    return data
+end })
+
+-- ===== the shape ============================================================================================================
+local function view(slot)
+    local key, data = RAW.VIEWS[slot], VIEW_DATA[slot]
+    local m = data.frames and open(key)
     if not m then return end
     local held = string.sub(key, 1, 7) == 'shield_'
     local side = held and -1 or 1                           -- (built right-handed: not mirrored, and the triangles face the other way)
     -- ---- the frames: number -> { sequence, frame of it }
-    local frames, nf = {}, 0
-    local function clips(list, tail)
-        for action, c in pairs(list or {}) do
-            if not frames[c.first] then
-                local seq = sequence(m, action, tail)
-                for k = 0, c.count - 1 do frames[c.first + k] = { seq, k * (seq.frames - 1) / max(c.count - 1, 1) } end
-                nf = max(nf, c.first + c.count)
-            end
+    local frames, nf = {}, data.frames
+    for _, list in ipairs({ data.clips, data.off }) do
+        for _, c in pairs(list) do
+            for k = 0, c.count - 1 do frames[c.first + k] = { c.seq, k * (c.seq.frames - 1) / max(c.count - 1, 1) } end
         end
     end
-    clips(VIEW_DATA[slot].clips)
-    clips(VIEW_DATA[slot].off, '_unsil')                    -- (only those that move the gun in another way have frames of their own)
     -- ---- the corners: every vertex that a triangle uses, and each pair of it with a spot on a texture
     local n, bone, X, Y, Z, corners, textures, seen = 0, {}, {}, {}, {}, {}, {}, {}
     for p = 1, #m.bodyparts do
@@ -156,11 +219,11 @@ local function view(slot, key)
     end }, uv, table.concat(index, ' '), image
 end
 
--- the view model of a slot (see VM_KEYS in maps/bsp_world.lua), or nil: take the converted one. Its table e, texture spots, indices, picture
-function RAW.view(slot, key)
-    local ok, e, uv, index, image = pcall(view, slot, key)
+-- the view model of a slot, or nil. Its table e, texture spots, indices, picture
+function RAW.view(slot)
+    local ok, e, uv, index, image = pcall(view, slot)
     if ok then return e, uv, index, image end
-    debugPrint('original files: no v_' .. key .. '.mdl (' .. tostring(e) .. '), the converted one is used')
+    debugPrint('original files: v_' .. tostring(RAW.VIEWS[slot]) .. '.mdl: ' .. tostring(e))
 end
 function V.drop() shield = nil end
 return V

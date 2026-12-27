@@ -1,9 +1,14 @@
-"""The HUD pictures of Counter-Strike: Source, for bake_hud.py --source: digits and icons from its fonts, the photos of its buy menu.
+"""The HUD pictures of Counter-Strike: Source: digits and icons from its fonts, the photos of its buy menu.
+
+    python dev-tools/hud_source.py "<Counter-Strike Source>/cstrike"
+
+writes Counter-Strike/images/hud_source.png and .xml. (The pictures of the 1.6 HUD need no tool: the mod reads them from its sprites.)
 
 Everything is drawn at DENSITY pixels per pixel of the 1280 x 720 HUD (so it is sharp at 1920 x 1080), under the name of the 1.6 picture
 it replaces with S_ in front. mod_textures.txt and clientscheme.res say which letter of which font is what, and how tall.
 """
 import struct
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -132,3 +137,31 @@ def pictures(cstrike):
         photo[photo[..., 3] == 0] = 0
         out['photo_' + name] = photo
     return {'S_' + name: picture for name, picture in out.items()}
+
+
+def main():
+    if len(sys.argv) != 2:
+        raise SystemExit(__doc__)
+    want = pictures(Path(sys.argv[1]))
+    place, x, y, row = {}, 0, 0, 0                               # shelves, tallest first; weapons with the same ammo share a picture
+    for picture in sorted({id(p): p for p in want.values()}.values(), key=lambda p: (-p.shape[0], -p.shape[1])):
+        h, w = picture.shape[:2]
+        if x + w + 1 > 1024:
+            x, y, row = 0, y + row, 0
+        place[id(picture)] = (x, y)
+        x, row = x + w + 1, max(row, h + 1)
+    atlas = np.zeros((y + row, 1024, 4), np.uint8)
+    atlas[..., :3] = 255
+    xml = ['<TextureAtlas imagePath="hud_source.png">']
+    for name, picture in sorted(want.items()):
+        (x, y), (h, w) = place[id(picture)], picture.shape[:2]
+        atlas[y:y + h, x:x + w] = picture
+        xml.append(f'<SubTexture name="{name}" x="{x}" y="{y}" width="{w}" height="{h}"/>')
+    out = Path(__file__).resolve().parents[1] / 'Counter-Strike/images'
+    Image.fromarray(atlas).save(out / 'hud_source.png', optimize=True)
+    (out / 'hud_source.xml').write_text('\n'.join(xml + ['</TextureAtlas>']) + '\n')
+    print(out / 'hud_source.png', atlas.shape[1], 'x', atlas.shape[0], len(want), 'pictures')
+
+
+if __name__ == '__main__':
+    main()

@@ -42,13 +42,16 @@ local function avatarOf(s)                                  -- the name to draw 
     if AVATAR[name] then return name end
     return nil, WHY[name]
 end
+local REASON = { ['The bomb detonated'] = 'Target_Bombed', ['Bomb has been defused'] = 'Bomb_Defused', ['All hostages have been rescued'] = 'All_Hostages_Rescued',
+    ['The hostages were not rescued'] = 'Hostages_Not_Rescued', ['The VIP has been assassinated!'] = 'VIP_Assassinated', ['The VIP has escaped!'] = 'VIP_Escaped',
+    ['The terrorists have escaped!'] = 'Terrorists_Escaped' }              -- in the words of the game
 function winPanel(winner, reason)                           -- true: it is on the screen, no banner needed
     if CV.cl_hud ~= 1 or not MADE.csWinBG or game.mode == 'sandbox' then return false end
     local drawn = winner ~= 0 and winner ~= 1
     setText('csWinT', drawn and OG.lang('Cstrike_TitlesTXT_Round_Draw', 'Round Draw') or winner == 1 and OG.lang('Cstrike_TitlesTXT_CTs_Win', 'Counter-Terrorists Win')
         or OG.lang('Cstrike_TitlesTXT_Terrorists_Win', 'Terrorists Win'))
     setTextColor('csWinT', drawn and 'FFFFFF' or teamColor(winner))
-    setText('csWinR', reason or '')
+    setText('csWinR', REASON[reason] and OG.title(REASON[reason], reason) or reason or '')
     showWin(true)
     return true
 end
@@ -147,16 +150,17 @@ local function place()
     box('csSpecTop', 0, 0, W, 78)
     if bars then
         box('csSpecBG', 0, H - 84, W, 84)
-        put('csSpecName', W / 2 - 210, H - 78)
-        put('csSpecInfo', W / 2 - 210, H - 53)
-        put('csSpecHelp', W / 2 - 210, H - 27)
+        put('csSpecName', W / 2 - 330, H - 78)
+        put('csSpecInfo', W / 2 - 330, H - 53)
+        put('csSpecHelp', W / 2 - 330, H - 27)
     elseif not TOUCH then
-        box('csSpecBG', W / 2 - 230, H - 174, 460, 78)
-        put('csSpecName', W / 2 - 210, H - 167)
-        put('csSpecInfo', W / 2 - 210, H - 140)
-        put('csSpecHelp', W / 2 - 210, H - 114)
+        box('csSpecBG', W / 2 - 350, H - 174, 700, 78)
+        put('csSpecName', W / 2 - 330, H - 167)
+        put('csSpecInfo', W / 2 - 330, H - 140)
+        put('csSpecHelp', W / 2 - 330, H - 114)
     end
     for _, tag in ipairs({ 'csSpecName', 'csSpecInfo' }) do setTextAlignment(tag, bars and 'center' or 'left') end
+    if not TOUCH then for _, tag in ipairs({ 'csSpecName', 'csSpecInfo', 'csSpecHelp' }) do setProperty(tag .. '.fieldWidth', 660) end end
 end
 GM.on('createHud', function()
     mkRect('csWinBG', 0, 0, 4, 4, '303030', 0.75)

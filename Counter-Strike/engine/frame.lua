@@ -337,10 +337,10 @@ function updateSpotting(dt)
     end
 end
 
--- In-between poses (dev-tools/bake_blends.py): the 3D models only have 6-8 keyframes per stride, so the baker appends blended poses
--- after the keyframes and we pick the nearest one for the exact phase of the cycle. The layout must match that script:
+-- In-between poses: 6-8 keyframes per stride are not enough, so engine/raw/players.lua puts blended poses after the keyframes (its lists of
+-- chains must match these) and we pick the nearest one for the exact phase of the cycle:
 --   index = base + (poses of the chains before) + pair * (steps - 1) + (step - 1)
-BL = { hipDrop = { [0] = 12.94, [1] = 10.46 } }    -- a global on purpose: the script is at Lua's limit of 200 locals
+BL = {}                                       -- a global on purpose: the script is at Lua's limit of 200 locals
 function BL.chains(base, list)                 -- list of { first, count, steps, wraps }
     local chains, at = {}, base
     for i, c in ipairs(list) do
@@ -373,15 +373,12 @@ function BL.pose(c, f)
     return c.at + i * (c.steps - 1) + (step - 1), a, b, step / c.steps
 end
 
--- pose numbers, in the order dev-tools/bake_assets.py lays out the player atlas.  blend: use the in-between poses (3D models only)
-function posesFor(s, blend)
+-- pose numbers, in the order of player() in engine/raw/players.lua
+function posesFor(s)
     if not s.alive then
         local g = min(4, (clock - s.deadAt) * 7)
-        if blend then
-            local pose = BL.pose(s.headshot and BL.diehs or BL.die, g)
-            return -1, pose, s.ang, 0
-        end
-        return -1, 52 + (s.headshot and 5 or 0) + floor(g), s.ang, 0
+        local pose = BL.pose(s.headshot and BL.diehs or BL.die, g)
+        return -1, pose, s.ang, 0
     end
     local legs, legYaw, dz = 0, s.ang, nil
     local hop = flagOn(s, FLAG.hop)                         -- only a jump has the jump legs: off a ledge or down the stairs they keep walking
@@ -392,21 +389,15 @@ function posesFor(s, blend)
         local reverse = abs(turn) > 1.92                    -- backpedalling: face forward, play the cycle backwards
         if reverse then turn = angDiff(s.ang, s.moveYaw + PI) end
         legYaw = s.ang + max(-1.2, min(1.2, turn))
-        local first, count, stride = 4, 8, 150
-        if s.duck then first, count, stride = 12, 6, 85
-        elseif s.speed < 150 then first, count, stride = 18, 6, 135 end
-        local f = floor(s.cycle / stride * count) % count
-        if reverse then f = count - 1 - f end
-        legs = first + f
-        if blend then
-            local g = s.cycle / stride * count
-            if reverse then g = count - 1 - g end
-            local ch = s.duck and BL.duck or (s.speed < 150 and BL.walk or BL.run)
-            local a, b, t
-            legs, a, b, t = BL.pose(ch, g)
-            local dzs = LEG_DZ[s.team]
-            dz = dzs[a + 1] + (dzs[b + 1] - dzs[a + 1]) * t
-        end
+        local ch, stride = BL.run, 150
+        if s.duck then ch, stride = BL.duck, 85
+        elseif s.speed < 150 then ch, stride = BL.walk, 135 end
+        local g = s.cycle / stride * ch.count
+        if reverse then g = ch.count - 1 - g end
+        local a, b, t
+        legs, a, b, t = BL.pose(ch, g)
+        local dzs = LEG_DZ[s.team]
+        dz = dzs[a + 1] + (dzs[b + 1] - dzs[a + 1]) * t
     elseif s.duck then
         legs = 1
     end
@@ -425,12 +416,12 @@ function posesFor(s, blend)
     end
     local shield = flagOn(s, FLAG.shield) and s.team == 1 and BSP.shields()
     if shield then torso = SHIELD.pose(s, w, since) end
-    -- upper bodies are baked at the height of standing or of crouched hips: move them to the hips of the legs shown below them
+    -- upper bodies are made at the height of standing or of crouched hips: move them to the hips of the legs shown below them
     -- (the knife and the grenades only have standing ones; in the air the legs are standing ones, also when you crouch)
     dz = dz or LEG_DZ[s.team][legs + 1]
     if s.duck then
-        if not hop then dz = dz - BL.hipDrop[s.team] end
-        if w < 4 or shield then dz = dz + BL.hipDrop[s.team] end
+        if not hop then dz = dz - HIP_DROP[s.team] end
+        if w < 4 or shield then dz = dz + HIP_DROP[s.team] end
     end
     return legs, torso, legYaw, dz
 end
@@ -471,13 +462,12 @@ function V.drawMap()
     BSP.camera(at.x, at.y, ez, yaw, pitch, fovTan, roll)
 
     local slots = 0
-    local blend = BSP.blends()                              -- in-between poses baked? then animations run at the full frame rate
     local ddt = min(0.1, max(0, clock - (V.lastDrawAt or clock)))
     V.lastDrawAt = clock
     for _, s in ipairs(order) do
         local visible = s.alive or s.deadAt > 0
         if (cam or not (s == ct and (s.alive or clock - s.deadAt < 2.0))) and visible and s.x > -400 and slots < NPL then
-            local legs, torso, legYaw, dz = posesFor(s, blend)
+            local legs, torso, legYaw, dz = posesFor(s)
             if legs >= 0 then                               -- the hips turn towards the way you run instead of snapping to it
                 if not s.legYawS or not s.legYawOn then s.legYawS = legYaw
                 else s.legYawS = s.legYawS + angDiff(s.legYawS, legYaw) * min(1, ddt * 16) end
@@ -523,7 +513,7 @@ function V.drawMap()
         elseif V.waterHex then
             V.waterHex = nil
             setProperty('csWater.alpha', 0)
-            BSP.clearColor(0x96B0CD)                         -- the sky colour of the map (bsp2port.py SKY_COLOR)
+            BSP.clearColor(0x96B0CD)                         -- the sky colour of the map (SKY_COLOR in engine/raw/mesh.lua)
         end
     end
 

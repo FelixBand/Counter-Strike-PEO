@@ -17,7 +17,7 @@ function TR.note(text) V.buyNote, V.buyNoteUntil = text, clock + 2.5 end
 -- ===== teammates =====
 local function attacked(sid)
     local s = ships[sid]
-    if s and me and s.team == me.team then pushFeed(s.name .. ' attacked a teammate') end
+    if s and me and s.team == me.team then pushFeed(OG.title('Game_teammate_attack', '%s1 attacked a teammate', s.name)) end
 end
 onNet('TA', function(_, v) attacked(v[1]) end)
 
@@ -73,7 +73,7 @@ onNet('TB', function(sid, v)
 end)
 
 -- ===== even teams =====
-local SAID = { 'Auto-Team Balance next round', 'The teams have been balanced', 'The teams are uneven: somebody could change sides in the room' }
+local SAID = { OG.title('Auto_Team_Balance_Next_Round', 'Auto-Team Balance next round'), 'The teams have been balanced', 'The teams are uneven: somebody could change sides in the room' }
 local function tell(n) pushFeed(SAID[n]) net('TN|' .. n) end
 onNet('TN', function(sid, v) local text = SAID[tonumber(v[1]) or 0] if sid == authoritySid() and text then pushFeed(text) end end)
 

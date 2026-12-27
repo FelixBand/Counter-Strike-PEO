@@ -80,8 +80,8 @@ local function give()
 end
 
 function SHIELD.buy(price)
-    if not teamAllows(EQUIP.shield.team, me.team) then return false, 'Not for your team' end
-    if flagOn(me, FLAG.shield) then return false, 'You already have that' end
+    if not teamAllows(EQUIP.shield.team, me.team) then return false, OG.title('Weapon_Not_Available', 'Not for your team') end
+    if flagOn(me, FLAG.shield) then return false, OG.title('Already_Have_One', 'You already have that') end
     if me.inv[W_ELITE] then return false, 'Not with the Dual Berettas' end
     local gun = botHasSlot(me, 1)
     if gun then                                              -- it takes the hand of the primary weapon

@@ -129,15 +129,15 @@ end
 function buyItem(s, id)
     if VIP and VIP.is(s) then return false, VIP.NO_BUY end
     local price = EQUIP[id] and equipPrice(s, id) or weapons[id].price
-    if s.money < price then return false, 'Not enough money' end
+    if s.money < price then return false, OG.title('Not_Enough_Money', 'Not enough money') end
     if id == 'defuser' then
-        if not teamAllows(EQUIP.defuser.team, s.team) then return false, 'Not for your team' end
-        if s.kit then return false, 'You already have that' end
+        if not teamAllows(EQUIP.defuser.team, s.team) then return false, OG.title('Weapon_Not_Available', 'Not for your team') end
+        if s.kit then return false, OG.title('Already_Have_One', 'You already have that') end
         s.kit, s.money = true, s.money - price
         return true
     end
     if id == 'nvg' then
-        if s.nvg then return false, 'You already have that' end
+        if s.nvg then return false, OG.title('Already_Have_One', 'You already have that') end
         s.nvg, s.money = true, s.money - price
         if s == me then playCsSound('cstrike/items/equip_nvg', 0.8) end
         return true
@@ -145,15 +145,17 @@ function buyItem(s, id)
     if id == 'shield' then return SHIELD.buy(price) end
     if EQUIP[id] then
         local wantHelmet = id == 'helmet'
-        if s.armor >= 100 and (s.helmet or not wantHelmet) then return false, 'You already have that' end
+        if s.armor >= 100 and (s.helmet or not wantHelmet) then
+            return false, OG.title(s.helmet and 'Already_Have_Kevlar_Helmet' or 'Already_Have_Kevlar', 'You already have that')
+        end
         s.armor, s.helmet = 100, s.helmet or wantHelmet
         if s == me then SFX.armor() end
     else
         local w = weapons[id]
-        if not teamAllows(w.team, s.team) then return false, 'Not for your team' end
-        if s.inv[id] and w.kind ~= 'nade' then return false, 'You already have that' end
+        if not teamAllows(w.team, s.team) then return false, OG.title('Weapon_Not_Available', 'Not for your team') end
+        if s.inv[id] and w.kind ~= 'nade' then return false, OG.title('Already_Have_One', 'You already have that') end
         if w.dual and flagOn(s, FLAG.shield) then return false, 'Not with a shield' end
-        if not giveWeapon(s, id) then return false, 'You cannot carry more' end
+        if not giveWeapon(s, id) then return false, OG.title('Cannot_Carry_Anymore', 'You cannot carry more') end
         if s == me and w.buyReserve ~= nil then ammo[id].reserve = w.buyReserve end
     end
     s.money = s.money - price
@@ -171,8 +173,8 @@ function buyAmmo(slot, all)
     if not id then return false, 'You have no such weapon' end
     local w, a = weapons[id], ammo[id]
     local clip = AMMO_CLIP[w.ammo or w.bullet] or AMMO_CLIP['556']
-    if a.reserve >= w.reserve then return false, 'You cannot carry more' end
-    if me.money < clip[2] then return false, 'Not enough money' end
+    if a.reserve >= w.reserve then return false, OG.title('Cannot_Carry_Anymore', 'You cannot carry more') end
+    if me.money < clip[2] then return false, OG.title('Not_Enough_Money', 'Not enough money') end
     repeat
         a.reserve, me.money = min(w.reserve, a.reserve + clip[1]), me.money - clip[2]
     until not all or a.reserve >= w.reserve or me.money < clip[2]

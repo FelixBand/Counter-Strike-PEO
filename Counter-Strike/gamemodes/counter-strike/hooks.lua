@@ -260,15 +260,11 @@ function H.drawSoldiers(ct)
             local flinch = clock - (h.flinchAt or -9)
             if h.state == 3 then
                 local f = (clock - (h.deadAt or 0)) * 3.2
-                pose = BSP.hostageBlends() and BL.pose(BL.host[4], f) or 18 + min(5, floor(f))
+                pose = BL.pose(BL.host[4], f)
             elseif flinch < HOST.FLINCH and clock >= (h.walkUntil or 0) then pose = 24 + floor(flinch / HOST.FLINCH * 4)
-            elseif BSP.hostageBlends() then
-                if h.state == 0 then pose = BL.pose(BL.host[1], clock * 9.8)
-                elseif clock < (h.walkUntil or 0) then pose = BL.pose(BL.host[3], clock * 9.4)
-                else pose = BL.pose(BL.host[2], clock * 2.4) end
-            elseif h.state == 0 then pose = floor(clock * 9.8) % 6
-            elseif clock < (h.walkUntil or 0) then pose = 10 + floor(clock * 9.4) % 8
-            else pose = 6 + floor(clock * 2.4) % 4 end
+            elseif h.state == 0 then pose = BL.pose(BL.host[1], clock * 9.8)
+            elseif clock < (h.walkUntil or 0) then pose = BL.pose(BL.host[3], clock * 9.4)
+            else pose = BL.pose(BL.host[2], clock * 2.4) end
             if not BSP.hostage(19 + i, (i - 1) % 2, pose, h.ang, h.x, h.y, h.jumpZ) then
                 local legs, torso, legYaw, dz = posesFor(h)
                 BSP.soldier(19 + i, 1, legs, torso, h.ang, legYaw, dz, h.x, h.y, h.jumpZ, ct.x, ct.y)

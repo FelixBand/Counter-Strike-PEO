@@ -4,7 +4,7 @@ local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, 
 -- ===== state ================================================================================================================
 online = false
 aiNoise = function() end                  -- set by the bot AI: lets bots hear gunfire, footsteps, grenades and the bomb
-BSP = nil                              -- set when the song is a converted map (maps/<song>/), see maps/bsp_world.lua
+BSP = nil                              -- set when the song is a map (cstrike/maps/<song>.bsp), see engine/bsp_world.lua
 CHEATS = { botStop = false, on = false, typing = false, chatReady = false }
 meSid = 'me'
 me = nil

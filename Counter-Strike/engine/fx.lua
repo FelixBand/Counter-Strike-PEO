@@ -1,5 +1,5 @@
 -- bullet holes, blood, shells, sparks, lights, flashlight, night vision
--- Everything here is drawn from one picture (dev-tools/bake_effects.py) with a few meshes that are made once: the decals share one, the lights
+-- Everything here is drawn from one picture (engine/raw/sprites.lua) with a few meshes that are made once: the decals share one, the lights
 -- share one, puffs, blood and sparks share one. Each has a fixed number of quads; a new effect takes the oldest quad.
 local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
 local random = math.random
