@@ -110,8 +110,8 @@ function canHurt(team, owner, target, isNade)
 end
 
 local function equipPrice(s, id)
-    if id == 'helmet' and s.armor >= 100 then return 350 end                  -- the helmet alone
-    if id == 'helmet' and s.helmet then return 650 end                        -- the vest alone
+    if id == 'helmet' and s.armor >= 100 then return EQUIP.helmet.price - EQUIP.kevlar.price end      -- the helmet alone
+    if id == 'helmet' and s.helmet then return EQUIP.kevlar.price end                                  -- the vest alone
     return EQUIP[id].price
 end
 

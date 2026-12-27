@@ -43,6 +43,10 @@ The game then reads them as they are, and nothing has to be converted. `.gitigno
 The code is `engine/raw.lua` (finding and reading files, pictures, sounds) with one file per kind in `engine/raw/`. A part that fails turns itself
 off, and says so on the screen: its files then come converted. `RAW.finish()` closes the files and drops the big tables when the map stands.
 
+**Rules from the original text files** (`engine/original.lua`, global `OG`): `autobuy.txt` and `rebuy.txt` (what `/autobuy` and `/rebuy` buy, and in what
+order), the prices of the buy menu and the round-end titles of `resource/cstrike_english.txt`. Without the `cstrike` folder `OG` answers nil and the
+code keeps its own numbers, so nothing changes for a mod that ships converted files only.
+
 ---
 
 # Asset tools

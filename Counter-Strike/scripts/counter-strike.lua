@@ -26,6 +26,7 @@
 local MODULES = {
     'engine/constants',
     'engine/raw',
+    'engine/original',
     'engine/gamemode',
     'engine/weapons',
     'engine/generated',

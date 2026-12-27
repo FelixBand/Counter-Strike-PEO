@@ -2,29 +2,48 @@
 local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
 -- Autobuy, rebuy and three sets of your own. A set is a line of names, bought from left to right: "ak47 primammo helmet hegrenade".
 local SAVE = 'counterStrikeSettings'                        -- the file of the player's own settings (engine/cvars.lua)
--- the original's autobuy.txt
-local AUTOBUY = 'm4a1 ak47 famas galil p90 mp5 primammo secammo defuser helmet'
-local ORDER = { [1] = 1, nade = 2, [2] = 3 }                -- rebuy: the big gun first, then grenades, then the pistol
+-- the original's autobuy.txt and rebuy.txt (cstrike/, read by engine/original.lua; without the folder the lines below are the same lists)
+local AUTOBUY = OG.autobuy() or 'm4a1 ak47 famas galil p90 mp5 primammo secammo defuser vesthelm vest'
+local REBUY = OG.rebuy() or { 'primaryweapon', 'primaryammo', 'defuser', 'armor', 'hegrenade', 'flashbang', 'smokegrenade', 'secondaryweapon', 'secondaryammo', 'nightvision' }
+-- the names the original's console commands know a thing by (the list at the top of autobuy.txt) -> the key of ours
+local ALIAS = { cv47 = 'ak47', defender = 'galil', krieg552 = 'sg552', magnum = 'awp', d3au1 = 'g3sg1', clarion = 'famas', bullpup = 'aug',
+    krieg550 = 'sg550', ['9x19mm'] = 'glock18', glock = 'glock18', km45 = 'usp', nighthawk = 'deagle', ['228compact'] = 'p228', fn57 = 'fiveseven',
+    elites = 'elite', ['12gauge'] = 'm3', autoshotgun = 'xm1014', mp = 'tmp', smg = 'mp5', c90 = 'p90', flash = 'flashbang', hegren = 'hegrenade',
+    sgren = 'smokegrenade', vest = 'kevlar', vesthelm = 'helmet', nvgs = 'nvg' }
 local AMMO_OF = { primammo = 1, secammo = 2 }
 local busy = false
 
--- what I carry, as a set
+-- what I carry, as a set: in the order of the categories of rebuy.txt
 local function loadout()
-    local guns, out = { {}, {}, {} }, {}
-    for id, w in ipairs(weapons) do
-        local at = me.inv[id] and not w.hidden and ORDER[w.kind == 'nade' and 'nade' or w.slot]
-        if at then for _ = 1, at == 2 and ammo[id].clip or 1 do table.insert(guns[at], w.key) end end
+    local out = {}
+    local function add(name) out[#out + 1] = name end
+    local function held(slot)                               -- the guns of a slot, as keys
+        local list = {}
+        for id, w in ipairs(weapons) do
+            if me.inv[id] and not w.hidden and w.kind ~= 'nade' and w.slot == slot then list[#list + 1] = w.key end
+        end
+        return list
     end
-    local function add(list) for _, name in ipairs(list) do out[#out + 1] = name end end
-    add(guns[1])
-    if guns[1][1] then out[#out + 1] = 'primammo' end
-    if flagOn(me, FLAG.shield) then out[#out + 1] = 'shield' end
-    if me.kit then out[#out + 1] = 'defuser' end
-    if me.armor > 0 then out[#out + 1] = me.helmet and 'helmet' or 'kevlar' end
-    add(guns[2])
-    add(guns[3])
-    if guns[3][1] then out[#out + 1] = 'secammo' end
-    if me.nvg and EQUIP.nvg then out[#out + 1] = 'nvg' end
+    local function nade(key)
+        for id, w in ipairs(weapons) do
+            if w.key == key and me.inv[id] then for _ = 1, ammo[id].clip do add(key) end end
+        end
+    end
+    local CATEGORY = {
+        primaryweapon = function() for _, key in ipairs(held(1)) do add(key) end if flagOn(me, FLAG.shield) then add('shield') end end,   -- (the shield is one)
+        primaryammo = function() if held(1)[1] then add('primammo') end end,
+        defuser = function() if me.kit then add('defuser') end end,
+        armor = function() if me.armor > 0 then add(me.helmet and 'helmet' or 'kevlar') end end,
+        hegrenade = function() nade('hegrenade') end,
+        flashbang = function() nade('flashbang') end,
+        smokegrenade = function() nade('smokegrenade') end,
+        secondaryweapon = function() for _, key in ipairs(held(2)) do add(key) end end,
+        secondaryammo = function() if held(2)[1] then add('secammo') end end,
+        nightvision = function() if me.nvg and EQUIP.nvg then add('nvg') end end,
+    }
+    for _, category in ipairs(REBUY) do
+        if CATEGORY[category] then CATEGORY[category]() end
+    end
     return table.concat(out, ' ')
 end
 
@@ -41,6 +60,7 @@ local function buySet(set, auto)
     local before, got, nades = me.money, false, {}
     busy = true
     for name in string.gmatch(set, '%S+') do
+        name = ALIAS[name] or name
         local id, w = weaponByKey(name)
         if AMMO_OF[name] then got = buyAmmo(AMMO_OF[name], true) or got
         elseif EQUIP[name] then

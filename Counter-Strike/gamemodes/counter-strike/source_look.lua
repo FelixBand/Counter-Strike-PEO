@@ -45,7 +45,8 @@ end
 function winPanel(winner, reason)                           -- true: it is on the screen, no banner needed
     if CV.cl_hud ~= 1 or not MADE.csWinBG or game.mode == 'sandbox' then return false end
     local drawn = winner ~= 0 and winner ~= 1
-    setText('csWinT', drawn and 'Round Draw' or winner == 1 and 'Counter-Terrorists Win' or 'Terrorists Win')
+    setText('csWinT', drawn and OG.lang('Cstrike_TitlesTXT_Round_Draw', 'Round Draw') or winner == 1 and OG.lang('Cstrike_TitlesTXT_CTs_Win', 'Counter-Terrorists Win')
+        or OG.lang('Cstrike_TitlesTXT_Terrorists_Win', 'Terrorists Win'))
     setTextColor('csWinT', drawn and 'FFFFFF' or teamColor(winner))
     setText('csWinR', reason or '')
     showWin(true)
