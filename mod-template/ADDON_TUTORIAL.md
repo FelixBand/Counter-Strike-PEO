@@ -17,7 +17,7 @@ Use lowercase letters, digits and `_` in the name of the map: no spaces, no dots
 
 A **map pack** is a small Psych Online mod that carries one or more maps. When someone in an online room picks one of them, everybody who
 doesn't have the pack yet gets Psych Online's normal "Do you want to download this mod?" prompt. Everyone still needs the
-**Counter-Strike** mod itself.
+**Counter-Strike** mod itself. The pack can offer to download it for them: see *Installing Counter-Strike for you* below.
 
 This folder is an empty one. To make it yours:
 
@@ -34,6 +34,7 @@ This folder is an empty one. To make it yours:
 MyMapPack/
   pack.json                       the mod's name; "runsGlobally": true
   mod_url.txt                     the download link (see below)
+  lumod/*.lua                     offers to download the Counter-Strike mod when it is missing (see below)
   weeks/srcmod.json               puts the maps in Freeplay and in the song list of a room
   data/my_map/my_map.json         an empty chart. The "song" is only the way a map gets started
   data/my_map/load-cs.lua         finds the Counter-Strike mod and starts the game (the same file for every map)
@@ -112,3 +113,15 @@ one to the `"GoldSrcVersion"` in the charts, and players whose charts differ fro
 - **A pack is global** (`"runsGlobally": true`): that is how the game finds its files. Anything else you put in it (menu pictures,
   sounds, characters) is visible to every other mod too.
 - **Freeplay icon:** put `icon-<name>.png` in `images/icons/` and write `<name>` in the entry of the week file.
+
+
+## Installing Counter-Strike for you (lumod)
+
+*lumod* is built into Psych Online: a Lua file named after a game state (`lumod/MainMenuState.lua`, `lumod/FreeplayState.lua`,
+`lumod/RoomState.lua`) runs together with that state, in the menus and the lobby too, not only in a song. Because `pack.json` says
+`"runsGlobally": true`, those files run whichever mod is the current one.
+
+The three files are the same: when no installed mod is called `Counter-Strike`, Psych Online's normal *"Do you want to download this
+mod?"* window opens with the link of the Counter-Strike mod, once per session. Yes installs it like any other mod; no leaves things as they are.
+Packs made in the Studio get the folder by themselves. Copy a file to another state's name (`FindRoomState.lua`, `OnlineState.lua`...) to ask there too.
+It needs a Psych Online that has lumod; in one without it the files do nothing.

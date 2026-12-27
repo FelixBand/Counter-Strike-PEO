@@ -624,7 +624,25 @@ def new_pack(parent, name, title=None, description=None):
     icon = template_file('images', 'icons', 'icon-hlmod.png')
     (p / 'images' / 'icons').mkdir(parents=True, exist_ok=True)
     (p / 'images' / 'icons' / 'icon-hlmod.png').write_bytes(icon.read_bytes() if icon else base64.b64decode(studio_assets.ICON))
+    install_lumod(p)
     return p
+
+
+LUMOD_STATES = ('MainMenuState', 'FreeplayState', 'RoomState')
+
+
+def lumod_text():
+    import studio_assets
+    t = template_file('lumod', 'MainMenuState.lua')
+    return t.read_text(encoding='utf-8').replace('\r\n', '\n') if t else studio_assets.LUMOD
+
+
+def install_lumod(pack):
+    """lumod/<State>.lua: when the Counter-Strike mod is not installed, Psych Online offers to download it (needs a build with lumod)."""
+    d = Path(pack) / 'lumod'
+    d.mkdir(parents=True, exist_ok=True)
+    for st in LUMOD_STATES:
+        (d / f'{st}.lua').write_text(lumod_text(), encoding='utf-8', newline='\n')
 
 
 def zip_pack(mod, dest=None, url=None):
@@ -680,6 +698,9 @@ def doctor():
     t = template_file('data', 'my_map', 'load-cs.lua')
     if t and t.read_text(encoding='utf-8').replace('\r\n', '\n') != studio_assets.LOADER:
         out.append((False, 'mod-template/data/my_map/load-cs.lua differs from the copy in studio_assets.py: paste the new one there'))
+    lt = template_file('lumod', 'MainMenuState.lua')
+    if lt and lt.read_text(encoding='utf-8').replace('\r\n', '\n') != studio_assets.LUMOD:
+        out.append((False, 'mod-template/lumod/MainMenuState.lua differs from the copy in studio_assets.py: paste the new one there'))
     inst = find_installs()
     out.append((bool(inst), 'Counter-Strike installs found: ' + ', '.join(map(str, inst)) if inst else 'no Steam install of Counter-Strike 1.6 found here (you can pick its folder yourself)'))
     return out
