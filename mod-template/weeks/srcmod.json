@@ -11,7 +11,5 @@
  "hideStoryMode": true,
  "weekName": "csaddon",
  "difficulties": "Normal",
- "songs": [
-  ["my_map", "hlmod", [255, 120, 40]]
- ]
+ "songs": []
 }

@@ -9,7 +9,7 @@ for a tool to do:
 
 Only the standard library is used here, so the command line works without PyQt6.
 """
-import json, os, re, shutil, struct, subprocess, sys, zipfile
+import json, os, re, shutil, struct, sys, zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -457,10 +457,29 @@ def find_nav(bsp):
     return None
 
 
+def iter_wads(folder):
+    try:
+        return [f for f in Path(folder).iterdir() if f.suffix.lower() == '.wad']      # (.WAD too: a file system can be case sensitive)
+    except OSError:
+        return []
+
+
+def game_bases(mod):
+    """The mod itself and every Counter-Strike mod it can lean on: a pack needs no texture file that the Counter-Strike mod already has."""
+    mod = Path(mod)
+    bases = [mod, game_mod(), mod.parent / 'Counter-Strike', *(m.path for m in find_mods() if m.is_game)]
+    out, seen = [], set()
+    for b in bases:
+        if b and Path(b).is_dir() and Path(b).resolve() not in seen:
+            seen.add(Path(b).resolve())
+            out.append(Path(b))
+    return out
+
+
 def find_wads(needed, bsp, mod, extra_dirs=()):
     """The WADs a map asks for. Skips the ones the mod already has. Returns (to_copy, already_there, missing)."""
-    bases = [Path(mod)] + ([game_mod()] if game_mod() else [])            # (a pack can lean on the Counter-Strike mod's texture files)
-    have = {f.name.lower() for b in bases for n in GAME_FOLDERS for f in (b / n).glob('*.wad')}
+    have = {f.name.lower() for b in game_bases(mod) for n in GAME_FOLDERS for f in iter_wads(b / n)}
+
     dirs = []
     p = Path(bsp).resolve().parent
     for d in [p, *list(p.parents)[:3]]:
@@ -468,12 +487,8 @@ def find_wads(needed, bsp, mod, extra_dirs=()):
     dirs += [Path(d) for d in extra_dirs] + [i / 'cstrike' for i in find_installs()] + [i / 'valve' for i in find_installs()]
     index = {}
     for d in dirs:
-        try:
-            for f in d.iterdir():
-                if f.suffix.lower() == '.wad':
-                    index.setdefault(f.name.lower(), f)
-        except OSError:
-            continue
+        for f in iter_wads(d):
+            index.setdefault(f.name.lower(), f)
     copy = [index[n] for n in needed if n not in have and n in index]
     there = [n for n in needed if n in have]
     missing = [n for n in needed if n not in have and n not in index]
@@ -535,14 +550,20 @@ def add_map(bsp, mod, nav=None, wad_dirs=(), name=None, log=log_print):
     return {'name': name, 'kind': info.kind, 'warnings': warn, 'info': info}
 
 
+def template_file(*parts):
+    """A file of mod-template/ if this checkout has it, else None."""
+    f = TEMPLATE.joinpath(*parts)
+    return f if f.is_file() else None
+
+
 def install_loader(mod, name):
     """A map pack starts the game through data/<map>/load-cs.lua (the same file for every map)."""
-    src = TEMPLATE / 'data' / 'my_map' / 'load-cs.lua'
-    if not src.is_file():
-        raise StudioError('mod-template/data/my_map/load-cs.lua is missing from this copy of the repository.')
+    import studio_assets
+    src = template_file('data', 'my_map', 'load-cs.lua')
+    text = src.read_text(encoding='utf-8') if src else studio_assets.LOADER
     dst = Path(mod) / 'data' / name / 'load-cs.lua'
     dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(src, dst)
+    dst.write_text(text, encoding='utf-8', newline='\n')
 
 
 def remove_map(mod, name):
@@ -599,10 +620,10 @@ def new_pack(parent, name, title=None, description=None):
                                  'restart': False, 'runsGlobally': True, 'color': [255, 120, 40]})
     write_json(p / 'stages' / 'bl.json', BLANK_STAGE)
     write_json(own_week(p), new_week(p))
-    icon = TEMPLATE / 'images' / 'icons' / 'icon-hlmod.png'
-    if icon.is_file():
-        (p / 'images' / 'icons').mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(icon, p / 'images' / 'icons' / icon.name)
+    import base64, studio_assets
+    icon = template_file('images', 'icons', 'icon-hlmod.png')
+    (p / 'images' / 'icons').mkdir(parents=True, exist_ok=True)
+    (p / 'images' / 'icons' / 'icon-hlmod.png').write_bytes(icon.read_bytes() if icon else base64.b64decode(studio_assets.ICON))
     return p
 
 
@@ -627,12 +648,23 @@ def zip_pack(mod, dest=None, url=None):
 
 
 def bump_version(mods, to=None):
-    """Make everybody update: add one to GoldSrcVersion in the charts (dev-tools/bump_version.py does the work)."""
-    args = [sys.executable, str(HERE / 'bump_version.py')] + ([str(to)] if to else []) + [str(m) for m in mods]
-    r = subprocess.run(args, capture_output=True, text=True)
-    if r.returncode:
-        raise StudioError((r.stderr or r.stdout).strip() or 'bump_version.py failed')
-    return r.stdout.strip()
+    """Make everybody update: set (default: add one to) "GoldSrcVersion" in every chart of the mods. Psych Online offers the update to players
+    whose charts differ from the host's. Returns a sentence."""
+    files = [f for m in mods for f in sorted((Path(m) / 'data').glob('*/*.json'))]
+    charts = []
+    for f in files:
+        try:
+            data = json.loads(f.read_text(encoding='utf-8'))
+        except (ValueError, OSError):
+            continue
+        if isinstance(data.get('song'), dict):
+            charts.append((f, data))
+    now = max([d['song'].get('GoldSrcVersion', 0) for _, d in charts if isinstance(d['song'].get('GoldSrcVersion', 0), int)] or [0])
+    new = to if to else now + 1
+    for f, d in charts:
+        d['song']['GoldSrcVersion'] = new
+        f.write_text(json.dumps(d, separators=(', ', ': ')), encoding='utf-8')
+    return f'GoldSrcVersion = {new}: {len(charts)} chart(s) updated in {len(mods)} mod folder(s)'
 
 
 # ----- what is installed -----------------------------------------------------------------------------------------------------
@@ -644,6 +676,10 @@ def doctor():
     if gm:
         for st in folder_status(gm):
             out.append((st.ok, f'{st.name}/: {st.summary()}' + (' (' + '; '.join(st.notes) + ')' if st.notes else '')))
+    import studio_assets
+    t = template_file('data', 'my_map', 'load-cs.lua')
+    if t and t.read_text(encoding='utf-8').replace('\r\n', '\n') != studio_assets.LOADER:
+        out.append((False, 'mod-template/data/my_map/load-cs.lua differs from the copy in studio_assets.py: paste the new one there'))
     inst = find_installs()
     out.append((bool(inst), 'Counter-Strike installs found: ' + ', '.join(map(str, inst)) if inst else 'no Steam install of Counter-Strike 1.6 found here (you can pick its folder yourself)'))
     return out

@@ -16,6 +16,15 @@ Adding a map copies the `.bsp`, its `.nav` (bots) and the `.wad` files it asks f
 Freeplay at once. The game does the same when a map starts (`engine/raw/custom.lua`); Studio only does it ahead of time. Without `--mod` the
 Counter-Strike mod next to `dev-tools` is used. `studio_core.py` is the logic with no window in it.
 
+**Stand-alone app** (build on each system you want it for; PyInstaller does not cross-compile). No data files to bundle: `studio_assets.py` holds
+the pack loader and icon (`doctor` says when it differs from `mod-template/data/my_map/load-cs.lua`):
+
+    pip install PyQt6 pyinstaller
+    cd dev-tools
+    pyinstaller --noconfirm --windowed --name GoldSrcStudio studio.py          (output: dev-tools/dist/GoldSrcStudio/)
+
+Put the app next to the `Counter-Strike` folder (or in Psych Online's folder), or pick the mod with Browse.
+
 # How the mod works
 
 There is nothing to convert or bake. The game reads the files of Counter-Strike 1.6 as they are, while it runs.
