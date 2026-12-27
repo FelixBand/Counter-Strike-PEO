@@ -1,3 +1,4 @@
+addHaxeLibrary("IntMap", "haxe.ds") addHaxeLibrary("StringMap", "haxe.ds")
 -- the sprites the map places (env_glow, env_sprite): the glow round a lamp, grass, fire, snow. BSP.sprites (engine/raw/world.lua) says where,
 -- models/fx/map_sprites.txt which pictures there are (engine/raw/sprites.lua). The rules are the engine's (Xash3D: ref/gl/gl_sprite.c):
 --   a glow (rendermode 3) shines through everything while its middle is in sight. It fades with the distance and keeps its size on the
@@ -67,7 +68,7 @@ GM.on('createHud', function()
     end
     runHaxeCode([==[
         var W3 = game.variables.get('w3');
-        var MS = { geoms: new haxe.ds.IntMap(), all: new haxe.ds.IntMap() };
+        var MS = { geoms: new IntMap(), all: new IntMap() };
         // pictures: a line "u0 v0 u1 v1 half-width half-height roll" each; sprites: a line "first-picture upright additive red green blue alpha own-material" each
         createCallback('fxSpritesInit', function(pictures:String, sprites:String) {
             try {
@@ -88,7 +89,7 @@ GM.on('createHud', function()
                     MS.geoms.set(n, g);
                     n++;
                 }
-                var mats = new haxe.ds.StringMap();
+                var mats = new StringMap();
                 n = 0;
                 for (line in sprites.split('\n')) {
                     var f = line.split(' ').map(Std.parseFloat);

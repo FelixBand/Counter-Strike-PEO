@@ -1,3 +1,4 @@
+addHaxeLibrary("IntMap", "haxe.ds") addHaxeLibrary("StringMap", "haxe.ds")
 -- (engine/gamemode split) shared-state module: its top-level names are real globals, loaded by scripts/counter-strike.lua.
 local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
 
@@ -154,7 +155,7 @@ function onCreate()
     ]])
     runHaxeCode([[
         var csDirectionalSounds:Array<Dynamic> = [];
-        var csDirectionalById = new haxe.ds.IntMap();        // (not "new Map()": these scripts do not know Map, and the whole block would be skipped without a word)
+        var csDirectionalById = new IntMap();        // (not "new Map()": these scripts do not know Map, and the whole block would be skipped without a word)
         var csRememberDirectionalSound = function(id:Int, snd:Dynamic, loop:Bool):Void {
             for (old in csDirectionalSounds.copy()) if (old.sound == snd) {
                 csDirectionalSounds.remove(old);

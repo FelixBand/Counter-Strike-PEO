@@ -1,3 +1,4 @@
+addHaxeLibrary("IntMap", "haxe.ds") addHaxeLibrary("StringMap", "haxe.ds")
 -- Everything that is specific to a GoldSrc map (.bsp): hull collision and player movement, bot navigation on the
 -- .nav mesh, and the 3D view (Away3D, the engine behind Psych Online's 3D stages). Loaded by engine/map.lua.
 -- Coordinates are port coordinates (see engine/raw/world.lua): x right, y "down" on the radar, z up. One unit = 1 GoldSrc unit.
@@ -2190,7 +2191,7 @@ function W.createView()
     addHaxeLibrary('NullBounds', 'away3d.bounds')
     addHaxeLibrary('BoundingSphere', 'away3d.bounds')
     runHaxeCode([==[
-        var W3 = { quads: new haxe.ds.StringMap(), doors: new haxe.ds.IntMap(), skyFaces: null, posesBuilt: 0 };
+        var W3 = { quads: new StringMap(), doors: new IntMap(), skyFaces: null, posesBuilt: 0 };
         game.variables.set('w3', W3);
 
         function subGeometry(v, idx) {
@@ -2314,7 +2315,7 @@ function W.createView()
                 // translucent water (kind 2) and glass (kind 3, any brush entity with rendermode texture/additive): the page's texture drawn
                 // blended at the brush's renderamt. Blended materials are drawn after the
                 // opaque ones and do not write depth, so the floor shows through and nothing z-fights with it.
-                var waterMats = new haxe.ds.StringMap();
+                var waterMats = new StringMap();
                 function waterMat(page:Int, alpha:Int, glass:Bool) {
                     var key = (glass ? 'g' : '') + page + ':' + alpha;
                     var wm = waterMats.get(key);
@@ -2442,7 +2443,7 @@ function W.createView()
         // They are made once per cloud and only moved and turned after that: w3Quad would send 20 lists of corners every frame.
         // p: x, up, z, speed x, speed z, seconds until it reaches a wall, then the speed it bounces off with and for how long, for each sprite
         createCallback('w3Smoke', function(slot:Int, mat:Int, u0:Float, v0:Float, u1:Float, v1:Float, p) {
-            if (W3.smokes == null) W3.smokes = new haxe.ds.IntMap();
+            if (W3.smokes == null) W3.smokes = new IntMap();
             var s = W3.smokes.get(slot);
             if (s == null) {
                 var m = new TextureMaterial(W3.mats[mat].texture, true, false, false);
@@ -2592,10 +2593,10 @@ function W.createView()
                 var total = n + pitchCount * pitchPoseCount;      // pose number: the base poses, then the pitch bank sample by sample
                 // finish() in engine/raw/players.lua: a pose is the pose it shares its texture spots and triangles with, then its positions. Only the positions
                 // are parsed for every pose: a whole vertex list took 15 to 30 ms, a stutter each time somebody first died or crouched.
-                var shared = new haxe.ds.IntMap();
+                var shared = new IntMap();
                 // the file's lines by number. makePose runs every time a pose is first shown, and lines[i] of an array this long costs time
                 // proportional to its length on the older script engines (tens of ms per pose); a map answers at once. (Filled by iterating.)
-                var lineAt = new haxe.ds.IntMap();
+                var lineAt = new IntMap();
                 var lineNo = 0;
                 for (ln in lines) { lineAt.set(lineNo, ln); lineNo++; }
                 var timerCls = null;                      // (only for r_profile: if it cannot be found the timers just stay off)
@@ -2627,12 +2628,12 @@ function W.createView()
                     return g;
                 }
                 if (W3.models == null) {
-                    W3.models = new haxe.ds.IntMap();     // slot -> record; 0 T, 1 CT, 2-3 hostages, 4-5 bomb, 6-8 grenades, 9 shield, 12 VIP
-                    W3.bodies = new haxe.ds.StringMap();
+                    W3.models = new IntMap();     // slot -> record; 0 T, 1 CT, 2-3 hostages, 4-5 bomb, 6-8 grenades, 9 shield, 12 VIP
+                    W3.bodies = new StringMap();
                 }
                 // geo: the poses built so far (pose number -> geometry). A map and a record, never arrays: on the older script engines
                 // reading a[i] of a long array costs time proportional to its length, and this is read for every player every frame.
-                W3.models.set(team, { geo: new haxe.ds.IntMap(), make: makePose, base: n, mat: textured(img, true), pitchCount: pitchCount, pitchStart: pitchStart, pitchPoseCount: pitchPoseCount, total: total, lazy: head[7] == 'lazy' });
+                W3.models.set(team, { geo: new IntMap(), make: makePose, base: n, mat: textured(img, true), pitchCount: pitchCount, pitchStart: pitchStart, pitchPoseCount: pitchPoseCount, total: total, lazy: head[7] == 'lazy' });
                 geoAt(team, 0);                                // (a bad file fails here, at load, not later)
                 return 'ok ' + n + ' poses, ' + pitchCount + ' pitch samples';
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
@@ -2647,11 +2648,11 @@ function W.createView()
         function parseHands(text) {
             var lines = text.split('\n');
             var head = lines[0].split(' ');
-            var rows = new haxe.ds.IntMap();       // pitch sample -> (hand pose -> its 12 matrix floats)
+            var rows = new IntMap();       // pitch sample -> (hand pose -> its 12 matrix floats)
             for (r in 0...(Std.parseInt(head[1]) + 1)) {
                 var row = [];
                 for (s in lines[1 + r].split(' ')) if (s != '') row.push(Std.parseFloat(s));
-                var mats = new haxe.ds.IntMap();
+                var mats = new IntMap();
                 for (h in 0...Std.int(row.length / 12)) mats.set(h, row.slice(h * 12, h * 12 + 12));
                 rows.set(r, mats);
             }
@@ -2669,11 +2670,11 @@ function W.createView()
                 }
                 W3.weaponGeo = geos;
                 W3.weaponCount = n;
-                W3.weaponMap = new haxe.ds.IntMap();
+                W3.weaponMap = new IntMap();
                 for (w in 0...n) W3.weaponMap.set(w, geos[w]);
                 W3.weaponMat = textured(img, true);
                 // (a map, not an array: on the older script engines hands[i] costs time proportional to the data inside the element: ~45 ms for these)
-                W3.hands = new haxe.ds.IntMap();
+                W3.hands = new IntMap();
                 W3.hands.set(0, parseHands(handsT));
                 W3.hands.set(1, parseHands(handsCT));
                 return 'ok ' + n + ' weapons';
@@ -2681,7 +2682,7 @@ function W.createView()
         });
         // the hands of the shield poses (model slot 9), one row for all of them
         createCallback('w3ShieldHands', function(text:String) {
-            if (W3.hands == null) W3.hands = new haxe.ds.IntMap();
+            if (W3.hands == null) W3.hands = new IntMap();
             W3.hands.set(2, parseHands(text));
         });
         createCallback('w3Body', function(id:String, team:Int, legs:Int, torso:Int, x:Float, y:Float, z:Float, dz:Float, yawLeg:Float, yawTorso:Float, pitch:Float, weapon:Int) {
@@ -2800,7 +2801,7 @@ function W.createView()
             return want;
         });
         // Dropped weapons reuse the p_ weapon geometry, detached from the player hand mesh.
-        var csDroppedWeaponMeshes = new haxe.ds.StringMap<Mesh>();
+        var csDroppedWeaponMeshes = new StringMap();
         createCallback('w3DropWeapon', function(id:String, weapon:Int, x:Float, y:Float, z:Float, yaw:Float) {
             if (W3.weaponGeo == null || W3.weaponMat == null || weapon < 0 || weapon >= W3.weaponCount || W3.view == null) return;
             var m = csDroppedWeaponMeshes.get(id);
@@ -2835,7 +2836,7 @@ function W.createView()
                 sub.updateIndexData(new IntVector(0, false, ints(idx), true));
                 var geom = new Geometry();
                 geom.addSubGeometry(sub);
-                if (W3.vmMat == null) W3.vmMat = new haxe.ds.StringMap();       // (the shield's weapons share one picture)
+                if (W3.vmMat == null) W3.vmMat = new StringMap();       // (the shield's weapons share one picture)
                 var mat = W3.vmMat.get(img);
                 if (mat == null) {
                     mat = textured(img, true);
@@ -2846,8 +2847,8 @@ function W.createView()
                 vm.bounds = new NullBounds(true);
                 vm.visible = false;
                 W3.view.scene.addChild(vm);
-                if (W3.vm == null) W3.vm = new haxe.ds.IntMap();
-                W3.vm.set(i, { mesh: vm, sub: sub, poses: new haxe.ds.IntMap(), key: -1 });
+                if (W3.vm == null) W3.vm = new IntMap();
+                W3.vm.set(i, { mesh: vm, sub: sub, poses: new IntMap(), key: -1 });
                 return 'ok';
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
         });
@@ -2897,7 +2898,7 @@ function W.createView()
         });
         // break debris: one set of shapes and eight opacity steps per material, meshes are pooled
         createCallback('w3GibLoad', function(mat:Int, text:String, img:String, color:Int) {
-            if (W3.gibs == null) { W3.gibs = new haxe.ds.IntMap(); W3.gibPool = new haxe.ds.IntMap(); W3.gibPoolN = 0; }
+            if (W3.gibs == null) { W3.gibs = new IntMap(); W3.gibPool = new IntMap(); W3.gibPoolN = 0; }
             var shapes = [];
             var mats = [];
             if (text != '') {
@@ -2939,7 +2940,7 @@ function W.createView()
         // the props (engine/props.lua): a shape per kind, all of one picture; y is up here and the map's y is turned round
         createCallback('w3PropMesh', function(kind:Int, v, idx) {
             try {
-                if (W3.propGeo == null) { W3.propGeo = new haxe.ds.IntMap(); W3.propMat = textured('props', false); W3.props = new haxe.ds.IntMap(); }
+                if (W3.propGeo == null) { W3.propGeo = new IntMap(); W3.propMat = textured('props', false); W3.props = new IntMap(); }
                 var g = new Geometry();
                 g.addSubGeometry(subGeometry(v, idx));
                 W3.propGeo.set(kind, g);

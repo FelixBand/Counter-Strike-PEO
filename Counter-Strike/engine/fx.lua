@@ -1,3 +1,4 @@
+addHaxeLibrary("IntMap", "haxe.ds") addHaxeLibrary("StringMap", "haxe.ds")
 -- bullet holes, blood, shells, sparks, lights, flashlight, night vision
 -- Everything here is drawn from one picture (engine/raw/sprites.lua) with a few meshes that are made once: the decals share one, the lights
 -- share one, puffs, blood and sparks share one. Each has a fixed number of quads; a new effect takes the oldest quad.
@@ -553,7 +554,7 @@ GM.on('createHud', function()
     end
     runHaxeCode([==[
         var W3 = game.variables.get('w3');
-        var FXE = { sets: new haxe.ds.IntMap(), setN: 0, shapes: new haxe.ds.IntMap(), shapeN: 0, pool: new haxe.ds.IntMap(), poolN: 0, mat: null, glow: null, bodyT: 0.0, bodyN: 0, ctorT: 0.0, updT: 0.0 };
+        var FXE = { sets: new IntMap(), setN: 0, shapes: new IntMap(), shapeN: 0, pool: new IntMap(), poolN: 0, mat: null, glow: null, bodyT: 0.0, bodyN: 0, ctorT: 0.0, updT: 0.0 };
         createCallback('fxInit', function(caps:Array<Int>, shellText:String) {
             try {
                 var bmp = game.variables.get('csRaw').bitmap('cstrike/generated/fx/effects');

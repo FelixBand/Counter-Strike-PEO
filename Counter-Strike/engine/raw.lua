@@ -76,23 +76,49 @@ end
 -- RAW.host: list(dir) -> names, one a line; read(path, offset, length) -> base64; pic(key, width, height, commands) -> '' or the error;
 -- sound(key, path) -> where it loops from (ms), -1 when it does not, or the error. (The tests put their own in its place.)
 function RAW.haxe()
-    for _, l in ipairs({ 'BitmapData:openfl.display', 'ByteArrayData:openfl.utils', 'Rectangle:openfl.geom', 'Point:openfl.geom', 'Matrix:openfl.geom', 'BytesOutput:haxe.io',
+    for _, l in ipairs({ 'BitmapData:openfl.display', 'ByteArrayData:openfl.utils', 'Rectangle:openfl.geom', 'Point:openfl.geom', 'Matrix:openfl.geom', 'BytesOutput:haxe.io', 'Bytes:haxe.io',
                          'GZip:lime._internal.format', 'FlxAtlasFrames:flixel.graphics.frames', 'Base64:haxe.crypto', 'StringMap:haxe.ds', 'Sound:openfl.media' }) do
         addHaxeLibrary(string.match(l, '^[^:]+'), string.match(l, '[^:]+$'))
     end
+    -- the file system, as a script may reach it: by its full name (0.14.9), else imported (0.14.8, whose scripts know no packages by name)
     runHaxeCode([==[
+        try {
+            game.variables.set('csFS', sys.FileSystem);
+            game.variables.set('csFile', sys.io.File);
+            game.variables.set('csSeek', sys.io.FileSeek);
+        } catch (e:Dynamic) {}
+    ]==])
+    if not getVar('csFS') then
+        pcall(runHaxeCode, [==[
+            import sys.FileSystem;
+            import sys.io.File;
+            import sys.io.FileSeek;
+            game.variables.set('csFS', FileSystem);
+            game.variables.set('csFile', File);
+            game.variables.set('csSeek', FileSeek);
+        ]==])
+    end
+    runHaxeCode([==[
+        var FS = game.variables.get('csFS'); var FSFile = game.variables.get('csFile'); var FSSeek = game.variables.get('csSeek');
         var RAWH = { pics: new StringMap(), files: new StringMap(), sounds: new StringMap() };
         game.variables.set('csRaw', RAWH);                  // (other scripts: game.variables.get('csRaw').pics.get(key))
+        createCallback('csRawRoot', function() {            // folders that may hold mods/ (on a Mac the working folder is not the one of mods/), one a line
+            var out = [];
+            try { out.push(FS.absolutePath('.')); } catch (e:Dynamic) {}
+            try { out.push(FS.absolutePath('mods')); } catch (e:Dynamic) {}
+            return out.join('\n');
+        });
+        createCallback('csRawError', function() { return RAWH.listError == null ? '' : RAWH.listError; });
         createCallback('csRawList', function(dir:String) {
-            try { return sys.FileSystem.readDirectory(dir).join('\n'); } catch (e:Dynamic) { return ''; }
+            try { return FS.readDirectory(dir).join('\n'); } catch (e:Dynamic) { RAWH.listError = dir + ': ' + Std.string(e); return ''; }
         });
         function rawPart(path, at, length) {                // length < 0: up to the end
             var f = RAWH.files.get(path);
-            if (f == null) { f = sys.io.File.read(path, true); RAWH.files.set(path, f); }
-            var size = sys.FileSystem.stat(path).size;
+            if (f == null) { f = FSFile.read(path, true); RAWH.files.set(path, f); }
+            var size = FS.stat(path).size;
             if (length < 0) length = size - at;
             if (at < 0 || length < 0 || length > size - at) throw 'the file is too short';
-            f.seek(at, sys.io.FileSeek.SeekBegin);
+            f.seek(at, FSSeek.SeekBegin);
             return f.read(length);
         }
         createCallback('csRawRead', function(path:String, at:Int, length:Int) {
@@ -103,7 +129,7 @@ function RAW.haxe()
             var p = RAWH.pics.get(key);
             return p != null ? p : BitmapData.fromFile(Paths.modsImages(key));
         };
-        // for sprites: from here on Paths.image(key), and with it makeLuaSprite, takes this picture
+        // for sprites: the same Paths.image(key), and with it makeLuaSprite, takes this picture
         // (xml: the names of the pictures in it, for makeAnimatedLuaSprite)
         createCallback('csRawShare', function(key:String, xml:String) {
             var g = Paths.bitmapToGraphic(Paths.modsImages(key), RAWH.pics.get(key));
@@ -115,7 +141,7 @@ function RAW.haxe()
         // Reads the chunks of a .wav (8 or 16 bit PCM, like the engine) and gives the game only the ones it needs, with sizes that are true.
         createCallback('csRawSound', function(key:String, path:String) {
             try {
-                var d = sys.io.File.getBytes(path);
+                var d = FSFile.getBytes(path);
                 if (d.length < 44 || d.getInt32(0) != 0x46464952 || d.getInt32(8) != 0x45564157) throw 'no .wav';
                 var at = 12; var format = -1; var data = -1; var size = 0; var loop = -1; var chunks = 0;
                 while (at + 8 <= d.length && chunks++ < 64) {
@@ -163,58 +189,73 @@ function RAW.haxe()
         function rawFits(w, h) { if (!(w > 0 && h > 0 && w <= 16384 && h <= 16384 && w * 1.0 * h <= 67108864)) throw 'a picture of ' + w + ' x ' + h; }
         // A picture out of raw pixels: the bytes of a PNG around them, so that the game's own (native) reader does the work.
         // kind 3: a byte per pixel into the palette (r g b a of 256 colours); 2: r g b; 6: r g b a
+        // Bytes.get/set are inline functions: the scripts of this build find no function behind them ("Null Function Pointer"). blit() and getUInt16() are real ones
+        var BYTE = Base64.decode('AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w==');   // 0..255: blit() is the one writer known to work in this build
+        function sb(b, i, v) { b.blit(i, BYTE, v & 255, 1); }
+        function be32(b, i, v) { sb(b, i, v >> 24); sb(b, i + 1, v >> 16); sb(b, i + 2, v >> 8); sb(b, i + 3, v); }
+        function rawHex(h) { var b = Bytes.alloc(Std.int(h.length / 2)); for (i in 0...b.length) sb(b, i, Std.parseInt('0x' + h.substr(i * 2, 2))); return b; }
+        function rawStr(t) { var b = Bytes.alloc(t.length); for (i in 0...t.length) sb(b, i, t.charCodeAt(i)); return b; }
+        // A picture out of raw pixels: the bytes of a PNG around them, so that the game's own (native) reader does the work.
+        // kind 3: a byte per pixel into the palette (r g b a of 256 colours); 2: r g b; 6: r g b a
         function rawPng(pixels, at, w, h, kind, palette) {
             rawFits(w, h);
+            RAWH.step = 'png-start';
             var row = kind == 3 ? w : kind == 2 ? w * 3 : w * 4;
-            var lines = haxe.io.Bytes.alloc((row + 1) * h);
+            var lines = Bytes.alloc((row + 1) * h);
             for (y in 0...h) lines.blit(y * (row + 1) + 1, pixels, at + y * row, row);
-            var out = new BytesOutput();
-            out.bigEndian = true;
-            out.write(haxe.io.Bytes.ofHex('89504e470d0a1a0a'));
-            var head = haxe.io.Bytes.alloc(13);
-            head.set(2, w >> 8); head.set(3, w & 255); head.set(6, h >> 8); head.set(7, h & 255); head.set(8, 8); head.set(9, kind);
+            RAWH.step = 'blit-done';
+            var head = Bytes.alloc(13);
+            be32(head, 0, w); be32(head, 4, h); sb(head, 8, 8); sb(head, 9, kind);
             var names = ['IHDR'];
             var parts = [head];
             if (kind == 3) {
-                var rgb = haxe.io.Bytes.alloc(768);
                 if (palette.length == 768) { names.push('PLTE'); parts.push(palette); }
                 else {
-                    var solid = haxe.io.Bytes.alloc(256);
-                    for (i in 0...256) { rgb.blit(i * 3, palette, i * 4, 3); solid.set(i, palette.get(i * 4 + 3)); }
+                    var rgb = Bytes.alloc(768);
+                    var solid = Bytes.alloc(256);
+                    for (i in 0...256) { rgb.blit(i * 3, palette, i * 4, 3); sb(solid, i, palette.getUInt16(i * 4 + 2) >> 8); }
                     names.push('PLTE'); parts.push(rgb);
                     names.push('tRNS'); parts.push(solid);
                 }
             }
+            RAWH.step = 'palette-done';
             // the pixels as they are, in blocks that are not compressed. (The checksum at their end is left out: in an IDAT of its own it is only a warning)
             var blocks = Std.int((lines.length + 65534) / 65535);
-            var data = haxe.io.Bytes.alloc(2 + lines.length + 5 * blocks);
-            data.set(0, 0x78); data.set(1, 1);
+            var data = Bytes.alloc(2 + lines.length + 5 * blocks);
+            sb(data, 0, 0x78); sb(data, 1, 1);
             var p = 2;
             for (i in 0...blocks) {
-                var from = i * 65535;
-                var l = lines.length - from;
+                var from0 = i * 65535;
+                var l = lines.length - from0;
                 if (l > 65535) l = 65535;
-                data.set(p + 1, l & 255); data.set(p + 2, l >> 8); data.set(p + 3, 255 - (l & 255)); data.set(p + 4, 255 - (l >> 8));
-                data.blit(p + 5, lines, from, l);
+                sb(data, p + 1, l & 255); sb(data, p + 2, l >> 8); sb(data, p + 3, 255 - (l & 255)); sb(data, p + 4, 255 - (l >> 8));
+                data.blit(p + 5, lines, from0, l);
                 p += 5 + l;
             }
+            RAWH.step = 'idat';
             names.push('IDAT'); parts.push(data);
-            names.push('IDAT'); parts.push(haxe.io.Bytes.ofHex('010000ffff00000000'));
-            names.push('IEND'); parts.push(haxe.io.Bytes.alloc(0));
+            names.push('IDAT'); parts.push(rawHex('010000ffff00000000'));
+            names.push('IEND'); parts.push(Bytes.alloc(0));
+            var total = 8;
+            for (part in parts) total += 12 + part.length;
+            var png = Bytes.alloc(total);
+            png.blit(0, rawHex('89504e470d0a1a0a'), 0, 8);
+            var pos = 8;
+            RAWH.step = 'chunks';
             for (i in 0...names.length) {
                 var part = parts[i];
-                var c = haxe.io.Bytes.alloc(part.length + 4);
-                c.blit(0, haxe.io.Bytes.ofString(names[i]), 0, 4);
+                var c = Bytes.alloc(part.length + 4);
+                c.blit(0, rawStr(names[i]), 0, 4);
                 c.blit(4, part, 0, part.length);
-                out.writeInt32(part.length); out.write(c);
-                var crc = part.length > 4096 ? Std.string(parentLua.call('csRawCrc', [Base64.encode(c)])) : '';
-                if (crc.length == 8) out.write(haxe.io.Bytes.ofHex(crc));
-                else {                                      // a .gz ends with the very CRC-32 that a PNG wants, and this one is native
-                    var zipped = GZip.compress(c);
-                    out.writeInt32(zipped.getInt32(zipped.length - 8));
-                }
+                be32(png, pos, part.length);
+                png.blit(pos + 4, c, 0, c.length);
+                var crc = Std.string(parentLua.call('csRawCrc', [Base64.encode(c)]));
+                if (crc.length != 8) throw 'no checksum (' + crc + ')';
+                png.blit(pos + 8 + part.length, rawHex(crc), 0, 4);
+                pos += 12 + part.length;
             }
-            var made = BitmapData.fromBytes(ByteArrayData.fromBytes(out.getBytes()));
+            RAWH.step = 'decode';
+            var made = BitmapData.fromBytes(ByteArrayData.fromBytes(png));
             if (made == null || made.width != w) throw 'no picture out of ' + w + ' x ' + h;
             return made;
         }
@@ -232,17 +273,17 @@ function RAW.haxe()
                     var c = line.split('\t');
                     var op = c[0];
                     if (op == 'copy' || op == 'wrap') {
-                        var from = slots.get(c[1]);
+                        var srcBmp = slots.get(c[1]);
                         var x = Std.parseInt(c[2]); var y = Std.parseInt(c[3]);
                         if (op == 'copy') {
-                            page.copyPixels(from, c.length > 4 ? new Rectangle(Std.parseInt(c[4]), Std.parseInt(c[5]), Std.parseInt(c[6]), Std.parseInt(c[7])) : from.rect, new Point(x, y));
+                            page.copyPixels(srcBmp, c.length > 4 ? new Rectangle(Std.parseInt(c[4]), Std.parseInt(c[5]), Std.parseInt(c[6]), Std.parseInt(c[7])) : srcBmp.rect, new Point(x, y));
                         } else {                            // with a border of p pixels that repeats the other side
                             var p = Std.parseInt(c[4]);
-                            var tw = from.width; var th = from.height;
+                            var tw = srcBmp.width; var th = srcBmp.height;
                             var tile = new BitmapData(tw + 2 * p, th + 2 * p, true, 0);     // (a copy within the page itself would first clone all of it)
-                            tile.copyPixels(from, from.rect, new Point(p, p));
-                            tile.copyPixels(from, new Rectangle(tw - p, 0, p, th), new Point(0, p));
-                            tile.copyPixels(from, new Rectangle(0, 0, p, th), new Point(p + tw, p));
+                            tile.copyPixels(srcBmp, srcBmp.rect, new Point(p, p));
+                            tile.copyPixels(srcBmp, new Rectangle(tw - p, 0, p, th), new Point(0, p));
+                            tile.copyPixels(srcBmp, new Rectangle(0, 0, p, th), new Point(p + tw, p));
                             tile.copyPixels(tile, new Rectangle(0, th, tw + 2 * p, p), new Point(0, 0));
                             tile.copyPixels(tile, new Rectangle(0, p, tw + 2 * p, p), new Point(0, p + th));
                             page.copyPixels(tile, tile.rect, new Point(x, y));
@@ -267,10 +308,11 @@ function RAW.haxe()
                 }
                 RAWH.pics.set(key, page);
                 return '';
-            } catch (e:Dynamic) { return line.substr(0, 80) + ': ' + Std.string(e); }
+            } catch (e:Dynamic) { return line.substr(0, 80) + ': ' + Std.string(e) + ' @' + RAWH.step; }
         });
     ]==])
     local H = RAW.host
+    H.root, H.err = csRawRoot, csRawError
     H.list, H.read, H.pic, H.share, H.sound, H.close = csRawList, csRawRead, csRawPic, csRawShare, csRawSound, csRawClose
 end
 
@@ -420,6 +462,34 @@ function RAW.start()
     local file, exists = getTextFromFile, checkFileExists
     if not RAW.host.read then RAW.haxe() end
     if type(RAW.host.list) ~= 'function' then return end
+    if next(names(RAW.dir)) == nil and type(RAW.host.root) == 'function' then       -- mods/ is not under the working folder: look next to the game
+        local ok, found = pcall(RAW.host.root)
+        local bases, seen, tried = {}, {}, {}
+        local function add(base)
+            base = string.gsub(base, '\\', '/')
+            base = string.gsub(base, '/*$', '/')
+            if not seen[base] then seen[base] = true bases[#bases + 1] = base end
+        end
+        for line in string.gmatch(ok and type(found) == 'string' and found or '', '[^\r\n]+') do
+            local at = string.gsub(line, '/*$', '')
+            for _ = 1, 6 do                                 -- the folder and the ones above it (and the Resources of a Mac app next to each)
+                if at == '' then break end
+                add(at)
+                add(at .. '/Resources')
+                at = string.match(at, '^(.*)/[^/]+$') or ''
+            end
+        end
+        add('/Applications/PsychOnline.app/Contents/Resources')
+        for _, base in ipairs(bases) do
+            tried[#tried + 1] = base
+            if next(names(base .. RAW.dir)) ~= nil then
+                RAW.dir = base .. RAW.dir
+                if RAW.pack then RAW.pack = base .. RAW.pack end
+                break
+            end
+        end
+        if next(names(RAW.dir)) == nil then debugPrint('original files: last listing error: ' .. tostring(RAW.host.err and RAW.host.err())) debugPrint('original files: nothing in ' .. RAW.dir .. ' or under ' .. concat(tried, ' | ')) end
+    end
     for _, game in ipairs(RAW.games) do RAW.on = RAW.on or names(RAW.dir)[game] ~= nil end
     if not RAW.on then
         if exists('weeks/cstrike-maps.json') then pcall(RAW.module, 'custom') end       -- (the folders are gone: so are their maps in Freeplay)

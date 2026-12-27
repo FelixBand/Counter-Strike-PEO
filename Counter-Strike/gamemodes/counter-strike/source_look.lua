@@ -1,3 +1,4 @@
+addHaxeLibrary("IntMap", "haxe.ds") addHaxeLibrary("StringMap", "haxe.ds")
 -- the Source look (cl_hud 1) beyond the numbers of hud.lua: the panel at the end of a round, the item in the buy menu, the bars of a spectator
 local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
 local function put(tag, x, y)
@@ -173,7 +174,7 @@ GM.on('createHud', function()
     mkRect('csWinPfp', 0, 0, 4, 4, 'FFFFFF', 1)
     addHaxeLibrary('ProfileBox', 'online.objects')
     runHaxeCode([[
-        var csPfpBoxes = new haxe.ds.StringMap();
+        var csPfpBoxes = new StringMap();
         createCallback('csAvatarAsk', function(sid:String, name:String) {
             if (csPfpBoxes.exists(name)) return true;
             var verified = false;

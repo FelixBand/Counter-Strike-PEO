@@ -3,8 +3,9 @@
 runHaxeCode([[
     createCallback('csRawSave', function(folder, file, text) {
         try {
-            if (!sys.FileSystem.exists(folder)) sys.FileSystem.createDirectory(folder);
-            sys.io.File.saveContent(folder + '/' + file, text);
+            var FS = game.variables.get('csFS'); var FSFile = game.variables.get('csFile');
+            if (!FS.exists(folder)) FS.createDirectory(folder);
+            FSFile.saveContent(folder + '/' + file, text);
         } catch (e:Dynamic) { return false; }
         return true;
     });
