@@ -1,3 +1,21 @@
+# GoldSrc Studio
+
+`studio.py` sets up the game files and adds maps: a window (PyQt6) for players and people making map packs, and the same functions on the command
+line. The game reads the original `cstrike` and `valve` folders as they are, so nothing is converted.
+
+    pip install PyQt6                                             (the window only; the command line needs nothing)
+    python dev-tools/studio.py                                    the window: Start, Maps, Map packs, Help
+    python dev-tools/studio.py status                             are the cstrike and valve folders there?
+    python dev-tools/studio.py import "C:/.../Half-Life"          copy cstrike + valve from an install (DLLs and icons are left out)
+    python dev-tools/studio.py map add my_map.bsp [--nav f.nav] [--wad-dir DIR] [--mod DIR]
+    python dev-tools/studio.py map list | map remove NAME | map register     (register = every map of cstrike/maps into Freeplay)
+    python dev-tools/studio.py pack new MyMapPack | pack zip --mod DIR --url https://... | pack bump --mod DIR
+
+Adding a map copies the `.bsp`, its `.nav` (bots) and the `.wad` files it asks for into the mod's `cstrike` folder, writes its chart
+`data/<map>/<map>.json` (plus `load-cs.lua` in a pack) and its line in the week file (`weeks/cstrike-maps.json`, or the pack's own), so it is in
+Freeplay at once. The game does the same when a map starts (`engine/raw/custom.lua`); Studio only does it ahead of time. Without `--mod` the
+Counter-Strike mod next to `dev-tools` is used. `studio_core.py` is the logic with no window in it.
+
 # How the mod works
 
 There is nothing to convert or bake. The game reads the files of Counter-Strike 1.6 as they are, while it runs.
