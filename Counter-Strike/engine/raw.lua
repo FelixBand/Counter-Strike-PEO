@@ -7,6 +7,8 @@ local mod = 'mods/' .. tostring(currentModDirectory) .. '/'   -- (the folder may
 if checkFileExists(mod .. 'scripts/counter-strike.lua', true) then RAW.dir = mod end
 if getVar and getVar('csPack') then RAW.pack = 'mods/' .. getVar('csPack') .. '/' end      -- the map comes from a pack: its cstrike and valve count too
 local floor, byte, char, sub, lower, concat = math.floor, string.byte, string.char, string.sub, string.lower, table.concat
+local clock = os.clock
+local function say(text) if type(RAW.host.say) == 'function' then RAW.host.say(text) end end       -- a line in the terminal
 
 -- ===== base64 ===============================================================================================================
 local ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
@@ -179,6 +181,7 @@ function RAW.haxe()
                 return Std.string(e);
             }
         });
+        createCallback('csRawSay', function(text:String) { trace(text); });         // progress lines: they reach the terminal the game was started from
         createCallback('csRawClose', function() {
             var it = RAWH.files.iterator();
             while (it.hasNext()) try { it.next().close(); } catch (e:Dynamic) {}
@@ -187,76 +190,19 @@ function RAW.haxe()
         });
         // (a size out of a broken file could ask for all the memory there is)
         function rawFits(w, h) { if (!(w > 0 && h > 0 && w <= 16384 && h <= 16384 && w * 1.0 * h <= 67108864)) throw 'a picture of ' + w + ' x ' + h; }
-        // A picture out of raw pixels: the bytes of a PNG around them, so that the game's own (native) reader does the work.
-        // kind 3: a byte per pixel into the palette (r g b a of 256 colours); 2: r g b; 6: r g b a
-        // Bytes.get/set are inline functions: the scripts of this build find no function behind them ("Null Function Pointer"). blit() and getUInt16() are real ones
-        var BYTE = Base64.decode('AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w==');   // 0..255: blit() is the one writer known to work in this build
-        function sb(b, i, v) { b.blit(i, BYTE, v & 255, 1); }
-        function be32(b, i, v) { sb(b, i, v >> 24); sb(b, i + 1, v >> 16); sb(b, i + 2, v >> 8); sb(b, i + 3, v); }
-        function rawHex(h) { var b = Bytes.alloc(Std.int(h.length / 2)); for (i in 0...b.length) sb(b, i, Std.parseInt('0x' + h.substr(i * 2, 2))); return b; }
-        function rawStr(t) { var b = Bytes.alloc(t.length); for (i in 0...t.length) sb(b, i, t.charCodeAt(i)); return b; }
-        // A picture out of raw pixels: the bytes of a PNG around them, so that the game's own (native) reader does the work.
-        // kind 3: a byte per pixel into the palette (r g b a of 256 colours); 2: r g b; 6: r g b a
-        function rawPng(pixels, at, w, h, kind, palette) {
-            rawFits(w, h);
-            RAWH.step = 'png-start';
-            var row = kind == 3 ? w : kind == 2 ? w * 3 : w * 4;
-            var lines = Bytes.alloc((row + 1) * h);
-            for (y in 0...h) lines.blit(y * (row + 1) + 1, pixels, at + y * row, row);
-            RAWH.step = 'blit-done';
-            var head = Bytes.alloc(13);
-            be32(head, 0, w); be32(head, 4, h); sb(head, 8, 8); sb(head, 9, kind);
-            var names = ['IHDR'];
-            var parts = [head];
-            if (kind == 3) {
-                if (palette.length == 768) { names.push('PLTE'); parts.push(palette); }
-                else {
-                    var rgb = Bytes.alloc(768);
-                    var solid = Bytes.alloc(256);
-                    for (i in 0...256) { rgb.blit(i * 3, palette, i * 4, 3); sb(solid, i, palette.getUInt16(i * 4 + 2) >> 8); }
-                    names.push('PLTE'); parts.push(rgb);
-                    names.push('tRNS'); parts.push(solid);
-                }
+        // A picture out of the bytes of a finished PNG (base64). Lua makes the PNG: the scripts of PEO 0.14.8 cannot call half of what Bytes has.
+        // The game's own reader decodes it; when that call is not there, the bytes go through a file (BitmapData.fromFile is known to work).
+        function rawDecode(b64, tmp) {
+            RAWH.step = 'png-decode';
+            var bytes = Base64.decode(b64);
+            var made = null;
+            try { made = BitmapData.fromBytes(ByteArrayData.fromBytes(bytes)); } catch (e:Dynamic) { RAWH.step = 'fromBytes: ' + Std.string(e); made = null; }
+            if (made == null) {
+                RAWH.step = 'png-file';
+                FSFile.saveBytes(tmp, bytes);
+                made = BitmapData.fromFile(tmp);
             }
-            RAWH.step = 'palette-done';
-            // the pixels as they are, in blocks that are not compressed. (The checksum at their end is left out: in an IDAT of its own it is only a warning)
-            var blocks = Std.int((lines.length + 65534) / 65535);
-            var data = Bytes.alloc(2 + lines.length + 5 * blocks);
-            sb(data, 0, 0x78); sb(data, 1, 1);
-            var p = 2;
-            for (i in 0...blocks) {
-                var from0 = i * 65535;
-                var l = lines.length - from0;
-                if (l > 65535) l = 65535;
-                sb(data, p + 1, l & 255); sb(data, p + 2, l >> 8); sb(data, p + 3, 255 - (l & 255)); sb(data, p + 4, 255 - (l >> 8));
-                data.blit(p + 5, lines, from0, l);
-                p += 5 + l;
-            }
-            RAWH.step = 'idat';
-            names.push('IDAT'); parts.push(data);
-            names.push('IDAT'); parts.push(rawHex('010000ffff00000000'));
-            names.push('IEND'); parts.push(Bytes.alloc(0));
-            var total = 8;
-            for (part in parts) total += 12 + part.length;
-            var png = Bytes.alloc(total);
-            png.blit(0, rawHex('89504e470d0a1a0a'), 0, 8);
-            var pos = 8;
-            RAWH.step = 'chunks';
-            for (i in 0...names.length) {
-                var part = parts[i];
-                var c = Bytes.alloc(part.length + 4);
-                c.blit(0, rawStr(names[i]), 0, 4);
-                c.blit(4, part, 0, part.length);
-                be32(png, pos, part.length);
-                png.blit(pos + 4, c, 0, c.length);
-                var crc = Std.string(parentLua.call('csRawCrc', [Base64.encode(c)]));
-                if (crc.length != 8) throw 'no checksum (' + crc + ')';
-                png.blit(pos + 8 + part.length, rawHex(crc), 0, 4);
-                pos += 12 + part.length;
-            }
-            RAWH.step = 'decode';
-            var made = BitmapData.fromBytes(ByteArrayData.fromBytes(png));
-            if (made == null || made.width != w) throw 'no picture out of ' + w + ' x ' + h;
+            if (made == null) throw 'the picture would not decode';
             return made;
         }
         // 0xaarrggbb in two halves: parseInt stops at 0x7fffffff
@@ -288,14 +234,8 @@ function RAW.haxe()
                             tile.copyPixels(tile, new Rectangle(0, p, tw + 2 * p, p), new Point(0, p + th));
                             page.copyPixels(tile, tile.rect, new Point(x, y));
                         }
-                    } else if (op == 'indexed') {           // slot path offset w h palette (an offset in the file, or base64 of 256 x r g b a)
-                        var iw = Std.parseInt(c[4]); var ih = Std.parseInt(c[5]);
-                        var pal = c[6].length > 12 ? Base64.decode(c[6]) : rawPart(c[2], Std.parseInt(c[6]), 768);
-                        slots.set(c[1], rawPng(rawPart(c[2], Std.parseInt(c[3]), iw * ih), 0, iw, ih, 3, pal));
-                    } else if (op == 'pixels') {            // slot w h channels(3, 4) base64
-                        slots.set(c[1], rawPng(Base64.decode(c[5]), 0, Std.parseInt(c[2]), Std.parseInt(c[3]), c[4] == '4' ? 6 : 2, null));
-                    } else if (op == 'raw') {               // slot path offset w h: b g r a. (Red and blue stay swapped: it is for the scope, which is black)
-                        slots.set(c[1], rawPng(rawPart(c[2], Std.parseInt(c[3]), Std.parseInt(c[4]) * Std.parseInt(c[5]) * 4), 0, Std.parseInt(c[4]), Std.parseInt(c[5]), 6, null));
+                    } else if (op == 'png') {               // slot base64 file: a finished PNG (see RAW.picture), the file only for the fallback
+                        slots.set(c[1], rawDecode(c[2], c[3]));
                     } else if (op == 'file') {              // slot image: a picture of the mod itself
                         slots.set(c[1], BitmapData.fromFile(Paths.modsImages(c[2])));
                     } else if (op == 'draw') {              // slot, and where it goes: the matrix a b c d x y
@@ -312,7 +252,7 @@ function RAW.haxe()
         });
     ]==])
     local H = RAW.host
-    H.root, H.err = csRawRoot, csRawError
+    H.root, H.err, H.say = csRawRoot, csRawError, csRawSay
     H.list, H.read, H.pic, H.share, H.sound, H.close = csRawList, csRawRead, csRawPic, csRawShare, csRawSound, csRawClose
 end
 
@@ -418,21 +358,109 @@ function RAW.get(kind, path)                                -- nil: there is non
     if made[kind .. path] then return made[kind .. path] end
     local p, c = provider(kind, path)
     if not p then return end
+    local t0 = clock()
+    say('[raw] making ' .. kind .. ' ' .. path)
     local ok, r = pcall(p.make, unpack(c))
     if ok and r then
+        say(string.format('[raw]   made %s %s in %.2f s', kind, path, clock() - t0))
         made[kind .. path] = r                              -- (until RAW.finish: some are asked for more than once)
         return r
     end
     failed[kind .. path] = true
+    say(string.format('[raw]   %s %s in %.2f s: %s', ok and r == false and 'none for' or 'FAILED', path, clock() - t0, ok and '' or tostring(r)))
     if ok and r == false then return end
     debugPrint('original files: no ' .. path .. ' (' .. tostring(r) .. ')')
+end
+-- The bytes of a PNG around raw pixels, made here in Lua. kind 3: a byte per pixel into the palette (768 bytes r g b, or 1024 r g b a); 2: r g b; 6: r g b a.
+-- The pixels are stored, not compressed (zlib blocks of at most 65535 bytes); every checksum is real.
+local crcTable
+local function crc32(str)
+    local bxor, band, rshift = bit.bxor, bit.band, bit.rshift
+    if not crcTable then
+        crcTable = {}
+        for i = 0, 255 do
+            local c = i
+            for _ = 1, 8 do c = band(c, 1) == 1 and bxor(rshift(c, 1), 0xEDB88320) or rshift(c, 1) end
+            crcTable[i] = c
+        end
+    end
+    local t, c = crcTable, -1
+    for i = 1, #str do c = bxor(rshift(c, 8), t[band(bxor(c, byte(str, i)), 255)]) end
+    return bit.bnot(c) % 4294967296
+end
+local function adler32(str)
+    local a, b, n = 1, 0, #str
+    for i = 1, n, 5000 do                                   -- (b stays below 2^53 for 5000 bytes between the remainders)
+        for k = i, math.min(n, i + 4999) do a = a + byte(str, k) b = b + a end
+        a, b = a % 65521, b % 65521
+    end
+    return b * 65536 + a
+end
+local function be32(v) return char(floor(v / 16777216) % 256, floor(v / 65536) % 256, floor(v / 256) % 256, v % 256) end
+local function pngChunk(name, data) return be32(#data) .. name .. data .. be32(crc32(name .. data)) end
+local function pngOf(pixels, w, h, kind, palette)
+    local row = kind == 3 and w or kind == 2 and w * 3 or w * 4
+    if #pixels < row * h then error('a picture of ' .. w .. ' x ' .. h .. ' with only ' .. #pixels .. ' bytes', 0) end
+    local rows = {}
+    for y = 0, h - 1 do rows[y + 1] = '\0' .. sub(pixels, y * row + 1, (y + 1) * row) end
+    local raw = concat(rows)
+    local z, n = { '\120\1' }, #raw
+    for at = 1, n, 65535 do
+        local l = math.min(65535, n - at + 1)
+        z[#z + 1] = char(at + l > n and 1 or 0, l % 256, floor(l / 256), 255 - l % 256, 255 - floor(l / 256)) .. sub(raw, at, at + l - 1)
+    end
+    z[#z + 1] = be32(adler32(raw))
+    local out = { '\137PNG\r\n\26\n', pngChunk('IHDR', be32(w) .. be32(h) .. char(8, kind, 0, 0, 0)) }
+    if kind == 3 then
+        if #palette >= 1024 then
+            local rgb, alpha = {}, {}
+            for i = 0, 255 do rgb[i + 1], alpha[i + 1] = sub(palette, i * 4 + 1, i * 4 + 3), sub(palette, i * 4 + 4, i * 4 + 4) end
+            out[#out + 1] = pngChunk('PLTE', concat(rgb))
+            out[#out + 1] = pngChunk('tRNS', concat(alpha))
+        else
+            out[#out + 1] = pngChunk('PLTE', sub(palette, 1, 768))
+        end
+    end
+    out[#out + 1] = pngChunk('IDAT', concat(z))
+    out[#out + 1] = pngChunk('IEND', '')
+    return concat(out)
+end
+RAW.png = pngOf
+local function base64Of(str)
+    local t, n = {}, #str
+    for i = 1, n, 3000 do                                   -- (a multiple of 3 bytes: no padding in the middle)
+        local part = { byte(str, i, math.min(n, i + 2999)) }
+        t[#t + 1] = RAW.encode(part, #part)
+    end
+    return concat(t)
+end
+-- the commands that carry pixels become one 'png' command, made here; Haxe only decodes it
+local function toPng(c)
+    local op = c[1]
+    if op == 'indexed' then                                 -- slot path offset w h palette (an offset in the file, or base64 of 256 x r g b a)
+        local path, at, w, h, pal = c[3], tonumber(c[4]), tonumber(c[5]), tonumber(c[6]), c[7]
+        local colours = (type(pal) == 'number' or #tostring(pal) <= 12) and RAW.read(path, tonumber(pal), 768) or RAW.decode(pal)
+        return pngOf(RAW.read(path, at, w * h), w, h, 3, colours)
+    elseif op == 'pixels' then                              -- slot w h channels(3, 4) base64
+        local w, h = tonumber(c[3]), tonumber(c[4])
+        return pngOf(RAW.decode(c[6]), w, h, tonumber(c[5]) == 4 and 6 or 2)
+    elseif op == 'raw' then                                 -- slot path offset w h: b g r a. (Red and blue stay swapped: it is for the scope, which is black)
+        local w, h = tonumber(c[5]), tonumber(c[6])
+        return pngOf(RAW.read(c[3], tonumber(c[4]), w * h * 4), w, h, 6)
+    end
 end
 -- A picture for the image `key` (as Paths.modsImages takes it), out of commands for the game: { 'indexed', slot, path, offset, w, h, palette }, ...
 -- see csRawPic. Haxe finds it in game.variables.get('csRaw').pics.
 function RAW.picture(key, w, h, commands)
-    local lines = {}
-    for i, c in ipairs(commands) do lines[i] = concat(c, '\t') end
-    local err = RAW.host.pic(key, w, h, concat(lines, '\n'))
+    local lines, tmp = {}, RAW.dir .. 'csraw_tmp.png'
+    for i, c in ipairs(commands) do
+        local png = toPng(c)
+        lines[i] = png and concat({ 'png', c[2], base64Of(png), tmp }, '\t') or concat(c, '\t')
+    end
+    local text, t0 = concat(lines, '\n'), clock()
+    say(string.format('[raw]   picture %s %dx%d: %d commands, %d kB sent to the game', key, w, h, #lines, floor(#text / 1024)))
+    local err = RAW.host.pic(key, w, h, text)
+    say(string.format('[raw]   picture %s: the game took %.2f s%s', key, clock() - t0, err ~= '' and (' and said: ' .. tostring(err)) or ''))
     if err ~= '' then error(tostring(err), 0) end
     return true
 end
@@ -491,6 +519,7 @@ function RAW.start()
         if next(names(RAW.dir)) == nil then debugPrint('original files: last listing error: ' .. tostring(RAW.host.err and RAW.host.err())) debugPrint('original files: nothing in ' .. RAW.dir .. ' or under ' .. concat(tried, ' | ')) end
     end
     for _, game in ipairs(RAW.games) do RAW.on = RAW.on or names(RAW.dir)[game] ~= nil end
+    say('[raw] original files: ' .. (RAW.on and ('found in ' .. RAW.dir) or ('none in ' .. RAW.dir)))
     if not RAW.on then
         if exists('weeks/cstrike-maps.json') then pcall(RAW.module, 'custom') end       -- (the folders are gone: so are their maps in Freeplay)
         return
