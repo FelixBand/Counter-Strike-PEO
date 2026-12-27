@@ -275,12 +275,17 @@ function RAW.haxe()
 end
 
 -- ===== files ================================================================================================================
-local listed = {}                                           -- folder -> { lower case name = its name }
+local listed, warnedNoList = {}, false                      -- folder -> { lower case name = its name }
 local function names(dir)
     local t = listed[dir]
     if not t then
         t = {}
-        for name in string.gmatch(RAW.host.list(dir) or '', '[^\r\n]+') do t[lower(name)] = name end
+        local list = RAW.host and RAW.host.list
+        if type(list) ~= 'function' then
+            if not warnedNoList then debugPrint('original files: folder listing is unavailable') warnedNoList = true end
+            return t
+        end
+        for name in string.gmatch(list(dir) or '', '[^\r\n]+') do t[lower(name)] = name end
         listed[dir] = t
     end
     return t
