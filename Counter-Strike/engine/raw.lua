@@ -332,10 +332,36 @@ function RAW.list(dir)                                      -- { name (lower cas
     return out
 end
 -- the bytes of a file (its path as RAW.find gives it), or a part of them
+local reads, readBytes = {}, 0                             -- parts of files that were read: the small ones are kept until RAW.finish
+-- Lua can read a file's bytes itself, when the game leaves `io` to scripts: no base64 (Haxe encodes, Lua decodes: some 25 steps for every 3 bytes, and
+-- the BSP, the .wad files and every texture come this way). nil: it cannot (then Haxe reads, as before). A file it cannot open is left to Haxe too.
+local fileIo = nil
+local function viaIo(path, at, length)
+    if fileIo == false then return nil end
+    if fileIo == nil then fileIo = (type(io) == 'table' and type(io.open) == 'function') and io.open or false end
+    if not fileIo then return nil end
+    local ok, f = pcall(fileIo, path, 'rb')
+    if not ok or not f then return nil end
+    local data
+    if f.seek and f.read and pcall(f.seek, f, 'set', at) then
+        local good, got = pcall(f.read, f, length < 0 and '*a' or length)
+        data = good and got or nil
+    end
+    pcall(f.close, f)
+    if data and (length < 0 or #data == length) then return data end
+    return nil
+end
 function RAW.read(path, at, length)
-    local s = RAW.host.read(path, at or 0, length or -1)
-    if not s or sub(s, 1, 1) == '!' then error(path .. ': ' .. tostring(s), 0) end
-    return RAW.decode(s)
+    local key = path .. '\0' .. (at or 0) .. '\0' .. (length or -1)
+    if reads[key] then return reads[key] end
+    local bytes = viaIo(path, at or 0, length or -1)
+    if not bytes then
+        local s = RAW.host.read(path, at or 0, length or -1)
+        if not s or sub(s, 1, 1) == '!' then error(path .. ': ' .. tostring(s), 0) end
+        bytes = RAW.decode(s)
+    end
+    if #bytes <= 400000 and readBytes + #bytes <= 48000000 then reads[key], readBytes = bytes, readBytes + #bytes end
+    return bytes
 end
 
 -- ===== numbers in a string of bytes (offsets count from 0, as in the headers of the formats) =====================================
@@ -407,14 +433,34 @@ local function crc32(str)
             crcTable[i] = c
         end
     end
-    local t, c = crcTable, -1
-    for i = 1, #str do c = bxor(rshift(c, 8), t[band(bxor(c, byte(str, i)), 255)]) end
+    local t, c, n = crcTable, -1, #str
+    local i = 1
+    while i + 7 <= n do                                     -- eight bytes at a time: one byte() call, no loop test in between
+        local a, b, d, e, f, g, h, k = byte(str, i, i + 7)
+        c = bxor(rshift(c, 8), t[band(bxor(c, a), 255)])
+        c = bxor(rshift(c, 8), t[band(bxor(c, b), 255)])
+        c = bxor(rshift(c, 8), t[band(bxor(c, d), 255)])
+        c = bxor(rshift(c, 8), t[band(bxor(c, e), 255)])
+        c = bxor(rshift(c, 8), t[band(bxor(c, f), 255)])
+        c = bxor(rshift(c, 8), t[band(bxor(c, g), 255)])
+        c = bxor(rshift(c, 8), t[band(bxor(c, h), 255)])
+        c = bxor(rshift(c, 8), t[band(bxor(c, k), 255)])
+        i = i + 8
+    end
+    for j = i, n do c = bxor(rshift(c, 8), t[band(bxor(c, byte(str, j)), 255)]) end
     return bit.bnot(c) % 4294967296
 end
 local function adler32(str)
     local a, b, n = 1, 0, #str
     for i = 1, n, 5000 do                                   -- (b stays below 2^53 for 5000 bytes between the remainders)
-        for k = i, math.min(n, i + 4999) do a = a + byte(str, k) b = b + a end
+        local last, k = math.min(n, i + 4999), i
+        while k + 7 <= last do                              -- eight bytes at a time: b grows by 8 * a plus the bytes weighted 8 .. 1
+            local x1, x2, x3, x4, x5, x6, x7, x8 = byte(str, k, k + 7)
+            b = b + 8 * a + 8 * x1 + 7 * x2 + 6 * x3 + 5 * x4 + 4 * x5 + 3 * x6 + 2 * x7 + x8
+            a = a + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8
+            k = k + 8
+        end
+        for j = k, last do a = a + byte(str, j) b = b + a end
         a, b = a % 65521, b % 65521
     end
     return b * 65536 + a
@@ -449,12 +495,21 @@ local function pngOf(pixels, w, h, kind, palette)
     return concat(out)
 end
 RAW.png = pngOf
+local HI, LO = {}, {}                                         -- b / 16, and b % 16 * 256
+for v = 0, 255 do HI[v], LO[v] = floor(v / 16), v % 16 * 256 end
 local function base64Of(str)
     local t, n = {}, #str
-    for i = 1, n, 3000 do                                   -- (a multiple of 3 bytes: no padding in the middle)
-        local part = { byte(str, i, math.min(n, i + 2999)) }
-        t[#t + 1] = RAW.encode(part, #part)
+    local whole = n - n % 3
+    for i = 1, whole, 3000 do                               -- (3000 is a multiple of 3: no padding in the middle)
+        local out, k = {}, 0
+        for j = i, math.min(whole, i + 2999), 3 do
+            local a, b, c = byte(str, j, j + 2)
+            out[k + 1], out[k + 2] = PAIR[a * 16 + HI[b]], PAIR[LO[b] + c]
+            k = k + 2
+        end
+        t[#t + 1] = concat(out)
     end
+    if whole < n then t[#t + 1] = RAW.encode({ byte(str, whole + 1, n) }, n - whole) end
     return concat(t)
 end
 -- the commands that carry pixels become one 'png' command, made here; Haxe only decodes it
@@ -464,6 +519,9 @@ local function toPng(c)
         local path, at, w, h, pal = c[3], tonumber(c[4]), tonumber(c[5]), tonumber(c[6]), c[7]
         local colours = (type(pal) == 'number' or #tostring(pal) <= 12) and RAW.read(path, tonumber(pal), 768) or RAW.decode(pal)
         return pngOf(RAW.read(path, at, w * h), w, h, 3, colours)
+    elseif op == 'pixelbytes' then                          -- slot w h channels(3, 4) the bytes themselves
+        local w, h = tonumber(c[3]), tonumber(c[4])
+        return pngOf(c[6], w, h, tonumber(c[5]) == 4 and 6 or 2)
     elseif op == 'pixels' then                              -- slot w h channels(3, 4) base64
         local w, h = tonumber(c[3]), tonumber(c[4])
         return pngOf(RAW.decode(c[6]), w, h, tonumber(c[5]) == 4 and 6 or 2)
@@ -475,13 +533,13 @@ end
 -- A picture for the image `key` (as Paths.modsImages takes it), out of commands for the game: { 'indexed', slot, path, offset, w, h, palette }, ...
 -- see csRawPic. Haxe finds it in game.variables.get('csRaw').pics.
 function RAW.picture(key, w, h, commands)
-    local lines, tmp = {}, RAW.dir .. 'csraw_tmp.png'
+    local lines, tmp, tEncode = {}, RAW.dir .. 'csraw_tmp.png', clock()
     for i, c in ipairs(commands) do
         local png = toPng(c)
         lines[i] = png and concat({ 'png', c[2], base64Of(png), tmp }, '\t') or concat(c, '\t')
     end
     local text, t0 = concat(lines, '\n'), clock()
-    say(string.format('[raw]   picture %s %dx%d: %d commands, %d kB sent to the game', key, w, h, #lines, floor(#text / 1024)))
+    say(string.format('[raw]   picture %s %dx%d: %d commands, %d kB sent to the game (PNG bytes made in %.2f s)', key, w, h, #lines, floor(#text / 1024), clock() - tEncode))
     local err = RAW.host.pic(key, w, h, text)
     say(string.format('[raw]   picture %s: the game took %.2f s%s', key, clock() - t0, err ~= '' and (' and said: ' .. tostring(err)) or ''))
     if err ~= '' then error(tostring(err), 0) end
@@ -533,16 +591,41 @@ function RAW.module(name)                                   -- a part of engine/
 end
 
 function RAW.finish()                                      -- the map stands: close the files, let the big tables go
+    reads, readBytes = {}, 0
     if RAW.host.close then RAW.host.close() end
     for key in pairs(made) do if string.sub(key, 1, 5) ~= 'sound' then made[key] = nil end end      -- (the pictures are gone too)
     for _, m in pairs(RAW.modules or {}) do if type(m) == 'table' and m.drop then m.drop() end end
 end
 
+-- How fast Lua runs here, said in the terminal. In PEO 0.14.8 on a Mac it ran some fifty times slower than a plain interpreter would: a debug hook
+-- (a watchdog that counts instructions) or a switched off JIT does that. When it is slow, a hook is taken away and the JIT is asked to come on.
+local function loopTime()
+    local t0, x = clock(), 0
+    for i = 1, 1000000 do x = x + i % 7 end
+    return clock() - t0
+end
+function RAW.speed()
+    local t = loopTime()
+    local info = {}
+    local hasDebug = type(debug) == 'table'
+    local hook = hasDebug and type(debug.gethook) == 'function' and select(1, debug.gethook()) or nil
+    info[#info + 1] = tostring(_VERSION) .. (type(jit) == 'table' and (' / ' .. tostring(jit.version) .. ', jit ' .. tostring(jit.status and (jit.status()) or '?')) or '')
+    info[#info + 1] = 'debug hook: ' .. (hook and tostring(hook) or hasDebug and 'none' or 'no debug library')
+    info[#info + 1] = 'io: ' .. ((type(io) == 'table' and type(io.open) == 'function') and 'yes' or 'no')
+    say(string.format('[raw] lua: %s; 1M loop steps in %.3f s', concat(info, '; '), t))
+    if t > 0.25 then                                        -- slow (a plain interpreter does this in 0.01 to 0.05 s)
+        local did = {}
+        if hook and pcall(debug.sethook) then did[#did + 1] = 'took the debug hook away' end
+        if type(jit) == 'table' and type(jit.on) == 'function' and pcall(jit.on) then did[#did + 1] = 'asked the JIT to come on' end
+        if #did > 0 then say(string.format('[raw] lua was slow: %s; now 1M loop steps take %.3f s', concat(did, ', '), loopTime())) end
+    end
+end
 function RAW.world() end                                    -- (map) -> what is in it, section by section (see raw/world.lua)
 function RAW.start()
     RAW.file, RAW.exists = getTextFromFile, checkFileExists -- the files of the mod itself
     local file, exists = getTextFromFile, checkFileExists
     if not RAW.host.read then RAW.haxe() end
+    RAW.speed()
     if type(RAW.host.list) ~= 'function' then return end
     if next(names(RAW.dir)) == nil and type(RAW.host.root) == 'function' then       -- mods/ is not under the working folder: look next to the game
         local ok, found = pcall(RAW.host.root)

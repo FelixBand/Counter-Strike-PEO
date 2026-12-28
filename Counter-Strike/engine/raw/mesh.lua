@@ -600,24 +600,47 @@ local function build(map)
     local light
     if best then
         lside, lheight = best[1], best[4][1]
-        local gamma, pair, d, page = {}, RAW.pair, b.d, {}
+        local gamma, d = {}, b.d
         for i = 0, 255 do gamma[i] = min(255, floor((i / 255) ^ 0.8 * 255 + 0.5)) end
-        for i = 1, lside * lheight * 2 do page[i] = 'AA' end                        -- (base64: a pixel is two pairs of characters)
+        local GT = {}                                       -- a byte -> the byte through the gamma: gsub turns a whole row with it, in C
+        for i = 0, 255 do GT[char(i)] = char(gamma[i]) end
+        local segments = {}                                 -- row of the page -> { x, the texels of a row of a lightmap }
         for i, f in ipairs(lights) do
             local at, lw, lh = best[2][i], f.lw, f.lh
             f.lmx, f.lmy = at[2], at[3]
+            local rows = {}                                 -- a row of the lightmap with its border texels, made once however often it is used
             for y = 0, lh + 1 do
-                local row, to = f.at + max(0, min(lh - 1, y - 1)) * lw * 3 + 1, ((at[3] + y) * lside + at[2]) * 2
-                for x = 0, lw + 1 do
-                    local o = row + max(0, min(lw - 1, x - 1)) * 3
-                    local r, g, bl = byte(d, o, o + 2)
-                    r, g, bl = gamma[r], gamma[g], gamma[bl]
-                    page[to + x * 2 + 1], page[to + x * 2 + 2] = pair[r * 16 + floor(g / 16)], pair[g % 16 * 256 + bl]
+                local sy = max(0, min(lh - 1, y - 1))
+                local r = rows[sy]
+                if not r then
+                    local from = f.at + sy * lw * 3
+                    local texels = string.gsub(sub(d, from + 1, from + lw * 3), '.', GT)
+                    r = sub(texels, 1, 3) .. texels .. sub(texels, -3)
+                    rows[sy] = r
                 end
+                local list = segments[at[3] + y]
+                if not list then list = {} segments[at[3] + y] = list end
+                list[#list + 1] = { at[2], r }
+            end
+        end
+        local page, black = {}, string.rep('\0', lside * 3)
+        for y = 0, lheight - 1 do
+            local list = segments[y]
+            if not list then page[y + 1] = black
+            else
+                table.sort(list, function(p, q) return p[1] < q[1] end)
+                local row, x = {}, 0
+                for _, seg in ipairs(list) do
+                    if seg[1] > x then row[#row + 1] = string.rep('\0', (seg[1] - x) * 3) end
+                    row[#row + 1] = seg[2]
+                    x = seg[1] + #seg[2] / 3
+                end
+                if x < lside then row[#row + 1] = string.rep('\0', (lside - x) * 3) end
+                page[y + 1] = table.concat(row)
             end
         end
         light = newPage(lside, lheight)
-        light.c = { { 'pixels', 'a', lside, lheight, 3, table.concat(page) }, { 'copy', 'a', 0, 0 } }
+        light.c = { { 'pixelbytes', 'a', lside, lheight, 3, table.concat(page) }, { 'copy', 'a', 0, 0 } }
     end
 
     -- ---- the textures that move, and the other pictures of the random tiles, on pages after all the others
@@ -880,6 +903,14 @@ RAW.image[#RAW.image + 1] = { '^skybox/([^/]+)$', has = skyFile, make = function
     if (kind ~= 2 and kind ~= 10) or (size ~= 3 and size ~= 4) or w < 1 or h < 1 or w > 2048 or h > 2048 then error('a .tga of a kind that is not read', 0) end
     local pair, out, down, o = RAW.pair, {}, floor(flags / 32) % 2 == 1, 19 + byte(d, 1)
     if kind == 2 and #d < o - 1 + w * h * size then error('it is cut off', 0) end
+    if kind == 2 then                                       -- not run-length coded: a row at a time, b g r (a) into r g b by the pattern matcher (it runs in C)
+        local rows, row = {}, w * size
+        local turn = size == 3 and '(.)(.)(.)' or '(.)(.)(.).'
+        for y = 0, h - 1 do
+            rows[(down and y or h - 1 - y) + 1] = (string.gsub(sub(d, o + y * row, o + (y + 1) * row - 1), turn, '%3%2%1'))
+        end
+        return RAW.picture('skybox/' .. name, w, h, { { 'pixelbytes', 'a', w, h, 3, table.concat(rows) }, { 'copy', 'a', 0, 0 } })
+    end
     for i = 1, w * h * 2 do out[i] = 'AA' end               -- (the rows come from the bottom up: this keeps the table an array)
     local left, same = kind == 2 and w * h or 0, false       -- (the 4th channel, if any, means nothing here)
     for i = 0, w * h - 1 do
