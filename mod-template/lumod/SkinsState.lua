@@ -6,6 +6,9 @@
 -- The choice goes into the save `counterStrikeModel` (t, ct), which the game reads when a match begins (engine/models.lua), and the game sends
 -- it to the others in the room.
 --
+-- A model that comes from a pack is also made the player's Psych Online skin (see syncSkin below): the lobby then tells the others and gets them
+-- the pack, as it does for any skin.
+--
 -- What it lists: every line of every mod's data/models.txt and data/models_found.txt, as  name|side|title  (side: T, CT or ANY).
 -- data/models.txt is for you to write (an addon pack lists its own models there); data/models_found.txt is what the game finds by itself in the
 -- models/player/ folders (cstrike, valve, and the same folders of the other mods) each time a match starts.
@@ -24,6 +27,12 @@ function create_post()
         'backend.Paths',
         'backend.CoolUtil',
         'psychlua.LuaUtils',
+        'backend.ClientPrefs',
+        'online.GameClient',
+        'online.mods.OnlineMods',
+        'sys.FileSystem',
+        'sys.io.File',
+        'haxe.Json',
         'openfl.display.Sprite',
         'openfl.display.Bitmap',
         'openfl.text.TextField',
@@ -69,7 +78,7 @@ function create_post()
                     seen.push(name);
                     var side = part.length > 1 ? StringTools.trim(part[1]).toLowerCase() : 'any';
                     if (side != 't' && side != 'ct') side = 'any';
-                    models.push({ name: name, side: side, title: part.length > 2 ? StringTools.trim(part[2]) : name });
+                    models.push({ name: name, side: side, title: part.length > 2 ? StringTools.trim(part[2]) : name, mod: (file == 'data/models.txt' ? dir : null) });
                 }
             }
         }
@@ -222,12 +231,63 @@ function create_post()
             try { state.switchState(previous); } catch (e:Dynamic) { FlxG.switchState(previous); }
         }
         function sound(name) { try { FlxG.sound.play(Paths.sound(name)); } catch (e:Dynamic) {} }
+
+        // ---- a model of a pack is also the player's Psych Online skin, so the lobby does the rest: everybody in the room is told, and those who
+        // lack the pack are asked (or, with that option on, download it by themselves) from the pack's mod_url.txt, as with any skin.
+        // The skin is a stand-in character, characters/cs_<model>.json of the pack (a plain copy of Boyfriend: it is only what the lobby shows).
+        // The real skin of the player is kept and comes back as soon as no model of a pack is worn.
+        function ownerOf(name) {
+            for (m in models) if (m.name == name && m.mod != null && m.mod != csDir) return m.mod;
+            for (dir in Mods.getModDirectories()) {
+                if (dir == csDir) continue;
+                for (sub in ['/cstrike/models/player/', '/valve/models/player/', '/models/player/'])
+                    if (FileSystem.exists(Paths.mods(dir + sub + name + '/' + name + '.mdl'))) return dir;
+            }
+            return null;
+        }
+        function writeStand(owner, name) {
+            var file = Paths.mods(owner + '/characters/cs_' + name + '.json');
+            if (FileSystem.exists(file)) return;
+            if (!FileSystem.exists(Paths.mods(owner + '/characters'))) FileSystem.createDirectory(Paths.mods(owner + '/characters'));
+            var anims = [];
+            for (a in [['idle', 'BF idle dance'], ['singLEFT', 'BF NOTE LEFT0'], ['singDOWN', 'BF NOTE DOWN0'], ['singUP', 'BF NOTE UP0'], ['singRIGHT', 'BF NOTE RIGHT0']])
+                anims.push({ anim: a[0], name: a[1], fps: 24, loop: false, indices: [], offsets: [0, 0] });
+            File.saveContent(file, Json.stringify({ animations: anims, no_antialiasing: false, image: 'characters/BOYFRIEND', position: [0, 350],
+                healthicon: 'bf', flip_x: true, healthbar_colors: [49, 176, 209], camera_position: [0, 0], sing_duration: 4, scale: 1, speaker: 'gf' }, null, '\t'));
+        }
+        function syncSkin() {
+            var pick = null;
+            for (n in [worn[side], worn[1 - side]]) if (n != null && n != '' && ownerOf(n) != null) { pick = n; break; }
+            var cur = ClientPrefs.data.currentSkin;
+            var mark = Reflect.field(save.data, 'skin');                 // "name:mod" of the skin this menu set, if the skin now is one of ours
+            var ours = (cur != null && mark != null && mark == cur[0] + ':' + cur[3]);
+            if (pick != null) {
+                var owner = ownerOf(pick);
+                writeStand(owner, pick);
+                if (!ours) Reflect.setField(save.data, 'skinBak', cur == null ? '' : Json.stringify(cur));
+                ClientPrefs.data.currentSkin = ['cs_' + pick, '', '', owner];
+                Reflect.setField(save.data, 'skin', 'cs_' + pick + ':' + owner);
+            }
+            else if (ours) {
+                var bak = Reflect.field(save.data, 'skinBak');
+                ClientPrefs.data.currentSkin = (bak == null || bak == '') ? null : Json.parse(bak);
+                Reflect.setField(save.data, 'skin', '');
+            }
+            else return;
+            save.flush();
+            ClientPrefs.saveSettings();
+            if (GameClient.isConnected()) {
+                var skin = ClientPrefs.data.currentSkin;
+                GameClient.send('setSkin', skin != null ? [skin, OnlineMods.getModURL(skin[3])] : null);
+            }
+        }
         function wear() {
             var chosen = cols[side][cursor[side]].name;
             worn[side] = chosen;
             Reflect.setField(save.data, side == 0 ? 't' : 'ct', chosen);
             Reflect.setField(save.data, 'asked', 1);
             save.flush();
+            try { syncSkin(); } catch (e:Dynamic) { trace('[Counter-Strike model menu] skin: ' + Std.string(e)); }
             sound('confirmMenu');
             draw();
         }

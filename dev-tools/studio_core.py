@@ -652,6 +652,48 @@ def install_lumod(pack):
     (d / 'SkinsState.lua').write_text(lumod_skins_text(), encoding='utf-8', newline='\n')   # the character-model menu instead of the skin menu
 
 
+def pack_models(mod):
+    """The names of the player models a pack carries: cstrike/models/player/<name>/<name>.mdl, and the lines of data/models.txt."""
+    mod, names = Path(mod), set()
+    for sub in ('cstrike', 'valve', ''):
+        base = mod / sub / 'models' / 'player' if sub else mod / 'models' / 'player'
+        for f in base.glob('*/*.mdl') if base.is_dir() else []:
+            if f.stem.lower() == f.parent.name.lower():
+                names.add(f.stem.lower())
+    try:
+        for line in (mod / 'data' / 'models.txt').read_text(encoding='utf-8').splitlines():
+            n = line.split('|')[0].strip().lower()
+            if n and not n.startswith('#'):
+                names.add(n)
+    except OSError:
+        pass
+    return sorted(n for n in names if valid_name(n))
+
+
+def skin_stand_in():
+    anims = [{'anim': a, 'name': n, 'fps': 24, 'loop': False, 'indices': [], 'offsets': [0, 0]} for a, n in
+             (('idle', 'BF idle dance'), ('singLEFT', 'BF NOTE LEFT0'), ('singDOWN', 'BF NOTE DOWN0'), ('singUP', 'BF NOTE UP0'), ('singRIGHT', 'BF NOTE RIGHT0'))]
+    return json.dumps({'animations': anims, 'no_antialiasing': False, 'image': 'characters/BOYFRIEND', 'position': [0, 350], 'healthicon': 'bf',
+                       'flip_x': True, 'healthbar_colors': [49, 176, 209], 'camera_position': [0, 0], 'sing_duration': 4, 'scale': 1,
+                       'speaker': 'gf'}, indent='\t')
+
+
+def ensure_skin_stand_ins(mod):
+    """Wearing a model of a pack in the model menu also makes it the player's Psych Online skin (lumod/SkinsState.lua), so the lobby gets everybody the
+    pack. A skin is a character: characters/cs_<model>.json, a plain Boyfriend that the lobby shows. The menu writes it when a model is worn; this
+    makes sure a pack that is shared has them all. Returns the names added."""
+    mod, added = Path(mod), []
+    if is_game_mod(mod):
+        return added
+    for name in pack_models(mod):
+        f = mod / 'characters' / f'cs_{name}.json'
+        if not f.is_file():
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(skin_stand_in(), encoding='utf-8')
+            added.append(name)
+    return added
+
+
 def zip_pack(mod, dest=None, url=None):
     """Zip a pack the way Psych Online wants it: <folder>.zip with the folder at its top."""
     mod = Path(mod).resolve()
@@ -659,6 +701,7 @@ def zip_pack(mod, dest=None, url=None):
         raise StudioError('That is the Counter-Strike mod, not a map pack.')
     if not re.fullmatch(r'[A-Za-z0-9_-]+', mod.name):
         raise StudioError(f'The folder name "{mod.name}" has characters Psych Online cannot name a download after: rename it to letters, digits, - and _ only.')
+    ensure_skin_stand_ins(mod)
     if url is not None and url.strip():
         (mod / 'mod_url.txt').write_text(url.strip(), encoding='utf-8')
     dest = Path(dest) if dest else mod.parent / f'{mod.name}.zip'

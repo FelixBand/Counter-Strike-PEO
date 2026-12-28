@@ -143,6 +143,19 @@ The list is built from the files, so adding a model is only adding files:
 Counter-Strike scans every installed mod's `cstrike` and `valve` folders at the start of a match and writes what it found to its own
 `data/models_found.txt`; the menu reads `data/models.txt` and `data/models_found.txt` of all mods. So a model shows up in the menu after one match with the pack installed.
 
+### Sharing a model with the lobby
+
+Wearing a model of a **pack** in the menu also makes it your Psych Online **skin**, the way a real skin works: everybody in the room is told, and
+players who do not have the pack are asked (or, with that option on in their settings, download it by themselves) from the pack's `mod_url.txt`.
+So put the download link of your pack in `mod_url.txt` (the Studio's "Download link" box does).
+
+- The skin is a stand-in character, `characters/cs_<model>.json` in your pack: a plain Boyfriend, which is what the lobby shows. The menu writes it
+  the first time you wear the model, and the Studio adds the missing ones when it zips a pack. It must be in the zip: without it the others
+  would download the pack and still see no skin.
+- Your real skin is kept and comes back when you wear a model of the Counter-Strike mod itself (nothing of a pack is worn on either side).
+- Models of the Counter-Strike mod and Half-Life's do not touch your skin: everybody has those files.
+- The model in the game itself is still sent in the match (`MD|`), so it also works for those who joined before they had the pack.
+
 ### The preview next to the list
 
 The menu shows the highlighted model as a picture, from the front. Nobody has to make it: when a match starts, the game draws one for every model it finds
