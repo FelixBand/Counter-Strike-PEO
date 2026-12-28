@@ -110,7 +110,7 @@ LUMOD_SKINS = r'''-- The skins screen of Psych Online, made into a model screen 
 --
 -- "lumod" is built into Psych Online: a Lua file named after a game state runs along with that state, and create_post() runs when the state is made.
 -- The screen of the character skins is covered by a plain menu of the player models: Terrorists on the left, Counter-Terrorists on the right.
--- Up/Down choose, Left/Right change the side, Enter wears the model, Backspace/Delete goes back to the default body of that side, Esc leaves.
+-- Up/Down choose, Left/Right change the side, Enter wears the model, Backspace/Delete goes back to the default model of that side, Esc leaves.
 -- The choice goes into the save `counterStrikeModel` (t, ct), which the game reads when a match begins (engine/models.lua), and the game sends
 -- it to the others in the room.
 --
@@ -131,6 +131,7 @@ function create_post()
         'backend.Mods',
         'backend.Paths',
         'backend.CoolUtil',
+        'psychlua.LuaUtils',
         'openfl.display.Sprite',
         'openfl.display.Bitmap',
         'openfl.text.TextField',
@@ -150,11 +151,14 @@ function create_post()
 
         // ---- is the mod there, and what models does it list?
         var found = false;
+        var csDir = null;
         for (dir in Mods.getModDirectories()) {
             var pack = Mods.getPack(dir);
-            if (pack != null && pack.name == 'Counter-Strike') { found = true; break; }
+            if (pack != null && pack.name == 'Counter-Strike') { found = true; csDir = dir; break; }
         }
         if (!found) return;
+        var hd = false;                      // the "HD Models" setting of the mod: its previews are the <name>_hd.png ones
+        try { hd = LuaUtils.getModSetting('hd', csDir) == true; } catch (e:Dynamic) {}
 
         var models = [];
         var seen = [];
@@ -185,15 +189,18 @@ function create_post()
         save.bind('counterStrikeModel', CoolUtil.getSavePath('ShadowMario') + '/psychenginemods');
         var worn = [Reflect.field(save.data, 't'), Reflect.field(save.data, 'ct')];
 
-        // the two columns: the default body, then the models of the side
-        var cols = [[{ name: '', title: 'Default' }], [{ name: '', title: 'Default' }]];
+        // the two columns: the models of the side; who chose nothing wears the default one
+        var defaults = ['guerilla', 'gign'];
+        var stock = ['terror', 'leet', 'arctic', 'guerilla', 'militia', 'urban', 'gsg9', 'sas', 'gign', 'spetsnaz'];     // (the others can be worn in the sandbox only)
+        var cols = [[], []];
         for (m in models) {
             if (m.side != 'ct') cols[0].push(m);
             if (m.side != 't') cols[1].push(m);
         }
         var cursor = [0, 0];
         for (c in 0...2) {
-            for (i in 0...cols[c].length) if (cols[c][i].name == worn[c]) cursor[c] = i;
+            var want = (worn[c] == null || worn[c] == '') ? defaults[c] : worn[c];
+            for (i in 0...cols[c].length) if (cols[c][i].name == want) cursor[c] = i;
         }
         var side = 0;
 
@@ -206,7 +213,7 @@ function create_post()
 
         var root = new Sprite();
         root.name = 'cs_model_menu';
-        root.graphics.beginFill(0x000000, 0.95);
+        root.graphics.beginFill(0x222222, 1);
         root.graphics.drawRect(0, 0, W, H);
         root.graphics.endFill();
 
@@ -252,8 +259,11 @@ function create_post()
             for (dir in Mods.getModDirectories()) {
                 if (graphic != null) break;
                 Mods.currentModDirectory = dir;
-                try { graphic = Paths.image('modelstill/' + name, null, false); } catch (e:Dynamic) {}
-                if (graphic == null) { try { graphic = Paths.image('modelstill/' + name); } catch (e:Dynamic) {} }
+                for (pic in (hd ? [name + '_hd', name] : [name])) {
+                    if (graphic != null) break;
+                    try { graphic = Paths.image('modelstill/' + pic, null, false); } catch (e:Dynamic) {}
+                    if (graphic == null) { try { graphic = Paths.image('modelstill/' + pic); } catch (e:Dynamic) {} }
+                }
             }
             Mods.currentModDirectory = keep;
             if (graphic != null) { cacheName.push(name); cacheGraphic.push(graphic); }   // (a missing one is looked for again: a match may have made it)
@@ -261,7 +271,7 @@ function create_post()
         }
         function showPreviewNow() {
             var item = cols[side][cursor[side]];
-            var name = item.name == '' ? (side == 0 ? 'default_t' : 'default_ct') : item.name;
+            var name = item.name;
             if (name == shownName) return;
             shownName = name;
             if (shown != null) { root.removeChild(shown); shown = null; }
@@ -289,8 +299,8 @@ function create_post()
                 var marks = [];
                 for (i in top...Std.int(Math.min(list.length, top + visible))) {
                     var here = (c == side && i == cursor[c]);
-                    var mine = (list[i].name == '' ? (worn[c] == null || worn[c] == '') : list[i].name == worn[c]);
-                    var row = (here ? '> ' : '  ') + list[i].title + (mine ? '   *' : '');
+                    var mine = list[i].name == ((worn[c] == null || worn[c] == '') ? defaults[c] : worn[c]);
+                    var row = (here ? '> ' : '  ') + list[i].title + (list[i].name == defaults[c] ? ' (default)' : '') + (stock.indexOf(list[i].name) < 0 ? '  [sandbox]' : '') + (mine ? '   *' : '');
                     marks.push({ lo: text.length, hi: text.length + row.length, here: here, mine: mine });
                     text += row + '\n';
                 }
@@ -336,7 +346,7 @@ function create_post()
             if (key.LEFT || key.A) { side = 0; sound('scrollMenu'); draw(); }
             if (key.RIGHT || key.D) { side = 1; sound('scrollMenu'); draw(); }
             if (key.ENTER || key.SPACE) wear();
-            if (key.BACKSPACE || key.DELETE) { cursor[side] = 0; wear(); }
+            if (key.BACKSPACE || key.DELETE) { for (i in 0...cols[side].length) if (cols[side][i].name == defaults[side]) cursor[side] = i; wear(); }
             if (key.ESCAPE) leave();
         };
         // only now is anything of it seen: when something above fails, the skins screen stays as it was

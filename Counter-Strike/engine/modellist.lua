@@ -7,6 +7,9 @@ local KNOWN = {
 local ALIAS = { phoenix = 'terror', connexion = 'terror', elite = 'leet', crew = 'leet', avengers = 'arctic', seal = 'urban', sealteam6 = 'urban',
     seal6 = 'urban', gsg = 'gsg9', ['gsg-9'] = 'gsg9', warfare = 'guerilla' }
 MODEL_TEAM = { t = 0, ct = 1 }
+MODEL_DEFAULT = { [0] = 'guerilla', [1] = 'gign' }           -- what somebody wears who chose nothing (there is no "default body" besides these)
+MODEL_STOCK = { terror = true, leet = true, arctic = true, guerilla = true, militia = true, urban = true, gsg9 = true, sas = true, gign = true, spetsnaz = true }
+                                                             -- the models of Counter-Strike itself (militia and spetsnaz come with the HD models): the bots wear these
 
 MODELS = { [0] = {}, [1] = {} }                              -- the names for each side, once modelsScan() ran
 MODEL_TITLE = {}
@@ -37,6 +40,8 @@ function modelsScan()
     local text = '# found in the files of the game; written by the game, do not edit (put your own in data/models.txt)\n' .. table.concat(lines, '\n') .. '\n'
     if #lines > 0 and type(rawget(_G, 'saveFile')) == 'function' then pcall(saveFile, RAW.dir .. 'data/models_found.txt', text, true) end
 end
+-- may it be worn in the gamemode that is on? The models of the game itself always; Half-Life's and those of addon packs only where the gamemode says anyModel
+function modelUsable(name) return MODEL_STOCK[name] == true or (GM ~= nil and GM.cur ~= nil and GM.cur.anyModel == true) end
 function modelNames() modelsScan() return names end
 function modelSide(name) modelsScan() return sideOf[name] end
 function modelAllowed(name, team)

@@ -666,6 +666,9 @@ cvar('cl_crosshair_size', 0, { max = 3, own = true, help = '0 auto, 1 small, 2 m
 cvar('cl_crosshair_color', 0, { max = 4, own = true, changed = paintCrosshair, help = '0 green, 1 red, 2 blue, 3 yellow, 4 light blue' })
 cvar('cl_crosshair_translucent', 1, { own = true, changed = paintCrosshair, help = '1 = you see through it' })
 cvar('cl_dynamiccrosshair', 1, { own = true, help = '1 = it opens while you move and jump' })
+cvar('cl_bob', 0.01, { max = 0.05, float = true, own = true, help = 'how much the weapon bobs while you move (0 = not at all)' })
+cvar('cl_bobcycle', 0.8, { min = 0.1, max = 2, float = true, own = true, help = 'seconds of one step of the weapon bob' })
+cvar('cl_bobup', 0.5, { min = 0.1, max = 0.9, float = true, own = true, help = 'the part of the bob cycle in which the weapon goes up' })
 local function crossBar(tag, show, x, y, w, h)
     setProperty(tag .. '.visible', show)
     if not show then return end

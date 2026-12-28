@@ -169,14 +169,27 @@ function updateViewModel(dt)
     if clip.count > 1 then frameOffset = min(clip.count - 1, max(0, elapsed / clip.dur * (clip.count - 1))) end
     local frame = clip.first + frameOffset
 
-    -- V_CalcBob: in-eye spectators inherit the target's movement bob as well.
-    local speed = spec and (spec.speed or 0) or (me.onGround and sqrt(me.vx * me.vx + me.vy * me.vy) or 0)
-    V.bobTime = V.bobTime + dt
-    local bob = speed * 0.01 * (0.3 + 0.7 * sin(V.bobTime / 0.8 * 2 * PI))
-    bob = max(0, min(4, bob))
-    local s = 1.035 - bob * 0.012
-    local ox, oy = VIEW_W / 2 * (1 - s), VIEW_H / 2 * (1 - s) + 13 + bob * 3
-    BSP.vm(slot, frame, s, 13 + bob * 3, not flagOn(who, FLAG.silencer) and action ~= 'attach' and action ~= 'detach')
+    -- V_CalcBob (HLSDK cl_dll/view.cpp), with the client defaults of 1.6: cl_bob 0.01, cl_bobcycle 0.8, cl_bobup 0.5. The time of the cycle only runs on the ground,
+    -- in the air the bob stays what it was; it is the speed on the ground times cl_bob, 0.3 + 0.7 sin(cycle) of it, between -7 and 4.
+    -- In-eye spectators inherit the target's bob as well.
+    local speed = spec and (spec.speed or 0) or sqrt(me.vx * me.vx + me.vy * me.vy)
+    local airborne = not spec and not me.onGround
+    if not airborne then
+        V.bobTime = V.bobTime + dt
+        local cycle = CV.cl_bobcycle
+        local at = (V.bobTime - floor(V.bobTime / cycle) * cycle) / cycle
+        local up = CV.cl_bobup
+        at = at < up and PI * at / up or PI + PI * (at - up) / (1 - up)
+        local b = speed * CV.cl_bob
+        V.bob = max(-7, min(4, b * 0.3 + b * 0.7 * sin(at)))
+    end
+    local bob = V.bob or 0
+    -- V_CalcRefdef: the gun is bob * 0.4 along the view direction further, and turned by bob * 0.5 in yaw, bob * 1 in roll, bob * 0.3 in pitch (the vertical
+    -- bob of the gun is the one of the eye, so against the screen it cancels). BSP.vm does the moving; the sprites of the muzzle flash follow by the same angles.
+    BSP.vm(slot, frame, bob, not flagOn(who, FLAG.silencer) and action ~= 'attach' and action ~= 'detach')
+    local s = 1.035
+    local ox = VIEW_W / 2 * (1 - s) + 640 * tan(math.rad(bob * 0.5))
+    local oy = VIEW_H / 2 * (1 - s) + 13 + 640 * tan(math.rad(bob * 0.3))
 
     local weapon = weapons[held == W_STAB and W_KNIFE or held] or weapons[W_KNIFE]
     local flash = spec and (clock - (spec.shotAt or -10) < 0.06 and weapon.flash > 0) or

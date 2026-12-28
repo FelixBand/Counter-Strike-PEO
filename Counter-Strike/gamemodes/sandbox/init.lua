@@ -9,6 +9,7 @@ local cs = 'gamemodes/counter-strike/'
 local dir = 'gamemodes/sandbox/'
 GM.register('sandbox', {
     title = 'Sandbox',
+    anyModel = true,                  -- every character model there is can be worn (in Counter-Strike only the ones of the game)
     modules = {
         cs .. 'rules', cs .. 'sounds', cs .. 'weapons', cs .. 'state', cs .. 'economy', cs .. 'grenades', cs .. 'rounds', cs .. 'combat',
         cs .. 'results', cs .. 'achievements', cs .. 'damage', cs .. 'hostages', cs .. 'ai', cs .. 'net', cs .. 'hooks', cs .. 'hud',

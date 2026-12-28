@@ -2,8 +2,8 @@
 -- terror, leet, arctic and guerilla (terrorists); urban, gsg9, sas and gign (counter-terrorists). Any more that are found work the same way: a
 -- folder models/player/<name>/ with <name>.mdl, in cstrike or valve, or in the cstrike/valve folder of an addon pack (see RAW.models in engine/raw.lua).
 -- Everybody picks one for each side (the side changes when the teams swap) and the choice is kept between games, in the save `counterStrikeModel`
--- (t, ct: the names): the menu that takes the place of the skins screen (lumod/SkinsState.lua) writes the same save. Without a choice the body is the
--- default one of the team (engine/raw/players.lua). Everybody sends theirs (MD|<terrorist model>|<counter-terrorist model>) when it changes and
+-- (t, ct: the names): the menu that takes the place of the skins screen (lumod/SkinsState.lua) writes the same save. Without a choice it is guerilla (T) or gign (CT); the bots
+-- take any model of Counter-Strike of their side, by their name. Everybody sends theirs (MD|<terrorist model>|<counter-terrorist model>) when it changes and
 -- now and then, for those who join late; the picture is made by engine/bsp_world.lua (BSP.soldier) when somebody first wears the class.
 -- data/models.txt (name|side|title, in this mod and in any other) is what the menu lists, data/models_found.txt what this game found in the files.
 local SAVE = 'counterStrikeModel'
@@ -17,12 +17,36 @@ do
     end
 end
 
--- the model somebody wears now (a name), or nil for the body of the team
+-- a bot's model: one of the models of Counter-Strike of its side, the same on every machine (it comes from the name of the bot)
+local botPick = {}
+local function botModel(s)
+    local id = tostring(s.sid or s.name or s.n) .. '/' .. tostring(s.team)
+    if botPick[id] then return botPick[id] end
+    modelsScan()
+    local pool = {}
+    for _, name in ipairs(MODELS[s.team] or {}) do
+        if MODEL_STOCK[name] and BSP and BSP.hasModel and BSP.hasModel(name) then pool[#pool + 1] = name end
+    end
+    if #pool == 0 then return nil end
+    local key, sum = tostring(s.sid or s.name or s.n), 7
+    for i = 1, #key do sum = (sum * 31 + string.byte(key, i)) % 1000003 end
+    local spread = (sum * 2654435761) % 4294967296 / 4294967296      -- (Knuth: the names of bots are alike, the picks should not be)
+    botPick[id] = pool[math.floor(spread * #pool) + 1]
+    return botPick[id]
+end
+
+-- the model somebody wears now (a name); without a choice the default of the side (guerilla, gign), a bot's own random one
 function playerModel(s)
     if not s then return nil end
+    if s.isBot then return botModel(s) end
     local list = (s == me or s.sid == meSid) and mine or others[s.sid]
+    local function ok(name)
+        return name and modelUsable(name) and (not modelSide(name) or modelAllowed(name, s.team)) and BSP and BSP.hasModel and BSP.hasModel(name)
+    end
     local name = list and list[s.team]
-    if name and (not modelSide(name) or modelAllowed(name, s.team)) and BSP and BSP.hasModel and BSP.hasModel(name) then return name end
+    if ok(name) then return name end
+    name = MODEL_DEFAULT[s.team]
+    if ok(name) then return name end
     return nil
 end
 -- which legs go under the body: those of a counter-terrorist, whatever the side, for a class (they all have the skeleton of player.mdl)
@@ -71,7 +95,9 @@ end, true)
 
 local function listFor(team)
     modelsScan()
-    return table.concat(MODELS[team], ', ')
+    local out = {}
+    for _, name in ipairs(MODELS[team]) do if modelUsable(name) then out[#out + 1] = name end end
+    return table.concat(out, ', ')
 end
 
 GM.on('command', function(cmd, arg, words, ctx)
@@ -79,22 +105,27 @@ GM.on('command', function(cmd, arg, words, ctx)
     modelsScan()
     local team = me and me.team or 0
     if not arg or arg == '' then
-        ctx.say('model: ' .. (mine[team] or 'default') .. '.  Yours: ' .. listFor(team) .. '.  /model NAME, or /model default.  (The menu: Skins, in the lobby)')
+        ctx.say('model: ' .. (mine[team] or ('default, ' .. MODEL_DEFAULT[team])) .. '.  Yours: ' .. listFor(team) .. '.  /model NAME, or /model default.  (The menu: Skins, in the lobby)')
         return true
     end
     local word = string.lower(arg)
     if word == 'default' or word == 'none' or word == 'reset' then
         setModel(nil, team)
-        ctx.say('model: the default one of your side')
+        ctx.say('model: the default one of your side (' .. MODEL_DEFAULT[team] .. ')')
         return true
     end
     if word == 'random' then
-        local list = MODELS[team]
+        local list = {}
+        for _, name in ipairs(MODELS[team]) do if modelUsable(name) then list[#list + 1] = name end end
         word = list[getRandomInt(1, #list)]
     end
     local name = modelByName(word)
     if not name then
         ctx.say('There is no model "' .. arg .. '". Terrorists: ' .. listFor(0) .. '.  Counter-terrorists: ' .. listFor(1))
+        return true
+    end
+    if not modelUsable(name) then
+        ctx.say('model: ' .. name .. ' is for the sandbox only (/gamemode sandbox); here: ' .. listFor(0) .. ' / ' .. listFor(1))
         return true
     end
     setModel(name, team)

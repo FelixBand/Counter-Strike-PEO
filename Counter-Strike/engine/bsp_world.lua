@@ -2852,9 +2852,9 @@ function W.createView()
                 return 'ok';
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
         });
-        // key: which pose, vertices: its positions the first time it is shown (kept here afterwards), s: the sprite scale (bob), shift: downward
-        // shift as a fraction of the focal length, scale: world scale about the eye
-        createCallback('w3VM', function(i:Int, key:Int, vertices:Array<Float>, s:Float, shift:Float, scale:Float) {
+        // key: which pose, vertices: its positions the first time it is shown (kept here afterwards); x y z: where the mesh sits, tx ty tz: a point it looks at,
+        // roll: its roll (W.vm works both out: the camera's, plus the bob of the weapon), s: the sprite scale, scale: world scale about the eye
+        createCallback('w3VM', function(i:Int, key:Int, vertices:Array<Float>, x:Float, y:Float, z:Float, tx:Float, ty:Float, tz:Float, roll:Float, s:Float, scale:Float) {
             var e = W3.vm.get(i);
             if (W3.vmShown != e) {
                 if (W3.vmShown != null) W3.vmShown.mesh.visible = false;
@@ -2865,11 +2865,10 @@ function W.createView()
                 e.sub.updateVertexData(e.poses.get(key));
                 e.key = key;
             }
-            var cam = W3.view.camera;
             var m = e.mesh;
-            m.x = cam.x; m.y = cam.y; m.z = cam.z;
-            // bob: the downward shift is a slight pitch of the weapon about the eye, the sprite scale a scale in x and y
-            m.rotationX = cam.rotationX + Math.atan(shift) * 57.29578; m.rotationY = cam.rotationY; m.rotationZ = cam.rotationZ;
+            m.x = x; m.y = y; m.z = z;
+            m.lookAt(new Vector3D(tx, ty, tz));              // (the camera is turned the same way: lookAt, then roll)
+            if (roll != 0) m.roll(roll);
             m.scaleX = scale * s; m.scaleY = scale * s; m.scaleZ = scale;
             m.visible = true;
         });
@@ -3131,8 +3130,10 @@ function W.skyLoad(mapName)
 end
 function W.skyBox(on) if W.hasSkyBox then w3SkyBoxShow(on) end end         -- (hidden under water: the view is cleared to the fog colour)
 
+local lastCamera = { x = 0, y = 0, z = 0, yaw = 0, pitch = 0, roll = 0 }      -- (the view model sits on it)
 -- port (x, y, z) -> renderer (x, up, -y)
 function W.camera(x, y, z, yaw, pitch, zoomTan, roll)
+    lastCamera.x, lastCamera.y, lastCamera.z, lastCamera.yaw, lastCamera.pitch, lastCamera.roll = x, y, z, yaw, pitch, roll or 0
     local cp = cos(pitch)
     local tx, ty, tz = x + cos(yaw) * cp * 100, y + sin(yaw) * cp * 100, z + sin(pitch) * 100
     w3Camera(x, z, -y, tx, tz, -ty, math.deg(2 * math.atan(360 / FOCAL * zoomTan)), roll or 0)
@@ -3170,9 +3171,12 @@ function W.vmLoad(slot)                                     -- false when this w
     end
     return vmLoaded[slot]
 end
--- shiftPx: the sprites were drawn that many pixels lower (bob); the mesh is sheared by the same amount, which is what a screen offset is
--- bare: without the silencer
-function W.vm(slot, frame, scale, shiftPx, bare)
+-- bob: V_CalcBob of the client (engine/viewmodel.lua), bare: without the silencer. What V_CalcRefdef does with it to the gun is here: it moves bob * 0.4 along the
+-- direction of the view and is turned by bob * 0.5 in yaw, bob * 1 in roll and bob * 0.3 in pitch (the gun's angles are the view's plus those: yaw about the
+-- vertical, then pitch, then roll, as GoldSrc does). The vertical part of the bob is the eye's as well and so does not show against the screen.
+-- Under it stays the place the mesh was fitted to the sprites at: 13 pixels lower (a pitch about the eye) and 3.5% bigger.
+local VM_BASE_PITCH = math.atan(13 / FOCAL)
+function W.vm(slot, frame, bob, bare)
     if not vmNear then vmNear = true w3Near(VM_SCALE * 2) end   -- the sprite renderer dropped everything closer than 2 units
     local e = vmModels[slot]
     local key = floor(max(0, min(e.nf - 1, frame)) * VM_STEPS + 0.5)
@@ -3180,7 +3184,19 @@ function W.vm(slot, frame, scale, shiftPx, bare)
     if bare and e.off then map, key = e.off, key + e.nf * VM_STEPS end
     local vertices = not e.sent[key] and vmPose(e, key % (e.nf * VM_STEPS), map) or nil
     e.sent[key] = true
-    w3VM(slot, key, vertices, scale, shiftPx / FOCAL, VM_SCALE / (100 * VM_STEPS))
+    local c = lastCamera
+    local rad = math.rad
+    -- forward of the view, the engine's pitch counts up; GoldSrc yaw counts to the left, its pitch down, its roll to the right
+    local cp = cos(c.pitch)
+    local fx, fy, fz = cos(c.yaw) * cp, sin(c.yaw) * cp, sin(c.pitch)
+    local push = bob * 0.4 * VM_SCALE                          -- (the mesh is VM_SCALE times the size, about the eye)
+    local yaw = c.yaw - rad(bob * 0.5)
+    local pitch = c.pitch - rad(bob * 0.3) - VM_BASE_PITCH
+    local roll = c.roll + bob * 1                              -- (the engine's roll turns the other way than GoldSrc's: strafing left is positive)
+    local px, py, pz = c.x + fx * push, c.y + fy * push, c.z + fz * push
+    local cp2 = cos(pitch)
+    -- renderer: (x, up, -y)
+    w3VM(slot, key, vertices, px, pz, -py, px + cos(yaw) * cp2 * 100, pz + sin(pitch) * 100, -(py + sin(yaw) * cp2 * 100), roll, 1.035, VM_SCALE / (100 * VM_STEPS))
 end
 function W.vmHide()
     if not vmNear then return end

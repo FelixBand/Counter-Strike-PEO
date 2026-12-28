@@ -156,18 +156,32 @@ function RAW.bakePreviews(most, save)
     for name in string.gmatch(listed and type(text) == 'string' and text or '', '[^\r\n]+') do have[string.lower(name)] = true end
     local jobs = {}
     for _, e in ipairs(RAW.models()) do jobs[#jobs + 1] = { e.name, 'models/player/' .. e.name .. '/' .. e.name .. '.mdl' } end
-    jobs[#jobs + 1] = { 'default_t', 'models/guerilla.mdl' }       -- the bodies of "Default" in the menu
-    jobs[#jobs + 1] = { 'default_ct', 'models/player.mdl' }
+    -- two pictures of a model that has an HD one: <name>.png (the plain models) and <name>_hd.png; the menu takes the one of the HD Models setting
+    local plain, withHD = {}, { 'cstrike_hd' }
+    for _, game in ipairs(RAW.games) do
+        if game ~= 'cstrike_hd' then plain[#plain + 1] = game withHD[#withHD + 1] = game end
+    end
+    local function make(name, file, games, hd)
+        local picture = name .. (hd and '_hd' or '')
+        if have[picture .. '.png'] or (RAW.exists and RAW.exists('images/modelstill/' .. picture .. '.png')) then return end
+        local keep = RAW.games
+        RAW.games = games
+        Mdl.drop()
+        local found = RAW.find(file)
+        local ok, png = false, nil
+        if found and (not hd or string.find(found, 'cstrike_hd', 1, true)) then ok, png = pcall(M.sheet, file) else ok, png = false, 'skip' end
+        RAW.games = keep
+        Mdl.drop()
+        if png == 'skip' then return end
+        if ok and save and save(RAW.dir .. 'images/modelstill', picture .. '.png', base64(png)) then
+            done = done + 1
+            if debugPrint then debugPrint('model preview made: ' .. picture) end
+        elseif debugPrint then debugPrint('model preview of ' .. picture .. ' failed: ' .. tostring(ok and 'not saved' or png)) end
+    end
     for _, job in ipairs(jobs) do
         if done >= most then break end
-        local picture = 'images/modelstill/' .. job[1] .. '.png'
-        if not (have[job[1] .. '.png'] or (RAW.exists and RAW.exists(picture))) then
-            local ok, png = pcall(M.sheet, job[2])
-            if ok and save and save(RAW.dir .. 'images/modelstill', job[1] .. '.png', base64(png)) then
-                done = done + 1
-                if debugPrint then debugPrint('model preview made: ' .. picture) end
-            elseif debugPrint then debugPrint('model preview of ' .. job[1] .. ' failed: ' .. tostring(ok and 'not saved' or png)) end
-        end
+        make(job[1], job[2], plain, false)
+        make(job[1], job[2], withHD, true)
     end
     return done
 end
