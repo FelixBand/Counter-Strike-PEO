@@ -245,9 +245,18 @@ local TEAMS = {
         extra = { 'crowbar', 'trip' }, reload = 'reload_' },
 }
 TEAMS.vip = setmetatable({ 'player/vip/vip' }, { __index = TEAMS.ct })
+-- the classes of the `model` command (engine/models.lua): the eight of the game and any other found, one body each, made when somebody first wears it.
+-- Every one has the animations of player.mdl, so they all move as a CT does
+for _, name in ipairs(modelNames()) do
+    TEAMS['m_' .. name] = setmetatable({ 'player/' .. name .. '/' .. name }, { __index = TEAMS.ct })
+end
+-- Half-Life's own player models (valve/models/player: Gordon, Barney, the scientist...) have its animations: idle, run2, crawl, die_simple, headshot and the
+-- ref_aim_<weapon> of its weapons, like guerilla.mdl, but no reload of their own (the aiming pose stands in for it)
+local HL = setmetatable({ anim = { 'onehanded', 'mp5', 'shotgun', 'gauss' }, extra = { 'crowbar', 'trip' }, reload = 'reload_' }, { __index = TEAMS.t })
 local function player(key)
     local cfg = TEAMS[key]
     local m = open(cfg[1])
+    if string.sub(key, 1, 2) == 'm_' and not m.seqs.idle1 and m.seqs.run2 then cfg = setmetatable({ cfg[1] }, { __index = HL }) end
     local b = { keys = {}, upper = {}, pelvisZ = {}, pelvis = bone(m, 'Bip01 Pelvis'), hand = bone(m, 'Bip01 R Hand') }
     local n = 0
     local function key_(name, part, group, up, on)          -- part: of the way through the sequence
@@ -270,8 +279,9 @@ local function player(key)
         key_('ref_aim_' .. w, 0, 'upper', 36, 0)
         key_('ref_shoot_' .. w, 0.12, 'upper', 36, 0)
         key_('ref_shoot_' .. w, 0.4, 'upper', 36, 0)
-        key_(cfg.reload .. w, 0.3, 'upper', 36, 0)
-        key_(cfg.reload .. w, 0.65, 'upper', 36, 0)
+        local reload = m.seqs[cfg.reload .. w] and cfg.reload .. w or 'ref_aim_' .. w
+        key_(reload, 0.3, 'upper', 36, 0)
+        key_(reload, 0.65, 'upper', 36, 0)
     end
     for _, w in ipairs(cfg.anim) do
         key_('crouch_aim_' .. w, 0, 'upper', 18, 1)
@@ -306,7 +316,7 @@ local function player(key)
         stand(b, b.keys[no], b.groups.legs.bones, 0)
         dz[no + 1] = at[b.pelvis][12] - b.pelvisZ[b.keys[no].up == 18 and 1 or 0]
     end
-    if key ~= 'vip' then LEG_DZ[key == 't' and 0 or 1], HIP_DROP[key == 't' and 0 or 1] = dz, b.pelvisZ[0] + 36 - b.pelvisZ[1] - 18 end
+    if key == 't' or key == 'ct' then LEG_DZ[key == 't' and 0 or 1], HIP_DROP[key == 't' and 0 or 1] = dz, b.pelvisZ[0] + 36 - b.pelvisZ[1] - 18 end
     b.handBones = chain(m, { [b.pelvis] = true, [b.hand] = true })
     return finish(key, b, list, { { 4, 8, 4, true }, { 12, 6, 6, true }, { 18, 6, 6, true }, { 52, 5, 4 }, { 57, 5, 4 } })
 end

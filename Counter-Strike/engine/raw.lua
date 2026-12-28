@@ -273,7 +273,27 @@ local function names(dir)
     return t
 end
 -- the file in cstrike, else in valve, whatever its capitals: "maps/de_dust2.bsp" -> its path, or nil. Never leaves those folders.
-local function places()                                     -- the folders to look in, the first wins
+-- Other mods with a cstrike or valve folder (an addon pack with its own player models) count for models/player/ only: their files come after the
+-- originals, and a map pack keeps its whole say through RAW.pack
+local addons
+local function addonFolders()
+    if addons then return addons end
+    addons = {}
+    local base = string.match(RAW.dir, '^(.*/)[^/]+/?$')
+    if not base then return addons end
+    local mine = string.match(RAW.dir, '([^/]+)/?$')
+    for low, name in pairs(names(base)) do
+        if name ~= mine and not (RAW.pack and RAW.pack == base .. name .. '/') then
+            local inside = names(base .. name)
+            for _, game in ipairs(RAW.games) do
+                if inside[game] then addons[#addons + 1] = base .. name .. '/' .. inside[game] end
+            end
+        end
+    end
+    table.sort(addons)
+    return addons
+end
+local function places(file)                                 -- the folders to look in, the first wins
     local out = {}
     for _, game in ipairs(RAW.games) do
         for _, dir in ipairs({ RAW.dir, RAW.pack }) do
@@ -281,11 +301,14 @@ local function places()                                     -- the folders to lo
             out[#out + 1] = name and dir .. name
         end
     end
+    if file and sub(lower(string.gsub(file, '\\', '/')), 1, 13) == 'models/player' then
+        for _, dir in ipairs(addonFolders()) do out[#out + 1] = dir end
+    end
     return out
 end
 function RAW.find(file)
     file = string.gsub(file, '\\', '/')
-    for _, dir in ipairs(places()) do
+    for _, dir in ipairs(places(file)) do
         local ok = true
         for part in string.gmatch(file, '[^/]+') do
             local name = part ~= '..' and part ~= '.' and names(dir)[lower(part)]
@@ -296,7 +319,7 @@ function RAW.find(file)
     end
 end
 function RAW.list(dir)                                      -- { name (lower case) = path } of a folder, of both games; cstrike goes first
-    local out, from = {}, places()
+    local out, from = {}, places(dir)
     for i = #from, 1, -1 do
         local at = from[i]
         for part in string.gmatch(dir, '[^/]+') do
@@ -465,6 +488,37 @@ function RAW.picture(key, w, h, commands)
     return true
 end
 local shared = {}
+-- The player models there are: models/player/<name>/<name>.mdl in cstrike, valve (Half-Life's own: Gordon, the scientist...) and the cstrike/valve folders of the other mods (an addon pack puts its
+-- own there, the way the game itself does). A model may have <name>.txt next to it with `team T` (or `CT`, or `any`, the default) and `title Some Name`.
+-- -> { { name = 'leet', side = 'any', title = 'Leet' }, ... } sorted by name; engine/models.lua adds what it knows of the eight of the game
+local foundModels
+function RAW.models()
+    if foundModels then return foundModels end
+    foundModels = {}
+    if not RAW.on then return foundModels end
+    local out = {}
+    for low in pairs(RAW.list('models/player')) do
+        local file = low ~= 'vip' and low ~= 'player' and string.find(low, '^[%w_%-]+$') and RAW.find('models/player/' .. low .. '/' .. low .. '.mdl')
+        if file then
+            local entry = { name = low, side = 'any', title = string.upper(sub(low, 1, 1)) .. sub(low, 2) }
+            local info = RAW.find('models/player/' .. low .. '/' .. low .. '.txt')
+            local ok, text = pcall(function() return info and RAW.str(RAW.read(info), 0, 4000) end)
+            for line in string.gmatch(ok and text or '', '[^\r\n]+') do
+                local key, value = string.match(line, '^%s*(%a+)%s+(.-)%s*$')
+                key = key and lower(key)
+                if key == 'team' then
+                    value = lower(value)
+                    entry.side = (value == 't' or value == 'terrorist' or value == 'terrorists') and 't'
+                        or (value == 'ct' or value == 'counter-terrorist' or value == 'counterterrorist') and 'ct' or 'any'
+                elseif key == 'title' and value ~= '' then entry.title = value end
+            end
+            out[#out + 1] = entry
+        end
+    end
+    table.sort(out, function(a, b) return a.name < b.name end)
+    foundModels = out
+    return out
+end
 function RAW.share(key)                                     -- before makeLuaSprite & co: the picture `key` out of the originals, when they have it
     if not shared[key] and RAW.get('image', key) then RAW.host.share(key, RAW.get('text', 'images/' .. key .. '.xml') or '') end
     shared[key] = true
@@ -530,7 +584,7 @@ function RAW.start()
         if RAW.has('text', path) or image and RAW.has('image', image) or sound and RAW.has('sound', sound) then return true end
         return exists(path, ...)
     end
-    for _, part in ipairs({ 'mesh', 'world', 'players', 'viewmodels', 'sprites', 'sounds', 'custom' }) do
+    for _, part in ipairs({ 'mesh', 'world', 'players', 'viewmodels', 'sprites', 'sounds', 'custom', 'preview' }) do
         if exists('engine/raw/' .. part .. '.lua') then     -- (a part that does not start: the game goes on without it)
             local ok, err = pcall(RAW.module, part)
             if not ok then debugPrint('original files: ' .. part .. ' is off: ' .. tostring(err)) RAW.failed = (RAW.failed or '') .. part .. ': ' .. tostring(err) .. '\n' end

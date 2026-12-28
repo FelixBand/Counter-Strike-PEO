@@ -106,6 +106,252 @@ function create_post()
 end
 '''
 
+LUMOD_SKINS = r'''-- The skins screen of Psych Online, made into a model screen for Counter-Strike.
+--
+-- "lumod" is built into Psych Online: a Lua file named after a game state runs along with that state, and create_post() runs when the state is made.
+-- The screen of the character skins is covered by a plain menu of the player models: Terrorists on the left, Counter-Terrorists on the right.
+-- Up/Down choose, Left/Right change the side, Enter wears the model, Backspace/Delete goes back to the default body of that side, Esc leaves.
+-- The choice goes into the save `counterStrikeModel` (t, ct), which the game reads when a match begins (engine/models.lua), and the game sends
+-- it to the others in the room.
+--
+-- What it lists: every line of every mod's data/models.txt and data/models_found.txt, as  name|side|title  (side: T, CT or ANY).
+-- data/models.txt is for you to write (an addon pack lists its own models there); data/models_found.txt is what the game finds by itself in the
+-- models/player/ folders (cstrike, valve, and the same folders of the other mods) each time a match starts.
+-- Only when the Counter-Strike mod is installed and has models to list; otherwise the skins screen stays as it is. Needs a Psych Online with lumod.
+-- This file is also in the addon template (mod-template/lumod/SkinsState.lua), so that it works whichever mod is the current one.
+
+function create_post()
+    if haxeRun == nil or haxeImport == nil then return end
+
+    -- (an import that is not there stops that one only; the menu itself reports what it misses)
+    for _, class in ipairs({
+        'flixel.FlxG',
+        'flixel.FlxSubState',
+        'flixel.util.FlxSave',
+        'backend.Mods',
+        'backend.Paths',
+        'backend.CoolUtil',
+        'openfl.display.Sprite',
+        'openfl.display.Bitmap',
+        'openfl.text.TextField',
+        'openfl.text.TextFormat',
+        'openfl.utils.Assets',
+        'states.FreeplayState',
+        'states.MainMenuState',
+        'online.states.OnlineOptionsState',
+        'online.states.RoomState',
+        'online.states.SkinsState',
+    }) do pcall(haxeImport, class) end
+
+    haxeRun([==[
+      try {
+        if (FlxG.stage.getChildByName('cs_model_menu') != null) return;
+        var state = FlxG.state;
+
+        // ---- is the mod there, and what models does it list?
+        var found = false;
+        for (dir in Mods.getModDirectories()) {
+            var pack = Mods.getPack(dir);
+            if (pack != null && pack.name == 'Counter-Strike') { found = true; break; }
+        }
+        if (!found) return;
+
+        var models = [];
+        var seen = [];
+        var keepDir = Mods.currentModDirectory;
+        for (dir in Mods.getModDirectories()) {
+            Mods.currentModDirectory = dir;
+            for (file in ['data/models.txt', 'data/models_found.txt']) {
+                var text = Paths.getTextFromFile(file);
+                if (text == null) continue;
+                for (raw in text.split('\n')) {
+                    var line = StringTools.trim(raw);
+                    if (line.length == 0 || line.charAt(0) == '#') continue;
+                    var part = line.split('|');
+                    var name = StringTools.trim(part[0]).toLowerCase();
+                    if (name == '' || seen.indexOf(name) >= 0) continue;
+                    seen.push(name);
+                    var side = part.length > 1 ? StringTools.trim(part[1]).toLowerCase() : 'any';
+                    if (side != 't' && side != 'ct') side = 'any';
+                    models.push({ name: name, side: side, title: part.length > 2 ? StringTools.trim(part[2]) : name });
+                }
+            }
+        }
+        Mods.currentModDirectory = keepDir;
+        if (models.length == 0) return;
+
+        // ---- what is worn now
+        var save = new FlxSave();
+        save.bind('counterStrikeModel', CoolUtil.getSavePath('ShadowMario') + '/psychenginemods');
+        var worn = [Reflect.field(save.data, 't'), Reflect.field(save.data, 'ct')];
+
+        // the two columns: the default body, then the models of the side
+        var cols = [[{ name: '', title: 'Default' }], [{ name: '', title: 'Default' }]];
+        for (m in models) {
+            if (m.side != 'ct') cols[0].push(m);
+            if (m.side != 't') cols[1].push(m);
+        }
+        var cursor = [0, 0];
+        for (c in 0...2) {
+            for (i in 0...cols[c].length) if (cols[c][i].name == worn[c]) cursor[c] = i;
+        }
+        var side = 0;
+
+        // ---- the screen
+        var W = FlxG.stage.stageWidth;
+        var H = FlxG.stage.stageHeight;
+        var size = Std.int(Math.max(16, Math.min(30, H / 26)));
+        var fontName = null;
+        try { fontName = Assets.getFont(Paths.font('vcr.ttf')).fontName; } catch (e:Dynamic) {}
+
+        var root = new Sprite();
+        root.name = 'cs_model_menu';
+        root.graphics.beginFill(0x000000, 0.95);
+        root.graphics.drawRect(0, 0, W, H);
+        root.graphics.endFill();
+
+        function field(x, y, w, px, color) {
+            var tf = new TextField();
+            tf.selectable = false;
+            tf.mouseEnabled = false;
+            tf.multiline = true;
+            tf.wordWrap = false;
+            tf.x = x; tf.y = y; tf.width = w; tf.height = H;
+            tf.defaultTextFormat = new TextFormat(fontName, px, color);
+            root.addChild(tf);
+            return tf;
+        }
+        var title = field(W * 0.08, H * 0.07, W * 0.84, Std.int(size * 1.5), 0xFFFFFF);
+        title.text = 'COUNTER-STRIKE   MODEL';
+        var heads = [field(W * 0.06, H * 0.20, W * 0.28, size, 0xFF8C28), field(W * 0.32, H * 0.20, W * 0.30, size, 0xFF8C28)];
+        heads[0].text = 'TERRORISTS';
+        heads[1].text = 'COUNTER-TERR.';
+        var lists = [field(W * 0.06, H * 0.27, W * 0.26, size, 0xBBBBBB), field(W * 0.32, H * 0.27, W * 0.28, size, 0xBBBBBB)];
+        var hint = field(W * 0.08, H * 0.90, W * 0.84, Std.int(size * 0.8), 0x888888);
+        hint.text = 'UP / DOWN choose     LEFT / RIGHT side     ENTER wear     BACKSPACE default     ESC back';
+
+        // the preview: images/modelstill/<name>.png of any mod is a picture of the model from the front (the game draws them when a match starts: engine/raw/preview.lua)
+        var panelX = W * 0.64;
+        var panelW = W * 0.30;
+        var panelY = H * 0.17;
+        var panelH = H * 0.70;
+        root.graphics.beginFill(0x15171C, 1);
+        root.graphics.drawRect(panelX, panelY, panelW, panelH);
+        root.graphics.endFill();
+        var caption = field(panelX, panelY + panelH - size * 1.8, panelW, Std.int(size * 0.8), 0x888888);
+        caption.text = '';
+        var shown = null;                    // the bitmap on show
+        var shownName = null;
+        var cacheName = [];
+        var cacheGraphic = [];
+        function previewOf(name) {
+            var at = cacheName.indexOf(name);
+            if (at >= 0) return cacheGraphic[at];
+            var graphic = null;
+            var keep = Mods.currentModDirectory;
+            for (dir in Mods.getModDirectories()) {
+                if (graphic != null) break;
+                Mods.currentModDirectory = dir;
+                try { graphic = Paths.image('modelstill/' + name, null, false); } catch (e:Dynamic) {}
+                if (graphic == null) { try { graphic = Paths.image('modelstill/' + name); } catch (e:Dynamic) {} }
+            }
+            Mods.currentModDirectory = keep;
+            if (graphic != null) { cacheName.push(name); cacheGraphic.push(graphic); }   // (a missing one is looked for again: a match may have made it)
+            return graphic;
+        }
+        function showPreviewNow() {
+            var item = cols[side][cursor[side]];
+            var name = item.name == '' ? (side == 0 ? 'default_t' : 'default_ct') : item.name;
+            if (name == shownName) return;
+            shownName = name;
+            if (shown != null) { root.removeChild(shown); shown = null; }
+            caption.text = item.title;
+            var graphic = previewOf(name);
+            if (graphic == null || graphic.bitmap == null) { caption.text = item.title + '   (no preview yet: it is drawn when a match starts)'; shownName = null; return; }
+            shown = new Bitmap(graphic.bitmap);
+            shown.smoothing = true;
+            var k = Math.min(panelW / graphic.bitmap.width, (panelH - size * 2.5) / graphic.bitmap.height);
+            shown.scaleX = k; shown.scaleY = k;
+            shown.x = panelX + (panelW - graphic.bitmap.width * k) / 2;
+            shown.y = panelY + (panelH - size * 2.5 - graphic.bitmap.height * k) / 2;
+            root.addChild(shown);
+        }
+        function showPreview() {
+            try { showPreviewNow(); } catch (e:Dynamic) { caption.text = 'preview: ' + Std.string(e); }
+        }
+
+        var visible = Std.int(Math.max(4, (H * 0.60) / (size * 1.45)));
+        function draw() {
+            for (c in 0...2) {
+                var list = cols[c];
+                var top = Std.int(Math.max(0, Math.min(list.length - visible, cursor[c] - visible / 2)));
+                var text = '';
+                var marks = [];
+                for (i in top...Std.int(Math.min(list.length, top + visible))) {
+                    var here = (c == side && i == cursor[c]);
+                    var mine = (list[i].name == '' ? (worn[c] == null || worn[c] == '') : list[i].name == worn[c]);
+                    var row = (here ? '> ' : '  ') + list[i].title + (mine ? '   *' : '');
+                    marks.push({ lo: text.length, hi: text.length + row.length, here: here, mine: mine });
+                    text += row + '\n';
+                }
+                lists[c].text = text;
+                for (m in marks) lists[c].setTextFormat(new TextFormat(fontName, size, m.here ? 0xFFFFFF : (m.mine ? 0xFF8C28 : 0x999999)), m.lo, m.hi);
+                heads[c].alpha = (c == side) ? 1 : 0.45;
+            }
+            showPreview();
+        }
+        draw();
+
+        // ---- going back: the way the skins screen itself does (it fades, and the music comes back)
+        var backTo = Std.string(Reflect.field(SkinsState, 'backClass'));
+        function previous() {
+            if (backTo.indexOf('OnlineOptionsState') >= 0) return new OnlineOptionsState();
+            if (backTo.indexOf('RoomState') >= 0) return new RoomState();
+            if (backTo.indexOf('MainMenuState') >= 0) return new MainMenuState();
+            return new FreeplayState();
+        }
+        var blocker = new FlxSubState();           // (while it is open the skins screen does not run: it would answer the same keys)
+
+        var tick = null;
+        function leave() {
+            FlxG.signals.postUpdate.remove(tick);
+            FlxG.stage.removeChild(root);
+            state.closeSubState();
+            try { state.switchState(previous); } catch (e:Dynamic) { FlxG.switchState(previous); }
+        }
+        function sound(name) { try { FlxG.sound.play(Paths.sound(name)); } catch (e:Dynamic) {} }
+        function wear() {
+            var chosen = cols[side][cursor[side]].name;
+            worn[side] = chosen;
+            Reflect.setField(save.data, side == 0 ? 't' : 'ct', chosen);
+            Reflect.setField(save.data, 'asked', 1);
+            save.flush();
+            sound('confirmMenu');
+            draw();
+        }
+        tick = function() {
+            var key = FlxG.keys.justPressed;
+            if (key.UP || key.W) { cursor[side] = (cursor[side] + cols[side].length - 1) % cols[side].length; sound('scrollMenu'); draw(); }
+            if (key.DOWN || key.S) { cursor[side] = (cursor[side] + 1) % cols[side].length; sound('scrollMenu'); draw(); }
+            if (key.LEFT || key.A) { side = 0; sound('scrollMenu'); draw(); }
+            if (key.RIGHT || key.D) { side = 1; sound('scrollMenu'); draw(); }
+            if (key.ENTER || key.SPACE) wear();
+            if (key.BACKSPACE || key.DELETE) { cursor[side] = 0; wear(); }
+            if (key.ESCAPE) leave();
+        };
+        // only now is anything of it seen: when something above fails, the skins screen stays as it was
+        FlxG.stage.addChild(root);
+        state.openSubState(blocker);
+        FlxG.signals.postUpdate.add(tick);
+      } catch (e:Dynamic) {
+        trace('[Counter-Strike model menu] ' + Std.string(e));
+        var cover = FlxG.stage.getChildByName('cs_model_menu');
+        if (cover != null) FlxG.stage.removeChild(cover);
+      }
+    ]==])
+end
+'''
+
 ICON = (
     'iVBORw0KGgoAAAANSUhEUgAAAOEAAABxCAYAAAAj1cQ5AAAAAXNSR0IB2cksfwAAAARnQU1BAACxjwv8YQUAAAAgY0hSTQAAeiYA'
     'AICEAAD6AAAAgOgAAHUwAADqYAAAOpgAABdwnLpRPAAAAAlwSFlzAAALEwAACxMBAJqcGAAAAAd0SU1FB+oMFRciI8WAWk8AAAWq'

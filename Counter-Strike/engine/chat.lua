@@ -2,7 +2,7 @@
 local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
 
 -- The in-game chat: make it exist (also offline), keep it above the game view, and catch our own /commands.
-COMMANDS = 'help noclip god pos kill restart bot_add bot_kick bot_stop bot_status endround lobby leave sv_cheats sky mouse lightmap exposure ambients bot_difficulty bot_info bot_chatter mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney mp_buytime mp_c4timer money give endmatch'
+COMMANDS = 'help model noclip god pos kill restart bot_add bot_kick bot_stop bot_status endround lobby leave sv_cheats sky mouse lightmap exposure ambients bot_difficulty bot_info bot_chatter mp_maxrounds mp_winlimit mp_timelimit mp_roundtime mp_freezetime mp_startmoney mp_buytime mp_c4timer money give endmatch'
     -- the sandbox gamemode's own
     .. ' gamemode gm cvarlist sb_defaults echo impulse ammo armor helmet health sethealth heal respawn setpos tp savepos loadpos notarget'
     .. ' status cleanup bot_kill sv_gravity sv_friction sv_accelerate sv_airaccelerate sv_stopspeed sb_aircap sb_jump sv_maxspeed'

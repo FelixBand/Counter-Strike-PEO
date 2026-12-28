@@ -6,3 +6,6 @@ dev-tools/cstrike
 dev-tools/build
 dev-tools/dist
 dev-tools/GoldSrcStudio.spec
+# made by the game when a match starts (model menu)
+Counter-Strike/images/modelstill/
+Counter-Strike/data/models_found.txt

@@ -2761,7 +2761,7 @@ function W.createView()
             if (tp >= 24 && tp < 52) hi = tp - 24;
             else if (tp >= 62 && tp < 66) hi = 28 + tp - 62;
             else if (shielded) hi = tp - 1000;
-            var hand = team == 12 ? 1 : team;                     // (12: the VIP, a CT with a body of his own)
+            var hand = team >= 12 ? 1 : team;                     // (12: the VIP, 13 and up: the classes of the `model` command: bodies of their own, with the hands of a CT)
             if (weapon >= 0 && hi >= 0 && hand < 2 && W3.weaponGeo != null && weapon < W3.weaponCount && W3.hands != null) {
                 var tn0 = prof ? T.stamp() : 0.0;
                 if (b.gun == null) {
@@ -3266,8 +3266,22 @@ local function showBody(...)                                -- w3Body, with the 
     end
 end
 local bodyShown = {}              -- slot -> whether its body is on screen; hiding one that is hidden already is a call for nothing
-function W.soldier(slot, team, legs, torso, aimYaw, legYaw, dz, x, y, z, camX, camY, pitch, weapon, vip)
+-- the classes of the `model` command (engine/models.lua): slots 13 and up in the order they are first worn, each loaded then. false: it could not be made
+local MODEL_SLOT, modelLoaded, nextSlot = {}, {}, 13
+local function modelSlot(name)
+    if modelLoaded[name] == nil then
+        local slot = nextSlot
+        nextSlot = nextSlot + 1
+        MODEL_SLOT[name] = slot
+        RAW_BODY[slot] = 'm_' .. name
+        modelLoaded[name] = body(slot, 'm_' .. name)
+    end
+    return modelLoaded[name] and MODEL_SLOT[name] or nil
+end
+function W.hasModel(name) return not loadModels() and modelSlot(name) ~= nil end
+function W.soldier(slot, team, legs, torso, aimYaw, legYaw, dz, x, y, z, camX, camY, pitch, weapon, vip, model)
     if loadModels() then return end
+    if model and not (vip and vipModel) then team = modelSlot(model) or team end
     if vip and vipModel then team = VIP_SLOT end
     bodyShown[slot] = true
     showBody('P' .. slot, team, legs, torso, x, y, z, dz, legYaw, aimYaw, pitch or 0, (weaponsOk and weapon) or -1)

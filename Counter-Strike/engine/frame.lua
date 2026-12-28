@@ -396,7 +396,7 @@ function posesFor(s)
         if reverse then g = ch.count - 1 - g end
         local a, b, t
         legs, a, b, t = BL.pose(ch, g)
-        local dzs = LEG_DZ[s.team]
+        local dzs = LEG_DZ[legTeam(s)]
         dz = dzs[a + 1] + (dzs[b + 1] - dzs[a + 1]) * t
     elseif s.duck then
         legs = 1
@@ -418,10 +418,11 @@ function posesFor(s)
     if shield then torso = SHIELD.pose(s, w, since) end
     -- upper bodies are made at the height of standing or of crouched hips: move them to the hips of the legs shown below them
     -- (the knife and the grenades only have standing ones; in the air the legs are standing ones, also when you crouch)
-    dz = dz or LEG_DZ[s.team][legs + 1]
+    local lt = legTeam(s)
+    dz = dz or LEG_DZ[lt][legs + 1]
     if s.duck then
-        if not hop then dz = dz - HIP_DROP[s.team] end
-        if w < 4 or shield then dz = dz + HIP_DROP[s.team] end
+        if not hop then dz = dz - HIP_DROP[lt] end
+        if w < 4 or shield then dz = dz + HIP_DROP[lt] end
     end
     return legs, torso, legYaw, dz
 end
@@ -475,7 +476,7 @@ function V.drawMap()
             end
             s.legYawOn = legs >= 0
             BSP.soldier(slots, s.team, legs, torso, s.ang, legYaw, dz, s.x, s.y, bodyZ(s), at.x, at.y, s.pitch or 0,
-                        SIL.model((s.weapon == W_STAB) and W_KNIFE or s.weapon or 1, flagOn(s, FLAG.silencer)), flagOn(s, FLAG.vip))
+                        SIL.model((s.weapon == W_STAB) and W_KNIFE or s.weapon or 1, flagOn(s, FLAG.silencer)), flagOn(s, FLAG.vip), playerModel(s))
             slots = slots + 1
         end
     end

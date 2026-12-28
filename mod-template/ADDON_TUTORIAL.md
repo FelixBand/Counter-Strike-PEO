@@ -34,7 +34,7 @@ This folder is an empty one. To make it yours:
 MyMapPack/
   pack.json                       the mod's name; "runsGlobally": true
   mod_url.txt                     the download link (see below)
-  lumod/*.lua                     offers to download the Counter-Strike mod when it is missing (see below)
+  lumod/*.lua                     offers to download the Counter-Strike mod when it is missing; SkinsState.lua is the character-model menu (see below)
   weeks/srcmod.json               puts the maps in Freeplay and in the song list of a room
   data/my_map/my_map.json         an empty chart. The "song" is only the way a map gets started
   data/my_map/load-cs.lua         finds the Counter-Strike mod and starts the game (the same file for every map)
@@ -125,3 +125,29 @@ The three files are the same: when no installed mod is called `Counter-Strike`, 
 mod?"* window opens with the link of the Counter-Strike mod, once per session. Yes installs it like any other mod; no leaves things as they are.
 Packs made in the Studio get the folder by themselves. Copy a file to another state's name (`FindRoomState.lua`, `OnlineState.lua`...) to ask there too.
 It needs a Psych Online that has lumod; in one without it the files do nothing.
+
+
+## Adding character models (the model menu)
+
+`lumod/SkinsState.lua` replaces Psych Online's skin selector with a character-model selector for Counter-Strike: two columns
+(Terrorists, Counter-Terrorists), up/down to choose, left/right to change side, Enter to wear a model, Backspace for the default, Esc to leave.
+It does nothing unless the Counter-Strike mod is installed. The same choice is made in-game with `/model <name>`, and other players see it.
+
+The list is built from the files, so adding a model is only adding files:
+
+1. Put the model in your pack as `cstrike/models/player/<name>/<name>.mdl` (the same place as in the real game; it needs the same animations as the
+   original `leet.mdl`). The name may only use letters, digits, `_` and `-`.
+2. Optional: next to it, `<name>.txt` with two lines, `team T` (or `CT`, or `any`) and `title My Fancy Model`.
+3. Or, without a file next to it, list it in your pack's `data/models.txt`, one per line: `name|T|Title` (side is `T`, `CT` or `ANY`).
+
+Counter-Strike scans every installed mod's `cstrike` and `valve` folders at the start of a match and writes what it found to its own
+`data/models_found.txt`; the menu reads `data/models.txt` and `data/models_found.txt` of all mods. So a model shows up in the menu after one match with the pack installed.
+
+### The preview next to the list
+
+The menu shows the highlighted model as a picture, from the front. Nobody has to make it: when a match starts, the game draws one for every model it finds
+that has none yet (out of the `.mdl` itself: its triangles in the idle pose, with the model's own textures, a few hundredths of a second each) and keeps it as
+`images/modelstill/<name>.png` in the Counter-Strike folder. So a modded character is previewed too, from the first match after you install it.
+Delete a picture there to have it drawn again (after changing a model, for example). Until the first match the list has no previews yet.
+Half-Life's own player models (`valve/models/player`: Gordon, Barney, the scientist...) are listed too; the game moves them with their own animations
+(no reload of their own: the aiming pose stands in for it). Models of a pack should have the animations of `leet.mdl` or those of Half-Life's.

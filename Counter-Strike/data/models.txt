@@ -1,0 +1,11 @@
+# The player models the menu (the Skins screen) lists:  name|side|title    side is T, CT or ANY (the default)
+# Every mod can have a data/models.txt like this one; they are all read. The name is the folder models/player/<name>/ with <name>.mdl in it,
+# in the cstrike or valve folder of the mod (the way the game itself has them). The game also finds models by itself and keeps them in models_found.txt
+terror|T|Phoenix Connexion
+leet|T|Elite Crew
+arctic|T|Arctic Avengers
+guerilla|T|Guerilla Warfare
+urban|CT|Seal Team 6
+gsg9|CT|GSG-9
+sas|CT|SAS
+gign|CT|GIGN
