@@ -157,9 +157,11 @@ function RAW.bakePreviews(most, save)
     local jobs = {}
     for _, e in ipairs(RAW.models()) do jobs[#jobs + 1] = { e.name, 'models/player/' .. e.name .. '/' .. e.name .. '.mdl' } end
     -- two pictures of a model that has an HD one: <name>.png (the plain models) and <name>_hd.png; the menu takes the one of the HD Models setting
-    local plain, withHD = {}, { 'cstrike_hd' }
-    for _, game in ipairs(RAW.games) do
-        if game ~= 'cstrike_hd' then plain[#plain + 1] = game withHD[#withHD + 1] = game end
+    local plain, withHD = {}, {}
+    for _, game in ipairs({ 'cstrike', 'valve' }) do
+        plain[#plain + 1] = game
+        withHD[#withHD + 1] = game .. '_hd'
+        withHD[#withHD + 1] = game
     end
     local function make(name, file, games, hd)
         local picture = name .. (hd and '_hd' or '')
@@ -169,7 +171,7 @@ function RAW.bakePreviews(most, save)
         Mdl.drop()
         local found = RAW.find(file)
         local ok, png = false, nil
-        if found and (not hd or string.find(found, 'cstrike_hd', 1, true)) then ok, png = pcall(M.sheet, file) else ok, png = false, 'skip' end
+        if found and (not hd or string.find(found, '_hd[/\\]')) then ok, png = pcall(M.sheet, file) else ok, png = false, 'skip' end
         RAW.games = keep
         Mdl.drop()
         if png == 'skip' then return end

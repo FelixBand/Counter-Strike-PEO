@@ -5,13 +5,13 @@
 RAW = { on = false, dir = 'mods/Counter-Strike/', games = { 'cstrike', 'valve' }, host = {}, loops = {} }
 local mod = 'mods/' .. tostring(currentModDirectory) .. '/'   -- (the folder may have another name; a map pack makes this the current mod first)
 if checkFileExists(mod .. 'scripts/counter-strike.lua', true) then RAW.dir = mod end
--- the "HD Models" setting of the mod (data/settings.json, "hd"): the folder cstrike_hd, the improved models and pictures of the game, is looked in before cstrike
+-- the "HD Models" setting of the mod (data/settings.json, "hd"): the folders cstrike_hd and valve_hd, the improved models, pictures and sounds of the games, are looked in before cstrike and valve
 RAW.hd = false
 if getModSetting then
     local ok, on = pcall(getModSetting, 'hd', tostring(currentModDirectory))
     RAW.hd = ok and on == true
 end
-if RAW.hd then table.insert(RAW.games, 1, 'cstrike_hd') end
+if RAW.hd then RAW.games = { 'cstrike_hd', 'cstrike', 'valve_hd', 'valve' } end      -- (each HD folder is looked in just before its own: cstrike_hd, cstrike, valve_hd, valve)
 if getVar and getVar('csPack') then RAW.pack = 'mods/' .. getVar('csPack') .. '/' end      -- the map comes from a pack: its cstrike and valve count too
 local floor, byte, char, sub, lower, concat = math.floor, string.byte, string.char, string.sub, string.lower, table.concat
 local clock = os.clock

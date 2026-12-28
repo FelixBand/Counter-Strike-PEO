@@ -1,6 +1,6 @@
 -- (engine/raw) The sounds: sounds/cstrike/<name>.ogg is sound/<name>.wav of cstrike or valve. RAW.get('sound', 'cstrike/<name>') loads one; from then on
 -- Haxe has it: csRaw.sound(key). The .ogg of that name is only used when there is no such .wav: a copy of the game without its sound folders.
-local own = string.find(string.lower(RAW.find('sound') or ''), 'cstrike/sound$') ~= nil
+local own = string.find(string.lower(RAW.find('sound') or ''), 'cstrike/sound$') ~= nil or string.find(string.lower(RAW.find('sound') or ''), 'cstrike_hd/sound$') ~= nil
 local function wav(name) return RAW.find('sound/' .. name .. '.wav') end
 
 RAW.sound[#RAW.sound + 1] = { '^cstrike/(.+)$',

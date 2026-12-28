@@ -9,7 +9,8 @@ local opened = {}
 function M.drop() opened = {} end
 local function own(file)                                    -- what valve has under this name is the one of Half-Life: another picture
     local path = RAW.find(file)
-    return path and string.find(string.lower(path), '/cstrike/', 1, true) and path
+    local low = path and string.lower(path)
+    return path and (string.find(low, '/cstrike/', 1, true) or string.find(low, '/cstrike_hd/', 1, true)) and path
 end
 local function find(name)
     local path = RAW.find('sprites/' .. name .. '.spr')

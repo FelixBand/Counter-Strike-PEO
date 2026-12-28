@@ -2,7 +2,7 @@
 --
 -- "lumod" is built into Psych Online: a Lua file named after a game state runs along with that state, and create_post() runs when the state is made.
 -- The screen of the character skins is covered by a plain menu of the player models: Terrorists on the left, Counter-Terrorists on the right.
--- Up/Down choose, Left/Right change the side, Enter wears the model, Backspace/Delete goes back to the default model of that side, Esc leaves.
+-- Up/Down choose, Left/Right change the side, Tab (or Q/E) changes between the tabs Counter-Strike (the models of the game) and Sandbox (every model), Enter wears the model, Backspace/Delete goes back to the default model of that side, Esc leaves.
 -- The choice goes into the save `counterStrikeModel` (t, ct), which the game reads when a match begins (engine/models.lua), and the game sends
 -- it to the others in the room.
 --
@@ -90,19 +90,29 @@ function create_post()
         save.bind('counterStrikeModel', CoolUtil.getSavePath('ShadowMario') + '/psychenginemods');
         var worn = [Reflect.field(save.data, 't'), Reflect.field(save.data, 'ct')];
 
-        // the two columns: the models of the side; who chose nothing wears the default one
+        // two tabs, each with the two columns of the models of a side (who chose nothing wears the default one):
+        // Counter-Strike has the models of the game itself, the only ones that can be worn there; Sandbox has every model there is, in one list
         var defaults = ['guerilla', 'gign'];
-        var stock = ['terror', 'leet', 'arctic', 'guerilla', 'militia', 'urban', 'gsg9', 'sas', 'gign', 'spetsnaz'];     // (the others can be worn in the sandbox only)
-        var cols = [[], []];
+        var stock = ['terror', 'leet', 'arctic', 'guerilla', 'militia', 'urban', 'gsg9', 'sas', 'gign', 'spetsnaz'];
+        var tabNames = ['COUNTER-STRIKE', 'SANDBOX'];
+        var all = [[[], []], [[], []]];
         for (m in models) {
-            if (m.side != 'ct') cols[0].push(m);
-            if (m.side != 't') cols[1].push(m);
+            for (t in 0...2) {
+                if (t == 0 && stock.indexOf(m.name) < 0) continue;
+                if (m.side != 'ct') all[t][0].push(m);
+                if (m.side != 't') all[t][1].push(m);
+            }
         }
-        var cursor = [0, 0];
-        for (c in 0...2) {
+        var cursors = [[0, 0], [0, 0]];
+        for (t in 0...2) for (c in 0...2) {
             var want = (worn[c] == null || worn[c] == '') ? defaults[c] : worn[c];
-            for (i in 0...cols[c].length) if (cols[c][i].name == want) cursor[c] = i;
+            for (i in 0...all[t][c].length) if (all[t][c][i].name == want) cursors[t][c] = i;
         }
+        var tab = 0;                                               // opens on Sandbox when a model of it is worn
+        for (c in 0...2) if (worn[c] != null && worn[c] != '' && stock.indexOf(worn[c]) < 0) tab = 1;
+        if (all[tab][0].length + all[tab][1].length == 0) tab = 1 - tab;
+        var cols = all[tab];
+        var cursor = cursors[tab];
         var side = 0;
 
         // ---- the screen
@@ -131,12 +141,13 @@ function create_post()
         }
         var title = field(W * 0.08, H * 0.07, W * 0.84, Std.int(size * 1.5), 0xFFFFFF);
         title.text = 'COUNTER-STRIKE   MODEL';
+        var tabBar = field(W * 0.08, H * 0.135, W * 0.56, Std.int(size * 0.9), 0x888888);
         var heads = [field(W * 0.06, H * 0.20, W * 0.28, size, 0xFF8C28), field(W * 0.32, H * 0.20, W * 0.30, size, 0xFF8C28)];
         heads[0].text = 'TERRORISTS';
         heads[1].text = 'COUNTER-TERR.';
         var lists = [field(W * 0.06, H * 0.27, W * 0.26, size, 0xBBBBBB), field(W * 0.32, H * 0.27, W * 0.28, size, 0xBBBBBB)];
         var hint = field(W * 0.08, H * 0.90, W * 0.84, Std.int(size * 0.8), 0x888888);
-        hint.text = 'UP / DOWN choose     LEFT / RIGHT side     ENTER wear     BACKSPACE default     ESC back';
+        hint.text = 'UP / DOWN choose     LEFT / RIGHT side     TAB / Q / E tab     ENTER wear     BACKSPACE default     ESC back';
 
         // the preview: images/modelstill/<name>.png of any mod is a picture of the model from the front (the game draws them when a match starts: engine/raw/preview.lua)
         var panelX = W * 0.64;
@@ -193,6 +204,15 @@ function create_post()
 
         var visible = Std.int(Math.max(4, (H * 0.60) / (size * 1.45)));
         function draw() {
+            var bar = '';
+            var barMarks = [];
+            for (t in 0...2) {
+                var label = tabNames[t];
+                barMarks.push({ lo: bar.length, hi: bar.length + label.length, on: t == tab });
+                bar += label + '        ';
+            }
+            tabBar.text = bar;
+            for (m in barMarks) tabBar.setTextFormat(new TextFormat(fontName, Std.int(size * 0.9), m.on ? 0xFFFFFF : 0x666666, m.on), m.lo, m.hi);
             for (c in 0...2) {
                 var list = cols[c];
                 var top = Std.int(Math.max(0, Math.min(list.length - visible, cursor[c] - visible / 2)));
@@ -201,7 +221,7 @@ function create_post()
                 for (i in top...Std.int(Math.min(list.length, top + visible))) {
                     var here = (c == side && i == cursor[c]);
                     var mine = list[i].name == ((worn[c] == null || worn[c] == '') ? defaults[c] : worn[c]);
-                    var row = (here ? '> ' : '  ') + list[i].title + (list[i].name == defaults[c] ? ' (default)' : '') + (stock.indexOf(list[i].name) < 0 ? '  [sandbox]' : '') + (mine ? '   *' : '');
+                    var row = (here ? '> ' : '  ') + list[i].title + (list[i].name == defaults[c] ? ' (default)' : '') + (mine ? '   *' : '');
                     marks.push({ lo: text.length, hi: text.length + row.length, here: here, mine: mine });
                     text += row + '\n';
                 }
@@ -212,7 +232,6 @@ function create_post()
             showPreview();
         }
         draw();
-
         // ---- going back: the way the skins screen itself does (it fades, and the music comes back)
         var backTo = Std.string(Reflect.field(SkinsState, 'backClass'));
         function previous() {
@@ -291,12 +310,23 @@ function create_post()
             sound('confirmMenu');
             draw();
         }
+        function switchTab() {
+            if (all[1 - tab][0].length + all[1 - tab][1].length == 0) return;
+            tab = 1 - tab;
+            cols = all[tab];
+            cursor = cursors[tab];
+            shownName = null;
+            sound('scrollMenu');
+            draw();
+        }
+
         tick = function() {
             var key = FlxG.keys.justPressed;
             if (key.UP || key.W) { cursor[side] = (cursor[side] + cols[side].length - 1) % cols[side].length; sound('scrollMenu'); draw(); }
             if (key.DOWN || key.S) { cursor[side] = (cursor[side] + 1) % cols[side].length; sound('scrollMenu'); draw(); }
             if (key.LEFT || key.A) { side = 0; sound('scrollMenu'); draw(); }
             if (key.RIGHT || key.D) { side = 1; sound('scrollMenu'); draw(); }
+            if (key.TAB || key.Q || key.E || key.PAGEUP || key.PAGEDOWN) switchTab();
             if (key.ENTER || key.SPACE) wear();
             if (key.BACKSPACE || key.DELETE) { for (i in 0...cols[side].length) if (cols[side][i].name == defaults[side]) cursor[side] = i; wear(); }
             if (key.ESCAPE) leave();
