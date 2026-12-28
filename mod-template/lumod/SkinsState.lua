@@ -98,7 +98,7 @@ function create_post()
 
         var root = new Sprite();
         root.name = 'cs_model_menu';
-        root.graphics.beginFill(0x000000, 0.95);
+        root.graphics.beginFill(0x222222, 1);
         root.graphics.drawRect(0, 0, W, H);
         root.graphics.endFill();
 
