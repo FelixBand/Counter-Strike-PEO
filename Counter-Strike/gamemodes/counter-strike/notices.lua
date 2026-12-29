@@ -95,7 +95,7 @@ function deathNotice(killer, victim, wIdx, headshot)
         setText('csKnK' .. n, killer.name or '?')
         setTextColor('csKnK' .. n, teamColor(killer.team))
     end
-    local color = not suicide and killer.team == victim.team and '0AF00A' or 'FF5000'
+    local color = not suicide and not noTeams() and killer.team == victim.team and '0AF00A' or 'FF5000'
     tint('csKnI' .. n, color)
     tint('csKnH' .. n, color)
     setProperty('csKnB' .. n .. '.alpha', r.own and 1 or 0.4)

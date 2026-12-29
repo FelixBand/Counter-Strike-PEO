@@ -427,7 +427,7 @@ function utf8Length(s)                           -- characters in a UTF-8 string
     return n
 end
 
-function teamColor(team) return team == 1 and COLOR_CT or COLOR_T end
+function teamColor(team) if noTeams() then return COLOR_T end return team == 1 and COLOR_CT or COLOR_T end      -- (everybody is an enemy in a game without teams)
 function teamName(team) return team == 1 and 'COUNTER-TERRORISTS' or 'TERRORISTS' end
 
 function shipName(sid)

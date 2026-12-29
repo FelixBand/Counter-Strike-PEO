@@ -6,11 +6,11 @@ local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, 
 function livingTeammates()
     local list = {}
     for _, s in ipairs(order) do
-        if s ~= me and (RP.replay or s.team == me.team) and s.alive and s.x > -400 then list[#list + 1] = s end
+        if s ~= me and (RP.replay or allied(s, me)) and s.alive and s.x > -400 then list[#list + 1] = s end
     end
     if not RP.replay then                                   -- the opponents after your own team, if mp_forcecamera lets you
         for _, s in ipairs(order) do
-            if s ~= me and s.team ~= me.team and s.alive and s.x > -400 and SPEC.may(s) then list[#list + 1] = s end
+            if s ~= me and hostile(s, me) and s.alive and s.x > -400 and SPEC.may(s) then list[#list + 1] = s end
         end
     end
     return list
@@ -323,9 +323,9 @@ function updateSpotting(dt)
     if timers.spot < 0.1 then return end
     timers.spot = 0
     for _, e in ipairs(order) do
-        if e.team ~= me.team and e.alive then
+        if hostile(e, me) and e.alive then
             for _, f in ipairs(order) do
-                if f.team == me.team and f.alive and f.x > -400 and e.x > -400 then
+                if allied(f, me) and f.alive and f.x > -400 and e.x > -400 then
                     local dx, dy = e.x - f.x, e.y - f.y
                     if dx * dx + dy * dy < 2400 ^ 2 and sees(f, e) then
                         e.spotUntil = clock + 0.35
@@ -705,7 +705,7 @@ local function aimedAt(s)
     if s == me or not s.alive or s.x <= -400 then return end
     local toX, toY = s.x - me.x, s.y - me.y
     local along = toX * cos(me.ang) + toY * sin(me.ang)
-    if along <= 0 or along > (s.team == me.team and 2048 or 800) or toX * toX + toY * toY - along * along >= 15 * 15 then return end
+    if along <= 0 or along > (allied(s, me) and 2048 or 800) or toX * toX + toY * toY - along * along >= 15 * 15 then return end
     local z = me.jumpZ + me.eye + along * tan(V.pitch) - s.jumpZ
     if z > 0 and z < (s.duck and 49 or 63) and sees(me, s) then return along end
 end
@@ -717,7 +717,8 @@ function updateTargetName()       -- "Friend: name" under the crosshair, CS's ta
             local far = aimedAt(s)
             if far and far < best then
                 best = far
-                if s.team == me.team then text, color = string.format('Friend: %s   Health: %d%%', s.name, max(0, floor(s.hp))), '40FF40'
+                if noTeams() then text, color = s.name, 'FFFFFF'
+                elseif s.team == me.team then text, color = string.format('Friend: %s   Health: %d%%', s.name, max(0, floor(s.hp))), '40FF40'
                 else text, color = 'Enemy: ' .. s.name, 'FF4040' end
             end
         end
@@ -749,7 +750,7 @@ function updateHud(dt, t)
         elseif w.kind ~= 'knife' then
             ammoText = string.format('%d / %d', floor(spec.clip or 0), floor(spec.reserve or 0))
         end
-        setText('csSpecName', string.format('%s  |  %s  (%s)', SPEC.title(), spec.name, spec.team == 1 and 'CT' or 'T'))
+        setText('csSpecName', noTeams() and string.format('%s  |  %s', SPEC.title(), spec.name) or string.format('%s  |  %s  (%s)', SPEC.title(), spec.name, spec.team == 1 and 'CT' or 'T'))
         setText('csSpecInfo', string.format('%d HP    %s%s', floor(max(0, spec.hp or 0)), w.name,
             ammoText ~= '' and ('    ' .. ammoText) or ''))
         setText('csSpecHelp', byInput(SPEC.keys(),

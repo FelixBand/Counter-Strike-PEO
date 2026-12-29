@@ -18,7 +18,7 @@ local cam = { duck = false, speed = 0, alive = true }       -- the one camera (i
 local function force() return RP.replay and 0 or CV.mp_forcecamera or 0 end
 
 function SPEC.may(s)                                        -- may the dead watch this player?
-    return force() == 0 or s.team == me.team
+    return force() == 0 or noTeams() or s.team == me.team
 end
 
 local function allowed(mode)

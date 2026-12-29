@@ -4,7 +4,6 @@ local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, 
 -- the sandbox's own settings (the cvars below change them)
 SB = {
     respawn = 2,            -- seconds until you come back; -1 = never on your own (use /respawn)
-    ff = 1,                 -- friendly fire: teammates can hurt each other
     infammo = 0,            -- 0 = off, 1 = never run out of reserve ammo, 2 = never reload either
     money = 1,              -- infinite money
     buyAnywhere = 1,        -- the buy menu opens anywhere, any time
@@ -39,7 +38,6 @@ add('sb_speed', 1, true, 'walk speed multiplier (1)', function() return PHYS.spe
 add('host_timescale', 1, true, 'game speed (1)', function() return V.timescale or 1 end,
     function(v) v = max(0.05, min(10, v)) V.timescale = v ~= 1 and v or nil end)
 -- rules
-add('mp_friendlyfire', 1, true, 'teammates can hurt each other (1)', function() return SB.ff end, function(v) SB.ff = v ~= 0 and 1 or 0 end)
 add('sv_infinite_ammo', 0, true, '1 = endless reserve, 2 = endless clip too (0)', function() return SB.infammo end,
     function(v) SB.infammo = max(0, min(2, floor(v))) end)
 add('sb_money', 1, true, 'infinite money (1)', function() return SB.money end, function(v) SB.money = v ~= 0 and 1 or 0 end)
@@ -86,10 +84,10 @@ function buyAllowed()
     return me.alive and BSP.inBuyZone(me.x, me.y, me.jumpZ, me.team), true
 end
 
--- friendly fire is a setting; your own grenades hurt you
+-- there are no teams: anybody can hurt anybody else; your own grenades hurt you
 function canHurt(team, owner, target, isNade)
     if target.sid == owner then return isNade == true end
-    return target.team ~= team or SB.ff ~= 0
+    return true
 end
 
 -- what you have after spawning: the Counter-Strike kit, and armor if the setting says so

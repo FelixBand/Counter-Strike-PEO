@@ -9,7 +9,7 @@ function H.help(say)
     say('SANDBOX: /give <weapon|all>  /impulse 101  /ammo  /armor N  /health N  /heal  /respawn  /setpos X Y Z [YAW]  /savepos  /loadpos', 190)
     say('PLAYER: /notarget  /fov N  /cl_showpos 0|1  /status  /cleanup  /bot_kill  /bot_dont_shoot  /echo TEXT  /cvarlist  /sb_defaults', 205)
     say('RULES  (host): /sv_gravity  /sv_friction  /sv_accelerate  /sv_airaccelerate  /sv_maxspeed  /sb_speed  /sb_jump  /host_timescale', 42)
-    say('MATCH: /mp_friendlyfire  /sv_infinite_ammo 0-2  /sb_money  /sb_buyanywhere  /sb_respawn SEC  /sb_armor  /bot_knives_only  /bot_pistols_only', 145)
+    say('MATCH: /sv_infinite_ammo 0-2  /sb_money  /sb_buyanywhere  /sb_respawn SEC  /sb_armor  /bot_knives_only  /bot_pistols_only', 145)
 end
 
 local function availableWeaponNames()
@@ -170,7 +170,7 @@ local function sandboxCommand(cmd, arg, words, say, needCheats)
     elseif cmd == 'status' then
         say(string.format('map %s   players %d   bots %d', tostring(_G.songPath or '?'), #order, botCount()))
         for _, s in ipairs(order) do
-            say(string.format('%s%s  %s  hp %d  kills %d  deaths %d', s.name, s == me and ' (you)' or '', s.team == 1 and 'CT' or 'T',
+            say(string.format('%s%s  hp %d  kills %d  deaths %d', s.name, s == me and ' (you)' or '',
                 s.alive and floor(s.hp) or 0, s.kills or 0, s.deaths or 0))
         end
     elseif cmd == 'cleanup' then
@@ -182,7 +182,7 @@ local function sandboxCommand(cmd, arg, words, say, needCheats)
         if hostOnly() then return true end
         local n = 0
         for _, s in ipairs(order) do
-            if s.isBot and s.alive and (arg == nil or arg == 'all' or (arg == 'ct' and s.team == 1) or (arg == 't' and s.team == 0)) then
+            if s.isBot and s.alive and (arg == nil or arg == 'all') then
                 die(s, me.sid, 0, false)
                 n = n + 1
             end

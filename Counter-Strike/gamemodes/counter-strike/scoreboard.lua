@@ -81,8 +81,9 @@ local function fill()
     end
 
     local W, H, source = CS_SCREEN_W, CS_SCREEN_H, CV.cl_scoreboard == 1
+    local ffa = noTeams()                                   -- no teams (the sandbox): one table with everybody
     local teams = { [0] = {}, {} }
-    for _, s in ipairs(order) do table.insert(teams[s.team == 1 and 1 or 0], s) end
+    for _, s in ipairs(order) do table.insert(teams[not ffa and s.team == 1 and 1 or 0], s) end
     for t = 0, 1 do table.sort(teams[t], function(a, b) if a.kills ~= b.kills then return a.kills > b.kills end return a.deaths < b.deaths end) end
     local scores = { [0] = game.scoreT, game.scoreCT }
     local rows = source and max(#teams[0], #teams[1]) or #teams[0] + #teams[1] + 5
@@ -101,11 +102,11 @@ local function fill()
     local first = not source and scores[0] > scores[1] and 0 or 1                -- 1.6 puts the better team on top
     local meShown = false
     local low = y
-    for n = 0, 1 do
-        local t = n == 0 and first or 1 - first
-        local list, color = teams[t], COLORS[t][source and 1 or 0]
+    for n = 0, ffa and 0 or 1 do
+        local t = ffa and 0 or n == 0 and first or 1 - first
+        local list, color = teams[t], ffa and GOLD or COLORS[t][source and 1 or 0]
         local bx, bw = x + 14, w - 28
-        if source then
+        if source and not ffa then
             bw = (w - 52) / 2
             bx = x + 14 + n * (bw + 24)
         end
@@ -118,9 +119,9 @@ local function fill()
         end
         local head, col, tagN, tagS = 'csSbHead' .. t, 'csSbCol' .. t, 'csSbNames' .. t, 'csSbStats' .. t
         local average = count > 0 and tostring(floor(sum / count)) or ''
-        local label = t == 1 and 'Counter-Terrorists' or 'Terrorists'
+        local label = ffa and 'Players' or t == 1 and 'Counter-Terrorists' or 'Terrorists'
         if source then
-            text(head, 20, color, string.format('%s  %d', label, scores[t]))
+            text(head, 20, color, ffa and label or string.format('%s  %d', label, scores[t]))
             text(col, size, 'D8DCDF', string.format(COLUMNS, living .. '/' .. #list, 'Score', 'Deaths', 'Ping'))
         else
             text(head, size, color, string.format('%s   -   %d %s', label, #list, #list == 1 and 'player' or 'players'))
@@ -172,6 +173,8 @@ local function fill()
         end
     end
     setProperty('csSbMe.visible', meShown)
+    if ffa then for _, p in ipairs({ 'Head', 'Col', 'Names', 'Stats' }) do setProperty('csSb' .. p .. '1.visible', false) end end
+    setProperty('csSbFill1.visible', not ffa)
     setProperty('csSbNames.visible', not source)
     setText('csSbWait', waiting)
     put('csSbWait', x + 14, low + 4)

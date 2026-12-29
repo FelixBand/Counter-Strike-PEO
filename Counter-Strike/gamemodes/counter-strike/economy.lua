@@ -403,7 +403,7 @@ end
 
 -- one kill for the killer, on the client that answers for him: frags and money, a teammate and the VIP counted as the game does
 function killReward(killer, victim)
-    local mate = TR ~= nil and victim.team == killer.team
+    local mate = TR ~= nil and not noTeams() and victim.team == killer.team
     killer.kills = killer.kills + (mate and -1 or 1)
     local gain = mate and -3300 or VIP and VIP.is(victim) and 2500 or 300
     killer.money = max(0, min(MAX_MONEY, killer.money + gain))

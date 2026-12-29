@@ -46,8 +46,14 @@ function removeShip(s)
     for i, o in ipairs(order) do if o == s then table.remove(order, i) break end end
 end
 
+-- a gamemode without teams (the sandbox: GM.cur.noTeams) has players who are all on their own: nobody is a friend, everybody a target.
+-- s.team stays what it was (a body class: which spawn points, which legs), it only stops meaning "on my side".
+function noTeams() return GM ~= nil and GM.cur ~= nil and GM.cur.noTeams == true end
+function allied(a, b) return a == b or (not noTeams() and a.team == b.team) end       -- the same side (every player is allied with himself)
+function hostile(a, b) return a ~= b and (noTeams() or a.team ~= b.team) end           -- somebody to shoot at
+
 function isSpotted(s)               -- the radar: any teammate has line of sight
-    if not me or s.team == me.team then return true end
+    if not me or allied(s, me) then return true end
     return s.spotUntil > clock
 end
 

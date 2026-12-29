@@ -129,10 +129,10 @@ It needs a Psych Online that has lumod; in one without it the files do nothing.
 
 ## Adding character models (the model menu)
 
-`lumod/SkinsState.lua` replaces Psych Online's skin selector with a character-model selector for Counter-Strike: two columns
-(Terrorists, Counter-Terrorists), up/down to choose, left/right to change side, Tab (or Q/E) to change tab, Enter to wear a model, Backspace for the default,
-Esc to leave. The **Counter-Strike** tab lists the models of the game itself (the only ones that can be worn in its normal modes); the **Sandbox** tab lists every
-model there is, yours included.
+`lumod/SkinsState.lua` replaces Psych Online's skin selector with a character-model selector for Counter-Strike: up/down to choose, Tab (or Q/E) to change tab,
+Enter to wear a model, Backspace for the default, Esc to leave. The **Counter-Strike** tab lists the models of the game itself (the only ones that can be worn in
+its normal modes) in two columns (Terrorists, Counter-Terrorists; left/right changes side). The **Sandbox** tab lists every model there is, yours included, in
+one list: the sandbox has no teams, so there is one choice for everybody.
 It does nothing unless the Counter-Strike mod is installed. The same choice is made in-game with `/model <name>`, and other players see it.
 
 The list is built from the files, so adding a model is only adding files:

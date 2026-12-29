@@ -668,7 +668,7 @@ end
 local function findTarget()
     local best, bestE
     for _, s in ipairs(order) do
-        if s ~= me and s.alive and s.team ~= me.team and s.x > -400 then
+        if s ~= me and s.alive and hostile(s, me) and s.x > -400 then
             local a, b, d = offBy(s)
             local e = a * a + b * b
             if d < 3000 and e < 0.0064 and (not best or e < bestE) then best, bestE = s, e end      -- (0.08 rad: 4.6 degrees)

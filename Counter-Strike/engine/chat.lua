@@ -6,7 +6,7 @@ COMMANDS = 'help model noclip god pos kill restart bot_add bot_kick bot_stop bot
     -- the sandbox gamemode's own
     .. ' gamemode gm cvarlist sb_defaults echo impulse ammo armor helmet health sethealth heal respawn setpos tp savepos loadpos notarget'
     .. ' status cleanup bot_kill sv_gravity sv_friction sv_accelerate sv_airaccelerate sv_stopspeed sb_aircap sb_jump sv_maxspeed'
-    .. ' sb_speed host_timescale mp_friendlyfire sv_infinite_ammo sb_money sb_buyanywhere sb_respawn mp_forcerespawn sb_armor'
+    .. ' sb_speed host_timescale sv_infinite_ammo sb_money sb_buyanywhere sb_respawn mp_forcerespawn sb_armor'
     .. ' bot_dont_shoot bot_knives_only bot_pistols_only fov cl_showpos'
 function setupChat()
     addHaxeLibrary('ChatBox', 'online.objects')

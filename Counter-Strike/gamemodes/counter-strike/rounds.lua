@@ -21,9 +21,9 @@ function sendState()
         anim.action or 'idle', anim.elapsed or 0) .. '|' .. (game.round or 0) .. '|' .. (me.flags or 0))     -- (the round: a late packet of the last round must not kill the respawned)
 end
 
-function spawnShip(s, index)                      -- put one ship on its team's spawn number `index`
+function spawnShip(s, index, side)                -- put one ship on its team's spawn number `index` (`side`: the spawn points of the other team)
     resetBody(s)
-    s.x, s.y, s.jumpZ, s.ang = BSP.spawn(s.team, index)
+    s.x, s.y, s.jumpZ, s.ang = BSP.spawn(side or s.team, index)
     if VIP and VIP.is(s) then VIP.place(s) end
     s.tx, s.ty, s.px, s.py, s.tAng, s.targetZ = s.x, s.y, s.x, s.y, s.ang, s.jumpZ
     s.clip = weapons[s.weapon].mag

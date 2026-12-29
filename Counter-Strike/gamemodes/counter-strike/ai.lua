@@ -47,9 +47,9 @@ end
 function AI.noise(x, y, z, radius, team, kind)
     if not (isBotAuthority() and BSP) then return end
     for _, b in ipairs(order) do
-        if b.isBot and b.alive and b.team ~= team and b.skill then
+        if b.isBot and b.alive and (noTeams() or b.team ~= team) and b.skill then
             local d = AI.d2(b.x, b.y, x, y)
-            if d < radius and abs(b.jumpZ - z) < 450 then
+            if d < radius and abs(b.jumpZ - z) < 450 and not (noTeams() and d < 90) then      -- (without teams a bot also hears the others, not himself)
                 if kind ~= 'step' or AI.chance(0.3 + 0.6 * b.skill) then
                     local h = b.hear
                     if not h or clock - h.t > 1.5 or d < h.d then b.hear = { x = x, y = y, z = z, t = clock, d = d, kind = kind } end
@@ -67,7 +67,7 @@ function AI.scan(b)                                         -- the closest enemy
     local fx, fy = cos(b.ang), sin(b.ang)
     local alert = (b.ai.alertUntil or 0) > clock
     for _, e in ipairs(order) do
-        if e.alive and e.team ~= b.team and e.x > -400 and not (e == me and CHEATS.notarget) then
+        if e.alive and hostile(e, b) and e.x > -400 and not (e == me and CHEATS.notarget) then
             local d = AI.d2(e.x, e.y, b.x, b.y)
             if d < bd then
                 local dot = (fx * (e.x - b.x) + fy * (e.y - b.y)) / max(d, 1)
@@ -79,6 +79,7 @@ function AI.scan(b)                                         -- the closest enemy
 end
 
 function AI.radio(b, e)                                     -- "enemy spotted": teammates learn where
+    if noTeams() then return end
     local tm = AI.team[b.team]
     if tm then tm.contact = { x = e.x, y = e.y, z = e.jumpZ, t = clock } end
     for _, t in ipairs(order) do
@@ -373,7 +374,7 @@ function AI.runTask(b, dt)
             local px, py = BSP.ahead(b.x, b.y, b.jumpZ, gx, gy, gz, 350)
             local front, all, fight = 0, 0, false
             for _, s in ipairs(order) do
-                if s ~= b and s.alive and s.team == b.team then
+                if s ~= b and s.alive and allied(s, b) then
                     all = all + 1
                     if AI.d2(s.x, s.y, px or b.x, py or b.y) < 400 then front = front + 1 end
                     if s.ai and s.ai.vis and AI.d2(s.x, s.y, b.x, b.y) < 1300 then fight = true end
@@ -517,7 +518,7 @@ end
 function AI.mateInWay(b, dist)                              -- a teammate between the muzzle and the target
     local fx, fy = cos(b.ang), sin(b.ang)
     for _, m in ipairs(order) do
-        if m ~= b and m.alive and m.team == b.team and abs(m.jumpZ - b.jumpZ) < 50 then
+        if m ~= b and m.alive and allied(m, b) and abs(m.jumpZ - b.jumpZ) < 50 then
             local dx, dy = m.x - b.x, m.y - b.y
             local along = dx * fx + dy * fy
             if along > 0 and along < dist and abs(dx * fy - dy * fx) < 18 then return true end

@@ -30,7 +30,7 @@ function H.spawnBots() end                                 -- nobody to start wi
 function sbRespawn(s)
     if s.isBot then s.money = MAX_MONEY end
     giveKit(s)
-    spawnShip(s, getRandomInt(1, 16))                      -- (wraps around the map's spawn points)
+    spawnShip(s, getRandomInt(1, 16), getRandomInt(0, 1))  -- (wraps around the map's spawn points; nobody has a team here: any of them)
     if s.isBot then
         if SB.botKnives ~= 0 then
             s.inv, s.weapon = { [W_KNIFE] = true }, W_KNIFE
