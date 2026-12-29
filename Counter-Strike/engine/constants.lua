@@ -18,6 +18,20 @@ sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs = math.sqrt, math.cos, mat
     math.ceil, math.max, math.min, math.abs
 PI = math.pi
 
+-- ===== the animations of the bodies =======================================================================================
+-- The bodies of the players (engine/raw/players.lua) are made of poses, and an animation is a row of poses sampled from the real sequence of the model:
+-- a fixed number of them, whatever the model, so that posesFor (engine/frame.lua) can pick one by the time that has passed. After the 66 poses of
+-- the walk, run, aim and so on come: reload (4 weapon classes x standing / crouching), the knife swing and the grenade throw, all of them upper bodies
+-- with the weapon in the hand; then four ways to die. `sec`: how long the real sequence lasts (it is played at that speed), [0] terrorists, [1] counter-terrorists
+CLIP = { reload = 36, melee = 12, die = 16, base = 66 }
+CLIP.flat = CLIP.reload * 8 + CLIP.melee * 2                -- the poses of the upper bodies of all of them
+CLIP.dieAt = CLIP.base + CLIP.flat                          -- the first pose of the first way to die; the others follow, `die` each
+CLIP.keys = CLIP.dieAt + CLIP.die * 4                       -- the number of poses before the ones in between (the chains) start
+CLIP.sec = {
+    [0] = { reload = { 1.0, 1.667, 1.667, 1.667 }, melee = 0.5, nade = 0.833, die = { 0.818, 0.923, 1.125, 1.423 } },
+    [1] = { reload = { 2.0, 3.0, 2.5, 3.0 }, melee = 1.0, nade = 0.667, die = { 1.167, 1.333, 1.833, 1.767 } },
+}
+
 MMS = 1                                            -- radar scale (set from the map's radar picture)
 MM_X, MM_Y = 16, 16
 -- the circular minimap (GTA III style): a window onto the big radar picture that follows you and turns with your view

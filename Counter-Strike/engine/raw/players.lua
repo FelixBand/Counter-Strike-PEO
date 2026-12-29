@@ -282,7 +282,7 @@ local function finish(key, b, list, chains, width)
         end
     end
     M[key] = b
-    local first, out = {}, { format('%d %d %d %d 24 %d 1 lazy', b.n, w, h, #b.upper > 0 and PITCHES or 0, #b.upper) }
+    local first, out = {}, { format('%d %d %d %d 24 %d 1 lazy %d %d', b.n, w, h, #b.upper > 0 and PITCHES or 0, #b.upper, b.flatStart or 0, #(b.flat or {})) }
     for no = 0, b.n + #b.upper * PITCHES - 1 do
         local k = b.between[no] and b.between[no][1] or no
         local name = b.keys[no >= b.n and b.upper[(no - b.n) % #b.upper + 1] or k].group
@@ -302,9 +302,9 @@ end
 
 local TEAMS = {
     ct = { 'player', stand = 'idle1', run = 'run', crouchrun = 'crouchrun', deaths = { 'death1', 'head' }, anim = { 'onehanded', 'ak47', 'shotgun', 'rifle' },
-        extra = { 'knife', 'grenade' }, reload = 'ref_reload_' },
+        extra = { 'knife', 'grenade' }, reload = 'ref_reload_', dies = { 'death1', 'death2', 'head', 'gutshot' } },
     t = { 'guerilla', stand = 'idle', run = 'run2', crouchrun = 'crawl', deaths = { 'die_simple', 'headshot' }, anim = { 'onehanded', 'mp5', 'shotgun', 'sniper' },
-        extra = { 'crowbar', 'trip' }, reload = 'reload_' },
+        extra = { 'crowbar', 'trip' }, reload = 'reload_', dies = { 'die_simple', 'die_backwards1', 'headshot', 'gutshot' } },
 }
 TEAMS.vip = setmetatable({ 'player/vip/vip' }, { __index = TEAMS.ct })
 -- the classes of the `model` command (engine/models.lua): the eight of the game and any other found, one body each, made when somebody first wears it.
@@ -354,6 +354,32 @@ local function player(key)
         key_('ref_aim_' .. w, 0, 'upper', 36, 0)
         key_('ref_shoot_' .. w, 0.35, 'upper', 36, 0)
     end
+    -- The animations (CLIP in engine/constants.lua): a fixed number of poses sampled over the whole real sequence, from its first frame to its last. Upper bodies that
+    -- have no pitch (a reload does not follow the way you look, as in the game) go in b.flat: they get their hand for the weapon but no bank of 25 pitches.
+    if n ~= CLIP.base then error(m.path .. ': ' .. n .. ' poses before the animations, the game expects ' .. CLIP.base, 0) end
+    local function seqOr(...)
+        for _, name in ipairs({ ... }) do if m.seqs[name] and m.seqs[name].frames >= 1 then return name end end
+        error(m.path .. ': none of the sequences ' .. concat({ ... }, ', '), 0)
+    end
+    local function row(name, count, group, up, on, flat)
+        local q = sequence(m, name)
+        for i = 0, count - 1 do
+            local k = moment(m, q, (count > 1 and i / (count - 1) or 0) * (q.frames - 1), { group = group, up = up, on = on })
+            b.keys[n] = k
+            if flat then b.flat[#b.flat + 1] = n end
+            n = n + 1
+        end
+    end
+    b.flat, b.flatStart = {}, n
+    for _, w in ipairs(cfg.anim) do row(seqOr(cfg.reload .. w, 'ref_aim_' .. w), CLIP.reload, 'upper', 36, 0, true) end
+    for _, w in ipairs(cfg.anim) do row(seqOr('crouch_reload_' .. w, 'crouch_aim_' .. w), CLIP.reload, 'upper', 18, 1, true) end
+    for _, w in ipairs(cfg.extra) do row(seqOr('ref_shoot_' .. w, 'ref_aim_' .. w), CLIP.melee, 'upper', 36, 0, true) end
+    if n ~= CLIP.dieAt then error(m.path .. ': the animations end at ' .. n .. ', the game expects ' .. CLIP.dieAt, 0) end
+    for v = 1, 4 do                                         -- four ways to die: whole bodies, nothing of them stays on the spot
+        row(seqOr(cfg.dies[v], cfg.deaths[1]), CLIP.die, 'all', 36)
+        for i = n - CLIP.die, n - 1 do b.keys[i].free = true end
+    end
+    if n ~= CLIP.keys then error(m.path .. ': ' .. n .. ' poses, the game expects ' .. CLIP.keys, 0) end
     -- the bones that a walk moves (CGameStudioModelRenderer::StudioSetupBones) and with them the triangles of the legs
     local low, copy = {}, true
     for i, e in ipairs(m.bones) do
@@ -380,7 +406,9 @@ local function player(key)
     end
     if key == 't' or key == 'ct' then LEG_DZ[key == 't' and 0 or 1], HIP_DROP[key == 't' and 0 or 1] = dz, b.pelvisZ[0] + 36 - b.pelvisZ[1] - 18 end
     b.handBones = chain(m, { [b.pelvis] = true, [b.hand] = true })
-    return finish(key, b, list, { { 4, 8, 4, true }, { 12, 6, 6, true }, { 18, 6, 6, true }, { 52, 5, 4 }, { 57, 5, 4 } })
+    local chains = { { 4, 8, 4, true }, { 12, 6, 6, true }, { 18, 6, 6, true }, { 52, 5, 4 }, { 57, 5, 4 } }
+    for v = 0, 3 do chains[#chains + 1] = { CLIP.dieAt + v * CLIP.die, CLIP.die, 2 } end        -- (one pose between each two of a death)
+    return finish(key, b, list, chains)
 end
 
 local function hostage(key)
@@ -460,7 +488,7 @@ local function handText(key)
         for i = 0, #b.keys do all[i + 1] = i end
         return #all .. ' 0\n' .. hands(b, all)
     end
-    out = { #b.upper .. ' ' .. PITCHES, hands(b, b.upper, 0) }
+    out = { #b.upper .. ' ' .. PITCHES, hands(b, b.upper, 0) .. ' ' .. hands(b, b.flat or {}, 0) }      -- (the ones without pitch come after the others, in the first row only)
     for s = 0, PITCHES - 1 do out[s + 3] = hands(b, b.upper, -15 + 30 * s / (PITCHES - 1)) end
     return concat(out, '\n')
 end

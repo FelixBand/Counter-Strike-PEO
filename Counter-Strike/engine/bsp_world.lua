@@ -2595,6 +2595,8 @@ function W.createView()
                 var pitchCount = head.length > 3 ? Std.parseInt(head[3]) : 0;
                 var pitchStart = head.length > 4 ? Std.parseInt(head[4]) : 24;
                 var pitchPoseCount = head.length > 5 ? Std.parseInt(head[5]) : 0;
+                var flatStart = head.length > 9 ? Std.parseInt(head[8]) : 0;       // the upper bodies without pitch (reloads, knife, grenade): their hands come after those of the pitch ones
+                var flatCount = head.length > 9 ? Std.parseInt(head[9]) : 0;
                 var total = n + pitchCount * pitchPoseCount;      // pose number: the base poses, then the pitch bank sample by sample
                 // finish() in engine/raw/players.lua: a pose is the pose it shares its texture spots and triangles with, then its positions. Only the positions
                 // are parsed for every pose: a whole vertex list took 15 to 30 ms, a stutter each time somebody first died or crouched.
@@ -2638,7 +2640,7 @@ function W.createView()
                 }
                 // geo: the poses built so far (pose number -> geometry). A map and a record, never arrays: on the older script engines
                 // reading a[i] of a long array costs time proportional to its length, and this is read for every player every frame.
-                W3.models.set(team, { geo: new IntMap(), make: makePose, base: n, mat: textured(img, true), pitchCount: pitchCount, pitchStart: pitchStart, pitchPoseCount: pitchPoseCount, total: total, lazy: head[7] == 'lazy' });
+                W3.models.set(team, { geo: new IntMap(), make: makePose, base: n, mat: textured(img, true), pitchCount: pitchCount, pitchStart: pitchStart, pitchPoseCount: pitchPoseCount, total: total, lazy: head[7] == 'lazy', flatStart: flatStart, flatCount: flatCount });
                 geoAt(team, 0);                                // (a bad file fails here, at load, not later)
                 return 'ok ' + n + ' poses, ' + pitchCount + ' pitch samples';
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
@@ -2766,6 +2768,7 @@ function W.createView()
             if (tp >= 24 && tp < 52) hi = tp - 24;
             else if (tp >= 62 && tp < 66) hi = 28 + tp - 62;
             else if (shielded) hi = tp - 1000;
+            else if (md.flatCount > 0 && tp >= md.flatStart && tp < md.flatStart + md.flatCount) hi = md.pitchPoseCount + tp - md.flatStart;
             var hand = team >= 12 ? 1 : team;                     // (12: the VIP, 13 and up: the classes of the `model` command: bodies of their own, with the hands of a CT)
             if (weapon >= 0 && hi >= 0 && hand < 2 && W3.weaponGeo != null && weapon < W3.weaponCount && W3.hands != null) {
                 var tn0 = prof ? T.stamp() : 0.0;

@@ -351,9 +351,14 @@ function BL.chains(base, list)                 -- list of { first, count, steps,
     return chains
 end
 do                                                       -- (no table.unpack: Psych Engine runs LuaJIT / Lua 5.1)
-    local ch = BL.chains(66, { { 4, 8, 4, true }, { 12, 6, 6, true }, { 18, 6, 6, true }, { 52, 5, 4, false }, { 57, 5, 4, false } })
+    local list = { { 4, 8, 4, true }, { 12, 6, 6, true }, { 18, 6, 6, true }, { 52, 5, 4, false }, { 57, 5, 4, false } }
+    for v = 0, 3 do list[#list + 1] = { CLIP.dieAt + v * CLIP.die, CLIP.die, 2, false } end       -- (the order of player() in engine/raw/players.lua)
+    local ch = BL.chains(CLIP.keys, list)
     BL.run, BL.duck, BL.walk, BL.die, BL.diehs = ch[1], ch[2], ch[3], ch[4], ch[5]
+    BL.dies = { ch[6], ch[7], ch[8], ch[9] }                -- the ways to die: the first, the second, the headshot, the shot in the belly
 end
+-- which of the `count` poses of an animation that lasts `sec` seconds, `t` seconds after it began (the last one stays)
+function BL.sample(count, t, sec) return max(0, min(count - 1, floor(t / sec * (count - 1) + 0.5))) end
 BL.host = BL.chains(28, { { 0, 6, 4, true }, { 6, 4, 4, true }, { 10, 8, 4, true }, { 18, 6, 4, false } })
 
 -- chain position f (in keyframes, any real number) -> pose to show, plus the two keyframes it sits between and how far (0-1)
@@ -375,9 +380,12 @@ end
 
 -- pose numbers, in the order of player() in engine/raw/players.lua
 function posesFor(s)
+    local lt = legTeam(s)                                   -- (the models of the `model` command have the animations of a counter-terrorist)
+    local sec = CLIP.sec[lt] or CLIP.sec[1]
     if not s.alive then
-        local g = min(4, (clock - s.deadAt) * 7)
-        local pose = BL.pose(s.headshot and BL.diehs or BL.die, g)
+        local v                                             -- the way to die stays the same for as long as he lies there
+        if s.headshot then v = 3 else v = ({ 1, 2, 4 })[floor(abs((s.deadAt or 0) * 977 + (s.kills or 0)) % 3) + 1] end
+        local pose = BL.pose(BL.dies[v], min(1, (clock - s.deadAt) / sec.die[v]) * (CLIP.die - 1))
         return -1, pose, s.ang, 0
     end
     local legs, legYaw, dz = 0, s.ang, nil
@@ -402,23 +410,28 @@ function posesFor(s)
         legs = 1
     end
     local torso
-    local w = (weapons[s.weapon] or weapons[1]).cls
+    local weapon = weapons[s.weapon] or weapons[1]
+    local w = weapon.cls
     local since = clock - s.shotAt
-    if w >= 4 then                                          -- knife and grenades: one aim pose and one "swing / throw" pose
-        torso = 62 + (w - 4) * 2 + (since < 0.35 and 1 or 0)
+    if s.reloadUntil > clock then s.rlFrom = s.rlFrom or clock else s.rlFrom = nil end           -- (when this reload began)
+    if w >= 4 then                                          -- knife and grenades: an aim pose, and the swing / throw of the model
+        local kind = min(1, w - 4)
+        local dur = kind == 0 and sec.melee or sec.nade
+        if since < dur then torso = CLIP.base + CLIP.reload * 8 + kind * CLIP.melee + BL.sample(CLIP.melee, since, dur)
+        else torso = 62 + (w - 4) * 2 end
+    elseif s.rlFrom then                                    -- the reload, played over the time the weapon takes to do it
+        torso = CLIP.base + (s.duck and CLIP.reload * 4 or 0) + w * CLIP.reload + BL.sample(CLIP.reload, clock - s.rlFrom, max(0.3, weapon.reload or sec.reload[w + 1]))
     elseif s.duck then
         torso = 44 + w * 2 + (since < 0.15 and 1 or 0)
     else
         torso = 24 + w * 5
         if since < 0.1 then torso = torso + 1
-        elseif since < 0.2 then torso = torso + 2
-        elseif s.reloadUntil > clock then torso = torso + 3 + floor(clock * 2) % 2 end
+        elseif since < 0.2 then torso = torso + 2 end
     end
     local shield = flagOn(s, FLAG.shield) and s.team == 1 and BSP.shields()
     if shield then torso = SHIELD.pose(s, w, since) end
     -- upper bodies are made at the height of standing or of crouched hips: move them to the hips of the legs shown below them
     -- (the knife and the grenades only have standing ones; in the air the legs are standing ones, also when you crouch)
-    local lt = legTeam(s)
     dz = dz or LEG_DZ[lt][legs + 1]
     if s.duck then
         if not hop then dz = dz - HIP_DROP[lt] end
