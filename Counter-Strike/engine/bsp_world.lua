@@ -2856,13 +2856,13 @@ function W.createView()
                 vm.visible = false;
                 W3.view.scene.addChild(vm);
                 if (W3.vm == null) W3.vm = new IntMap();
-                W3.vm.set(i, { mesh: vm, sub: sub, poses: new IntMap(), key: -1 });
+                W3.vm.set(i, { mesh: vm, sub: sub, mat: mat, poses: new IntMap(), key: -1 });
                 return 'ok';
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
         });
         // key: which pose, vertices: its positions the first time it is shown (kept here afterwards); x y z: where the mesh sits, tx ty tz: a point it looks at,
         // roll: its roll (W.vm works both out: the camera's, plus the bob of the weapon), s: the sprite scale, scale: world scale about the eye
-        createCallback('w3VM', function(i:Int, key:Int, vertices:Array<Float>, x:Float, y:Float, z:Float, tx:Float, ty:Float, tz:Float, roll:Float, s:Float, scale:Float) {
+        createCallback('w3VM', function(i:Int, key:Int, vertices:Array<Float>, x:Float, y:Float, z:Float, tx:Float, ty:Float, tz:Float, roll:Float, s:Float, scale:Float, lr:Float, lg:Float, lb:Float) {
             var e = W3.vm.get(i);
             if (W3.vmShown != e) {
                 if (W3.vmShown != null) W3.vmShown.mesh.visible = false;
@@ -2872,6 +2872,11 @@ function W.createView()
             if (e.key != key) {
                 e.sub.updateVertexData(e.poses.get(key));
                 e.key = key;
+            }
+            // the light where the player stands (W.vm): the picture is multiplied by it (0.9: a little darker, it has no shading of its own)
+            if (W3.vmLit != e.mat || W3.vmLr != lr || W3.vmLg != lg || W3.vmLb != lb) {
+                e.mat.colorTransform = new ColorTransform(0.9 * lr, 0.9 * lg, 0.9 * lb, 1);
+                W3.vmLit = e.mat; W3.vmLr = lr; W3.vmLg = lg; W3.vmLb = lb;
             }
             var m = e.mesh;
             m.x = x; m.y = y; m.z = z;
@@ -3184,6 +3189,22 @@ end
 -- vertical, then pitch, then roll, as GoldSrc does). The vertical part of the bob is the eye's as well and so does not show against the screen.
 -- Under it stays the place the mesh was fitted to the sprites at: 13 pixels lower (a pitch about the eye) and 3.5% bigger.
 local VM_BASE_PITCH = math.atan(13 / FOCAL)
+-- The light on the view model: what R_LightPoint finds of the map under the player (engine/raw/light.lua), as the lightmaps are shown on the map's own
+-- faces (the gamma of the lightmaps, then the overbright), but not above what a plain picture is: 0 to 255 of a lightmap -> 0.25 to 1. It follows the
+-- light a little late, so that crossing a shadow is a dimming and not a jump.
+local litNow, litAim, litAt, litBad = { 1, 1, 1 }, { 1, 1, 1 }, { 1e9, 1e9, 1e9 }, false
+local function litOf(c) return max(0.25, min(1, (c / 255) ^ 0.8 * 1.75)) end
+local function viewLight(c)
+    if not litBad and (abs(c.x - litAt[1]) > 6 or abs(c.y - litAt[2]) > 6 or abs(c.z - litAt[3]) > 6) then
+        litAt[1], litAt[2], litAt[3] = c.x, c.y, c.z
+        local ok, r, g, b = pcall(function() return RAW.module('light').at(name, c.x, c.y, c.z) end)
+        if not ok then litBad = true debugPrint('view model light: ' .. tostring(r)) r = nil end
+        if r then litAim[1], litAim[2], litAim[3] = litOf(r), litOf(g), litOf(b) else litAim[1], litAim[2], litAim[3] = 1, 1, 1 end
+    end
+    for i = 1, 3 do litNow[i] = litNow[i] + (litAim[i] - litNow[i]) * 0.2 end
+    -- (rounded: the renderer is only told when it changes)
+    return floor(litNow[1] * 50 + 0.5) / 50, floor(litNow[2] * 50 + 0.5) / 50, floor(litNow[3] * 50 + 0.5) / 50
+end
 function W.vm(slot, frame, bob, bare)
     if not vmNear then vmNear = true w3Near(VM_SCALE * 2) end   -- the sprite renderer dropped everything closer than 2 units
     local e = vmModels[slot]
@@ -3204,7 +3225,7 @@ function W.vm(slot, frame, bob, bare)
     local px, py, pz = c.x + fx * push, c.y + fy * push, c.z + fz * push
     local cp2 = cos(pitch)
     -- renderer: (x, up, -y)
-    w3VM(slot, key, vertices, px, pz, -py, px + cos(yaw) * cp2 * 100, pz + sin(pitch) * 100, -(py + sin(yaw) * cp2 * 100), roll, 1.035, VM_SCALE / (100 * VM_STEPS))
+    w3VM(slot, key, vertices, px, pz, -py, px + cos(yaw) * cp2 * 100, pz + sin(pitch) * 100, -(py + sin(yaw) * cp2 * 100), roll, 1.035, VM_SCALE / (100 * VM_STEPS), viewLight(c))
 end
 function W.vmHide()
     if not vmNear then return end

@@ -295,6 +295,15 @@ end
 
 -- ===== faces ================================================================================================================
 -- { tex, name, n corners, p = { { x, y, z, s, t }, ... }, s0, t0, s1, t1, lx, ly (its first lightmap texel), lw, lh, at (its lightmap in the file, or nil), cs, ct (cell) }
+local function f32(x)                                       -- x as a 32 bit float (round to nearest, ties to even)
+    if x == 0 or x ~= x then return x end
+    local m, e = math.frexp(x)
+    local r = m * 16777216
+    local fl = floor(r)
+    local d = r - fl
+    if d > 0.5 or (d == 0.5 and fl % 2 == 1) then fl = fl + 1 end
+    return math.ldexp(fl / 16777216, e)
+end
 local function newFace(b, f, texs)
     local ti = b.texinfo[f[5]]
     local tex = ti and texs[ti[9]]
@@ -303,6 +312,7 @@ local function newFace(b, f, texs)
     local a1, a2, a3, a4, b1, b2, b3, b4 = unpack(ti, 1, 8)
     local wet = isWater(face.name)                          -- (EmitWaterPolys knows no texture offset)
     local p, s0, t0, s1, t1 = {}, 1e30, 1e30, -1e30, -1e30
+    local e0, f0, e1, f1 = 1e30, 1e30, -1e30, -1e30          -- the same as the engine and the compiler have them: floats (extents of the lightmap)
     local surf, edges, verts = b.surfedges, b.edges, b.verts
     for k = 1, f[4] do
         local e = surf[f[3] + k - 1]
@@ -315,6 +325,11 @@ local function newFace(b, f, texs)
         if s > s1 then s1 = s end
         if t < t0 then t0 = t end
         if t > t1 then t1 = t end
+        local fs, ft = f32(s), f32(t)
+        if fs < e0 then e0 = fs end
+        if fs > e1 then e1 = fs end
+        if ft < f0 then f0 = ft end
+        if ft > f1 then f1 = ft end
     end
     if not (s1 - s0 < 1e6 and t1 - t0 < 1e6 and s0 > -1e9 and t0 > -1e9) then error('a face of the map is broken', 0) end
     if wet then                                             -- the size of a cell in texels, and the step of the wave in quarter turns
@@ -325,8 +340,11 @@ local function newFace(b, f, texs)
         if face.mt == 0 then face.mt = 1 end
     end
     face.p, face.s0, face.t0, face.s1, face.t1 = p, s0, t0, s1, t1
-    face.lx, face.ly = floor(s0 / 16), floor(t0 / 16)
-    face.lw, face.lh = floor(s1 / 16) - face.lx + 1, floor(t1 / 16) - face.ly + 1
+    -- (Mod_CalcSurfaceExtents: floor and ceil of the extents in floats. A face on the grid has an edge at 2.9999998 or 3.0000002 in doubles, and the lightmap
+    -- has a texel more or fewer than there: the rows of every lightmap after it are then read wrong, as stripes of light. Checked against the sizes of the
+    -- lightmaps in de_dust2: no face is off)
+    face.lx, face.ly = floor(e0 / 16), floor(f0 / 16)
+    face.lw, face.lh = ceil(e1 / 16) - face.lx + 1, ceil(f1 / 16) - face.ly + 1
     if f[10] >= 0 and f[6] ~= 255 and f[10] + face.lw * face.lh * 3 <= b.lights then face.at = b.light + f[10] end        -- (some maps ship broken lightmaps)
     return face
 end
