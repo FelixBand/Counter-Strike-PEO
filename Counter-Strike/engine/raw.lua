@@ -343,8 +343,10 @@ local reads, readBytes = {}, 0                             -- parts of files tha
 -- Lua can read a file's bytes itself, when the game leaves `io` to scripts: no base64 (Haxe encodes, Lua decodes: some 25 steps for every 3 bytes, and
 -- the BSP, the .wad files and every texture come this way). nil: it cannot (then Haxe reads, as before). A file it cannot open is left to Haxe too.
 local fileIo = nil
+-- (Windows: the game's own reading only, as before 1b7aa5a, which broke the reading there: "Null Object Reference" out of the game for every file)
+local WINDOWS = (type(package) == 'table' and type(package.config) == 'string' and string.sub(package.config, 1, 1) == '\\') or (type(jit) == 'table' and jit.os == 'Windows')
 local function viaIo(path, at, length)
-    if fileIo == false then return nil end
+    if fileIo == false or WINDOWS then return nil end
     if fileIo == nil then fileIo = (type(io) == 'table' and type(io.open) == 'function') and io.open or false end
     if not fileIo then return nil end
     local ok, f = pcall(fileIo, path, 'rb')
@@ -619,8 +621,9 @@ function RAW.speed()
     info[#info + 1] = tostring(_VERSION) .. (type(jit) == 'table' and (' / ' .. tostring(jit.version) .. ', jit ' .. tostring(jit.status and (jit.status()) or '?')) or '')
     info[#info + 1] = 'debug hook: ' .. (hook and tostring(hook) or hasDebug and 'none' or 'no debug library')
     info[#info + 1] = 'io: ' .. ((type(io) == 'table' and type(io.open) == 'function') and 'yes' or 'no')
+    info[#info + 1] = 'windows: ' .. tostring(WINDOWS)
     say(string.format('[raw] lua: %s; 1M loop steps in %.3f s', concat(info, '; '), t))
-    if t > 0.25 then                                        -- slow (a plain interpreter does this in 0.01 to 0.05 s)
+    if t > 0.25 and not WINDOWS then                        -- slow (a plain interpreter does this in 0.01 to 0.05 s)
         local did = {}
         if hook and pcall(debug.sethook) then did[#did + 1] = 'took the debug hook away' end
         if type(jit) == 'table' and type(jit.on) == 'function' and pcall(jit.on) then did[#did + 1] = 'asked the JIT to come on' end
