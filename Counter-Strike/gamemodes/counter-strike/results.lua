@@ -23,6 +23,7 @@ GM.on('help', function(say) say('RESULTS: /cl_track_accuracy 0|1  (0: accuracy a
 function ST.bullet(zoneName)
     if RP.replay then return end
     if CV.cl_track_accuracy == 0 then zoneName = 'head' end          -- accuracy is not counted: a perfect hit
+    if zoneName == 'arms' then zoneName = 'chest' end                  -- (an arm counts as the body in the judgements)
     ST.shots = ST.shots + 1
     local i = zoneName and ST.index[zoneName]
     if i then
@@ -41,7 +42,7 @@ end
 -- I killed somebody (called wherever my kill count goes up)
 function ST.kill(victim)
     if RP.replay or not me then return end
-    if victim and allied(victim, me) then return end     -- friendly fire is not a point
+    if victim and victim.team == me.team then return end     -- friendly fire is not a point
     ST.kills = ST.kills + 1
     ST.pendScore = ST.pendScore + 1
     ST.dirty = true

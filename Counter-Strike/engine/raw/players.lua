@@ -201,6 +201,68 @@ function M.pose(key, no)                                    -- the positions (x 
     return keyframe(b, no, b.keys[no].pitch or 0)
 end
 
+
+-- ===== hitboxes ===============================================================================================================
+-- What the engine shoots at (SV_HullForStudioModel): the hitboxes of the .mdl, boxes on bones, moved by the bones of the pose the player is in. They are
+-- given for the legs and for the upper body as the two parts are drawn (see w3Body in engine/bsp_world.lua). Each is { group, mins, maxs, inv }, inv being
+-- the matrix (12 numbers, rows of 4) that takes a point from the local space of the player (x forward, y and z as in the model, z up from the feet) into the
+-- space of the bone, where the box is a plain box.
+local ALL = {}
+local function every(m)                                     -- all bones, parents first
+    local list = ALL[m]
+    if not list then
+        list = {}
+        for i, e in ipairs(m.bones) do list[i] = { i - 1, e.parent } end
+        ALL[m] = list
+    end
+    return list
+end
+local function invert(a)                                    -- of a bone matrix that may have been blended
+    local a1, a2, a3, a5, a6, a7, a9, a10, a11 = a[1], a[2], a[3], a[5], a[6], a[7], a[9], a[10], a[11]
+    local t1, t2, t3 = a[4], a[8], a[12]
+    local c1, c2, c3 = a6 * a11 - a7 * a10, a3 * a10 - a2 * a11, a2 * a7 - a3 * a6
+    local det = a1 * c1 + a5 * c2 + a9 * c3
+    if math.abs(det) < 1e-9 then return nil end
+    det = 1 / det
+    local i1, i2, i3 = c1 * det, c2 * det, c3 * det
+    local i5, i6, i7 = (a7 * a9 - a5 * a11) * det, (a1 * a11 - a3 * a9) * det, (a3 * a5 - a1 * a7) * det
+    local i9, i10, i11 = (a5 * a10 - a6 * a9) * det, (a2 * a9 - a1 * a10) * det, (a1 * a6 - a2 * a5) * det
+    return { i1, i2, i3, -(i1 * t1 + i2 * t2 + i3 * t3), i5, i6, i7, -(i5 * t1 + i6 * t2 + i7 * t3), i9, i10, i11, -(i9 * t1 + i10 * t2 + i11 * t3) }
+end
+local function collect(b, no, pitch, up, upper, sum, weight)
+    local k = b.keys[no]
+    if not k then return false end
+    local dx, dy, dz = stand(b, k, every(b.model), k.pitch or pitch)         -- (the upper bodies of the shield have their pitch in the pose)
+    for i, h in ipairs(b.model.hitboxes) do
+        -- (group 8 is the shield's: it only counts where there is one, see SHIELD.blocks)
+        if h[2] ~= 8 and (not not b.low[h[1]]) == (not upper) then
+            local a, e = at[h[1]], sum[i]
+            if not e then e = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } sum[i] = e end
+            for n = 1, 12 do e[n] = e[n] + a[n] * weight end
+            e[4], e[8], e[12] = e[4] + dx * weight, e[8] + dy * weight, e[12] + (dz + up) * weight
+        end
+    end
+    return true
+end
+-- the hitboxes of a body in pose `no` (a key, or one of the in-between poses of the legs), the upper body looking `pitch` degrees up and moved `up` higher;
+-- upper: those of the upper body, otherwise those of the legs
+function M.hitboxes(key, no, pitch, up, upper)
+    local b = M[key]
+    if not b or not b.model or not b.low then return nil end
+    local sum, two = {}, b.between[no]
+    if two then
+        if not (collect(b, two[1], pitch, up, upper, sum, 1 - two[3]) and collect(b, two[2], pitch, up, upper, sum, two[3])) then return nil end
+    elseif not collect(b, no, pitch, up, upper, sum, 1) then
+        return nil
+    end
+    local list = {}
+    for i, a in pairs(sum) do
+        local h, inv = b.model.hitboxes[i], invert(a)
+        if inv then list[#list + 1] = { group = h[2], mins = { h[3], h[4], h[5] }, maxs = { h[6], h[7], h[8] }, inv = inv } end
+    end
+    return list
+end
+
 -- ===== bodies ===============================================================================================================
 local function uvText(g, w, h)
     local out = {}
@@ -257,7 +319,7 @@ local function player(key)
     local cfg = TEAMS[key]
     local m = open(cfg[1])
     if string.sub(key, 1, 2) == 'm_' and not m.seqs.idle1 and m.seqs.run2 then cfg = setmetatable({ cfg[1] }, { __index = HL }) end
-    local b = { keys = {}, upper = {}, pelvisZ = {}, pelvis = bone(m, 'Bip01 Pelvis'), hand = bone(m, 'Bip01 R Hand') }
+    local b = { keys = {}, upper = {}, pelvisZ = {}, pelvis = bone(m, 'Bip01 Pelvis'), hand = bone(m, 'Bip01 R Hand'), model = m }
     local n = 0
     local function key_(name, part, group, up, on)          -- part: of the way through the sequence
         local q = sequence(m, name)
@@ -359,7 +421,8 @@ end
 local function shield()
     local ct, m, g = body('ct'), open('player'), open('shield/p_shield_usp')
     local list, hangs, low = {}, bone(g, 'shield'), ct.low
-    local b = { keys = {}, pelvis = ct.pelvis, pelvisZ = ct.pelvisZ, hand = ct.hand, left = bone(m, 'Bip01 L Hand'), shield = #m.bones, groups = { upper = empty() } }
+    local b = { keys = {}, pelvis = ct.pelvis, pelvisZ = ct.pelvisZ, hand = ct.hand, left = bone(m, 'Bip01 L Hand'), shield = #m.bones, groups = { upper = empty() },
+        model = m, low = low }
     for i, name in ipairs(SHIELD) do
         local q, crouched = sequence(m, name), i > 8
         local part = name:find('shoot_shieldgun') and 0.12 or name:find('_shoot_') and 0.35 or name:find('_reload_') and 0.4 or 0

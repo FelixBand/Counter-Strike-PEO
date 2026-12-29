@@ -37,6 +37,124 @@ local function zoneAt(target, z, lateral2, grow)
 end
 local KNIFE_BODY = { 0, 0, 0, 1.0, 'chest' }
 
+-- ===== what a bullet meets of a player: the hitboxes of his model ==============================================================
+-- SV_HullForStudioModel: a trace against a player goes through the hitboxes of his .mdl, boxes on the bones, in the pose he is in right now (the
+-- ones on screen: the same poses and angles the body is drawn with, engine/frame.lua posesFor). The hit group of the first box the line enters
+-- decides the damage (CBasePlayer::TraceAttack): head x4, chest x1, stomach x1.25, arms x1, legs x0.75.
+local GROUP_ZONE = {
+    [1] = { 0, 0, 0, 4.0, 'head' }, [2] = { 0, 0, 0, 1.0, 'chest' }, [3] = { 0, 0, 0, 1.25, 'stomach' },
+    [4] = { 0, 0, 0, 1.0, 'arms' }, [5] = { 0, 0, 0, 1.0, 'arms' }, [6] = { 0, 0, 0, 0.75, 'legs' }, [7] = { 0, 0, 0, 0.75, 'legs' },
+}
+local studioOff = false
+
+local function bodyKey(s)                                   -- the body that is drawn for him (W.soldier in engine/bsp_world.lua), the first one that exists
+    local P = RAW.module('players')
+    local model = playerModel(s)
+    local keys = {}
+    if flagOn(s, FLAG.vip) then keys[#keys + 1] = 'vip' end
+    if model then keys[#keys + 1] = 'm_' .. model end
+    keys[#keys + 1] = s.team == 0 and 't' or 'ct'
+    return keys, P
+end
+
+-- the line from (ox, oy, oz) (the local space of the player, see below) through a box of a bone, `grow` thicker: how far along it enters, or nil
+local function enters(h, ox, oy, oz, vx, vy, vz, grow)
+    local inv, mins, maxs = h.inv, h.mins, h.maxs
+    local p1 = inv[1] * ox + inv[2] * oy + inv[3] * oz + inv[4]
+    local p2 = inv[5] * ox + inv[6] * oy + inv[7] * oz + inv[8]
+    local p3 = inv[9] * ox + inv[10] * oy + inv[11] * oz + inv[12]
+    local u1 = inv[1] * vx + inv[2] * vy + inv[3] * vz
+    local u2 = inv[5] * vx + inv[6] * vy + inv[7] * vz
+    local u3 = inv[9] * vx + inv[10] * vy + inv[11] * vz
+    local t0, t1 = 0, 1e9
+    for axis = 1, 3 do
+        local p, u = axis == 1 and p1 or axis == 2 and p2 or p3, axis == 1 and u1 or axis == 2 and u2 or u3
+        local lo, hi = mins[axis] - grow, maxs[axis] + grow
+        if abs(u) < 1e-9 then
+            if p < lo or p > hi then return nil end
+        else
+            local a, b = (lo - p) / u, (hi - p) / u
+            if a > b then a, b = b, a end
+            if a > t0 then t0 = a end
+            if b < t1 then t1 = b end
+            if t0 > t1 then return nil end
+        end
+    end
+    return t0
+end
+
+-- one part of the body, turned `yaw`: the nearest box the line enters, as its hit group and distance
+local function throughPart(boxes, yaw, target, ox, oy, oz, dx, dy, slope, reach, grow)
+    local c, s = cos(yaw), sin(yaw)
+    -- the model is drawn as x' = x cos + y sin, y' = x sin - y cos (a mirror: the left of the model is on the right of the world), so back again:
+    local lx, ly = ox * c + oy * s, ox * s - oy * c
+    local vx, vy = dx * c + dy * s, dx * s - dy * c
+    local best, group = reach, nil
+    for i = 1, #boxes do
+        local h = boxes[i]
+        local t = enters(h, lx, ly, oz, vx, vy, slope, grow)
+        if t and t < best then best, group = t, h.group end
+    end
+    return group, best
+end
+
+-- false: no model to go by (use the zones below); otherwise the zone and distance of what the line meets of him, or nil for nothing
+local function studioZone(target, sx, sy, sz, dx, dy, slope, reach, grow)
+    if studioOff then return false end
+    local toX, toY = target.x - sx, target.y - sy
+    local along = toX * dx + toY * dy
+    local lateral2 = toX * toX + toY * toY - along * along
+    local far = 60 + grow                                   -- (nothing of a body reaches further out than an arm with a gun in it)
+    if along < -far or along > reach + far or lateral2 > far * far then return nil end
+    local legs, torso, legYaw, up = posesFor(target)
+    if legs < 0 then return false end
+    if target.legYawS then legYaw = target.legYawS end
+    local keys, P = bodyKey(target)
+    local shielded = torso >= 1000
+    local pitch = max(-15, min(15, -(target.pitch or 0) * 57.29578))
+    pitch = -15 + 30 * floor((pitch + 15) * 24 / 30 + 0.5) / 24         -- (as drawn: 25 pitches)
+    local lower, upper
+    for _, key in ipairs(keys) do
+        lower = P.hitboxes(key, legs, 0, 0, false)
+        if lower then
+            upper = P.hitboxes(shielded and 'ct_shield' or key, shielded and torso - 1000 or torso, pitch, up, true)
+            break
+        end
+    end
+    if not lower or not upper then return false end
+    local oz = sz - bodyZ(target)
+    local g1, d1 = throughPart(lower, legYaw, target, -toX, -toY, oz, dx, dy, slope, reach, grow)
+    local g2, d2 = throughPart(upper, target.ang, target, -toX, -toY, oz, dx, dy, slope, reach, grow)
+    local group, d = g1, d1
+    if g2 and d2 <= d1 then group, d = g2, d2 end
+    if not group then return nil end
+    return GROUP_ZONE[group], d
+end
+
+-- the zone of a player and how far along the line it is met (true: not by a body, but by the thickness `grow` of a knife)
+local function bodyHit(target, sx, sy, sz, dx, dy, slope, reach, grow)
+    local ok, zone, d = pcall(studioZone, target, sx, sy, sz, dx, dy, slope, reach, 0)
+    if not ok then
+        studioOff = true
+        debugPrint('hitboxes: ' .. tostring(zone) .. ' (using the old zones)')
+        zone = false
+    end
+    if zone == false then
+        local toX, toY = target.x - sx, target.y - sy
+        local along = toX * dx + toY * dy
+        if along <= 0 or along >= reach then return nil end
+        local z, lateral2 = sz + along * slope - target.jumpZ, toX * toX + toY * toY - along * along
+        zone = zoneAt(target, z, lateral2, 0)
+        if not zone and grow > 0 and zoneAt(target, z, lateral2, grow) then zone = KNIFE_BODY end
+        return zone, along
+    end
+    if not zone and grow > 0 then
+        local z2, d2 = studioZone(target, sx, sy, sz, dx, dy, slope, reach, grow)
+        if z2 then return KNIFE_BODY, d2 end
+    end
+    return zone, d
+end
+
 -- one bullet from (x, y, eyeZ): damages the targets this client is responsible for. Returns whether it hit anything within its range.
 -- CBaseEntity::FireBullets3: a bullet with penetrations left goes on behind a player or a thin wall, slower and with less range.
 function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage, damageOverride, rangeMod)
@@ -67,14 +185,8 @@ function fireBullet(owner, team, wIdx, x, y, eyeZ, ang, pitch, canDamage, damage
         local reach = hitDistance + grow                        -- (a knife reaches the skin, we measure to the middle of the body)
         for _, target in ipairs(order) do
             if target.alive and canHurt(team, owner, target) then
-                local toX, toY = target.x - sx, target.y - sy
-                local along = toX * dx + toY * dy
-                if along > 0 and along < reach then
-                    local z, lateral2 = sz + along * slope - target.jumpZ, toX * toX + toY * toY - along * along
-                    local zone = zoneAt(target, z, lateral2, 0)
-                    if not zone and grow > 0 and zoneAt(target, z, lateral2, grow) then zone = KNIFE_BODY end
-                    if zone then hit, hitDistance, reach, hitZone, shield = target, along, along, zone, nil end
-                end
+                local zone, along = bodyHit(target, sx, sy, sz, dx, dy, slope, reach, grow)
+                if zone and along < reach then hit, hitDistance, reach, hitZone, shield = target, along, along, zone, nil end
                 local plate = SHIELD.blocks(target, sx, sy, sz, dx, dy, slope)
                 if plate and plate < reach then hit, hitDistance, reach, hitZone, shield = nil, plate, plate, nil, target end
             end
