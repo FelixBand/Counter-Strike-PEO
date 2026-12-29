@@ -326,7 +326,7 @@ local function newFace(b, f, texs)
     end
     face.p, face.s0, face.t0, face.s1, face.t1 = p, s0, t0, s1, t1
     face.lx, face.ly = floor(s0 / 16), floor(t0 / 16)
-    face.lw, face.lh = ceil(s1 / 16) - face.lx + 1, ceil(t1 / 16) - face.ly + 1
+    face.lw, face.lh = floor(s1 / 16) - face.lx + 1, floor(t1 / 16) - face.ly + 1
     if f[10] >= 0 and f[6] ~= 255 and f[10] + face.lw * face.lh * 3 <= b.lights then face.at = b.light + f[10] end        -- (some maps ship broken lightmaps)
     return face
 end
