@@ -1247,11 +1247,16 @@ function W.move(s, dt, wishX, wishY, wishSpeed, wantDuck, jump, duckScale, walki
             s.hullDuck, s.duckT = true, 0
             if not s.onGround then s.jumpZ = s.jumpZ + 18 end   -- ducking in the air pulls your feet up (crouch jump)
         end
-    elseif not wantDuck and (s.duckT or 0) > 0 then         -- let go too early: a hop of 18 units (the double duck), not for bots
-        s.duckT = 0
-        if s.isLocal and s.onGround and not trace(1, s.x, s.y, s.jumpZ + 54, s.x, s.y, s.jumpZ + 54).startsolid then
-            s.jumpZ, s.onGround = s.jumpZ + 18, false
-        end
+    elseif not wantDuck and (s.duckT or 0) > 0 then         -- let go before the stance change was done
+        -- GoldSrc (PM_Duck / PM_UnDuck, the "double duck"): the player is put up by the 18 units a finished crouch would have taken off, although
+        -- the crouch never finished: a jolt upwards and a fall back to the floor. Kept so it can be put back (this is what the original does):
+        -- s.duckT = 0
+        -- if s.isLocal and s.onGround and not trace(1, s.x, s.y, s.jumpZ + 54, s.x, s.y, s.jumpZ + 54).startsolid then
+        --     s.jumpZ, s.onGround = s.jumpZ + 18, false
+        -- end
+        -- This port: the stance change runs backwards instead (the view follows it, see updateMe), the feet never leave the floor. 1.6 times as
+        -- fast as it went down: the steepest part of its spline then moves the view as fast as it rises after a finished crouch (140 units/s).
+        s.duckT = max(0, s.duckT - dt * 1.6)
     elseif not wantDuck and s.hullDuck then
         -- Half-Life-style PM_UnDuck: test the full standing hull before
         -- changing stance. If it overlaps a ceiling, stay ducked in place.

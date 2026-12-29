@@ -140,11 +140,11 @@ function create_post()
             return tf;
         }
         var title = field(W * 0.08, H * 0.07, W * 0.84, Std.int(size * 1.5), 0xFFFFFF);
-        title.text = 'COUNTER-STRIKE   MODEL';
+        title.text = 'CHOOSE YOUR CHARACTER';
         var tabBar = field(W * 0.08, H * 0.135, W * 0.56, Std.int(size * 0.9), 0x888888);
         var heads = [field(W * 0.06, H * 0.20, W * 0.28, size, 0xFF8C28), field(W * 0.32, H * 0.20, W * 0.30, size, 0xFF8C28)];
         heads[0].text = 'TERRORISTS';
-        heads[1].text = 'COUNTER-TERR.';
+        heads[1].text = 'COUNTER-TERRORISTS';
         var lists = [field(W * 0.06, H * 0.27, W * 0.26, size, 0xBBBBBB), field(W * 0.32, H * 0.27, W * 0.28, size, 0xBBBBBB)];
         var hint = field(W * 0.08, H * 0.90, W * 0.84, Std.int(size * 0.8), 0x888888);
         hint.text = 'UP / DOWN choose     LEFT / RIGHT side     TAB / Q / E tab     ENTER wear     BACKSPACE default     ESC back';
