@@ -1,11 +1,12 @@
-"""The logic of GoldSrc Studio (studio.py), with no window in it: the window, the command line and other scripts all call this.
+"""The logic of Port Studio (studio.py), with no window in it: the window, the command line and other scripts all call this.
 
-The game reads the original Counter-Strike 1.6 files as they are (engine/raw.lua), so there is nothing to convert any more. What is left
-for a tool to do:
+The game reads the original game files as they are (engine/raw.lua: Counter-Strike 1.6 / Half-Life 1 for GoldSrc, and the .bsp of Source maps),
+so there is nothing to convert. What is left for a tool to do:
 
     game files    check that the mod has its `cstrike` and `valve` folders, copy them in from a Steam install
-    maps          put a .bsp (+ .nav, .wad) in the mod, write its chart (data/<map>/) and its entry in a week file, so it is in Freeplay
-    map packs     make a pack (a small mod that carries maps), zip it for sharing
+    maps          put a .bsp (+ .nav, .wad) in a mod, write its chart (data/<map>/) and its entry in a week file, so it is in Freeplay
+    addons        make an addon (a small mod for Psych Online that adds to the Counter-Strike mod: maps, models, sounds, scripts, anything),
+                  in the right mods folder, and zip it for sharing
 
 Only the standard library is used here, so the command line works without PyQt6.
 """
@@ -85,7 +86,7 @@ class Mod:
     is_game: bool = False
 
     def label(self):
-        return f"{self.path.name}  ({'the Counter-Strike mod' if self.is_game else 'map pack'})"
+        return f"{self.path.name}  ({'the Counter-Strike mod' if self.is_game else 'addon'})"
 
 
 def describe_mod(path):
@@ -98,9 +99,10 @@ def describe_mod(path):
     return Mod(path, name, is_game_mod(path))
 
 
-def find_mods(extra=()):
-    """Mod folders worth offering: the ones next to this checkout, Psych Online's mods/ folder when the app sits near it, and any used before."""
-    roots = [REPO]
+def find_mods(extra=(), roots_extra=()):
+    """Mod folders worth offering: the ones next to this checkout, Psych Online's mods/ folder when the app sits near it (and the one
+    that was picked: roots_extra), and any used before."""
+    roots = [REPO, *map(Path, roots_extra)]
     for start in (HERE, Path(sys.executable).resolve().parent, Path.cwd()):
         for p in [start, *start.parents][:5]:
             if p.name.lower() == 'mods':
@@ -172,7 +174,7 @@ class FolderStatus:
 
 
 def folder_status(mod):
-    """What the mod has of the original game folders. The Counter-Strike mod needs both; a map pack needs none of them (it uses the
+    """What the mod has of the original game folders. The Counter-Strike mod needs both; an addon needs none of them (it uses the
     mod's), except for what it adds."""
     mod = Path(mod)
     out = []
@@ -272,7 +274,8 @@ def import_game_folders(src, mod, log=log_print, progress=None, cancelled=lambda
 
 # ----- reading a .bsp ----------------------------------------------------------------------------------------------------------
 def read_entities(bsp):
-    """(version, list of {key: value}) of the entity lump of a GoldSrc map. Raises StudioError for anything else."""
+    """(version, list of {key: value}) of the entity lump of a GoldSrc map (version 30) or a Source map (VBSP 19 to 21). Raises StudioError for
+    anything else."""
     bsp = Path(bsp)
     try:
         with open(bsp, 'rb') as f:
@@ -280,11 +283,17 @@ def read_entities(bsp):
             if len(head) < 8:
                 raise StudioError(f'{bsp.name} is not a map (too small).')
             version, off = struct.unpack('<ii', head)
-            if version != 30:
-                if head[:4] == b'VBSP':
-                    raise StudioError(f'{bsp.name} is a Source engine map (CS:S, CS:GO, HL2). Only GoldSrc maps (Counter-Strike 1.6, Half-Life 1) work.')
-                raise StudioError(f'{bsp.name} is not a GoldSrc map (BSP version {version}, version 30 is needed).')
-            length = struct.unpack('<i', f.read(4))[0]
+            if head[:4] == b'VBSP':
+                version = off                                  # (VBSP, version, then the lumps: the entities are the first)
+                if not 19 <= version <= 21:
+                    raise StudioError(f'{bsp.name} is a Source map of version {version}; versions 19 to 21 (CS:S, HL2, Portal...) are read.')
+                off, length, _, four = struct.unpack('<iiii', f.read(16))
+                if four:
+                    raise StudioError(f'{bsp.name} is compressed (a console map); it can not be read.')
+            elif version != 30:
+                raise StudioError(f'{bsp.name} is not a map this game reads (BSP version {version}: GoldSrc is 30, Source is VBSP 19 to 21).')
+            else:
+                length = struct.unpack('<i', f.read(4))[0]
             f.seek(off)
             text = f.read(length).decode('latin-1', 'replace')
     except OSError as e:
@@ -303,11 +312,12 @@ class MapInfo:
     wads: list = field(default_factory=list)
     spawns: int = 0
     title: str = ''
+    engine: str = 'goldsrc'                                    # or 'source'
 
 
 def inspect_bsp(bsp):
     bsp = Path(bsp)
-    _, ents = read_entities(bsp)
+    version, ents = read_entities(bsp)
     classes = [e.get('classname', '') for e in ents]
     has = lambda *names: any(c in names for c in classes)
     if has('func_bomb_target', 'info_bomb_target'):
@@ -325,7 +335,7 @@ def inspect_bsp(bsp):
     world = next((e for e in ents if e.get('classname') == 'worldspawn'), {})
     wads = [re.split(r'[\\/]', w.strip())[-1].lower() for w in world.get('wad', '').split(';') if w.strip()]
     spawns = sum(1 for c in classes if c.startswith('info_player_') or c in ('info_spawn', 'info_ctfspawn'))
-    return MapInfo(bsp, clean_name(bsp.stem), kind, wads, spawns, world.get('message', ''))
+    return MapInfo(bsp, clean_name(bsp.stem), kind, wads, spawns, world.get('message', ''), 'goldsrc' if version == 30 else 'source')
 
 
 # ----- charts, week files ----------------------------------------------------------------------------------------------------
@@ -365,7 +375,7 @@ def week_files(mod):
 
 def own_week(mod):
     """The week file a map of the mod goes in. The Counter-Strike mod: weeks/cstrike-maps.json (the game keeps that one up to date too).
-    A pack: its first week file."""
+    An addon: its first week file."""
     mod = Path(mod)
     if is_game_mod(mod):
         return mod / 'weeks' / 'cstrike-maps.json'
@@ -465,7 +475,7 @@ def iter_wads(folder):
 
 
 def game_bases(mod):
-    """The mod itself and every Counter-Strike mod it can lean on: a pack needs no texture file that the Counter-Strike mod already has."""
+    """The mod itself and every Counter-Strike mod it can lean on: an addon needs no texture file that the Counter-Strike mod already has."""
     mod = Path(mod)
     bases = [mod, game_mod(), mod.parent / 'Counter-Strike', *(m.path for m in find_mods() if m.is_game)]
     out, seen = [], set()
@@ -507,7 +517,7 @@ def add_map(bsp, mod, nav=None, wad_dirs=(), name=None, log=log_print):
     warn = []
     ship = shipped_maps()
     if not is_game_mod(mod) and name in ship:
-        raise StudioError(f'The Counter-Strike mod already has a map called "{name}". Rename the file to something else (a pack with the same name would clash).')
+        raise StudioError(f'The Counter-Strike mod already has a map called "{name}". Rename the file to something else (an addon with the same name would clash).')
     maps = mod / 'cstrike' / 'maps'
     maps.mkdir(parents=True, exist_ok=True)
     dst = maps / f'{name}.bsp'
@@ -515,7 +525,11 @@ def add_map(bsp, mod, nav=None, wad_dirs=(), name=None, log=log_print):
         shutil.copyfile(bsp, dst)
     log(f'map: {dst.relative_to(mod)}')
     nav = Path(nav) if nav else find_nav(bsp)
-    if nav and nav.is_file():
+    if info.engine == 'source':
+        nav = None
+        warn.append('This is a Source map. It is drawn and walkable, but its materials (VTF/VMT) are not read yet: every surface gets a similar texture '
+                    'from the Half-Life / Counter-Strike files. Displacements (terrain), static props and Source .nav files (bots) are not supported yet.')
+    elif nav and nav.is_file():
         if nav.resolve() != (maps / f'{name}.nav').resolve():
             shutil.copyfile(nav, maps / f'{name}.nav')
         log(f'bots: {name}.nav')
@@ -557,7 +571,7 @@ def template_file(*parts):
 
 
 def install_loader(mod, name):
-    """A map pack starts the game through data/<map>/load-cs.lua (the same file for every map)."""
+    """An addon starts the game through data/<map>/load-cs.lua (the same file for every map)."""
     import studio_assets
     src = template_file('data', 'my_map', 'load-cs.lua')
     text = src.read_text(encoding='utf-8') if src else studio_assets.LOADER
@@ -607,16 +621,217 @@ def register_existing(mod, log=log_print):
     return done
 
 
-# ----- map packs -------------------------------------------------------------------------------------------------------------
-def new_pack(parent, name, title=None, description=None):
-    """An empty map pack: pack.json, a week file, the blank stage and the Freeplay icon. Returns its path."""
+# ----- Psych Online's mods folder ---------------------------------------------------------------------------------------------
+# The game is `PsychOnline.exe` (Windows), `PsychOnline` (Linux) or `PsychOnline.app` (Mac), and it reads mods from a `mods` folder next to it.
+# People point at all sorts of things (the exe, the zip they unpacked, the Downloads folder, a mod inside mods, a typo with quotes), so
+# resolve_mods_folder() accepts any of them and works out the mods folder; find_psych_online() looks in the usual places.
+ENGINE_NAMES = {'psychonline.exe', 'psychonline', 'psychonline.app', 'psych online.exe', 'psych online', 'psychengine.exe', 'psychengine'}
+SEARCH_WORDS = ('psych', 'funkin', 'fnf', 'friday', 'online')
+
+
+@dataclass
+class ModsFolder:
+    path: Path                     # the mods folder (it may not exist yet: it is made when something is created in it)
+    game: object = None            # the folder with PsychOnline.exe, if it was seen
+    sure: bool = False             # PsychOnline itself was seen (not just a folder called mods)
+    note: str = ''                 # a sentence for the person
+
+    def mods_inside(self):
+        try:
+            return sum(1 for d in self.path.iterdir() if looks_like_mod(d))
+        except OSError:
+            return 0
+
+    def has_counter_strike(self):
+        try:
+            return any(is_game_mod(d) for d in self.path.iterdir())
+        except OSError:
+            return False
+
+
+def engine_here(d):
+    """Is this the folder of Psych Online (its exe, or the files that always sit beside it)?"""
+    try:
+        entries = list(Path(d).iterdir())
+    except OSError:
+        return False
+    names = {p.name.lower() for p in entries}
+    # (a folder that is called PsychOnline is not the program; a .app is a folder and is)
+    exe = any(p.name.lower() in ENGINE_NAMES and (p.is_file() or p.suffix.lower() == '.app') for p in entries)
+    return exe or ('lime.ndll' in names and 'assets' in names)
+
+
+def _mods_dir_of(game):
+    """game/mods, spelled the way it is on disk (Mods on a case-sensitive disk), else the plain name."""
+    try:
+        for d in Path(game).iterdir():
+            if d.is_dir() and d.name.lower() == 'mods':
+                return d
+    except OSError:
+        pass
+    return Path(game) / 'mods'
+
+
+def _children(d, limit=300):
+    try:
+        return [c for c in sorted(Path(d).iterdir()) if c.is_dir()][:limit]
+    except OSError:
+        return []
+
+
+def resolve_mods_folder(picked):
+    """Whatever the person gave (the mods folder, the Psych Online folder or its exe, a mod inside mods, a folder above it, a zip...):
+    the ModsFolder it means. Raises StudioError with what to do when it can not be told."""
+    text = str(picked or '').strip().strip('"\'').strip()
+    if not text:
+        raise StudioError('Pick the folder where Psych Online is (the one with PsychOnline.exe in it).')
+    p = Path(text).expanduser()
+    if p.suffix.lower() in ('.zip', '.7z', '.rar') and p.is_file():
+        raise StudioError('That is a compressed file. Unpack it first (right click, Extract all), then pick the folder it made.')
+    if p.is_file():
+        p = p.parent
+    if not p.exists():
+        raise StudioError(f'{p} does not exist. Check the spelling, or use Browse...')
+    p = p.resolve()
+    # a Mac app is a folder: its mods live inside it
+    for a in (p, *p.parents):
+        if a.suffix.lower() == '.app':
+            for m in sorted(a.rglob('mods'))[:1] if a.is_dir() else []:
+                if m.is_dir():
+                    return ModsFolder(m, m.parent, True, f'Found Psych Online ({a.name}).')
+            raise StudioError(f'There is no mods folder inside {a.name}. Start Psych Online once, or make a folder called mods next to it.')
+    chain = [p, *p.parents][:5]
+    for a in chain:                                            # a mods folder, or something inside one
+        if a.name.lower() == 'mods' and a.is_dir():
+            sure = engine_here(a.parent)
+            return ModsFolder(a, a.parent if sure else None, sure,
+                              'Found Psych Online\'s mods folder.' if sure else 'This is a folder called mods. (PsychOnline.exe is not next to it, so check that it is the right one.)')
+    for a in chain:                                            # the Psych Online folder, or a folder inside it (assets, plugins...)
+        if engine_here(a):
+            m = _mods_dir_of(a)
+            return ModsFolder(m, a, True, 'Found Psych Online.' + ('' if m.is_dir() else ' It has no mods folder yet, one is made when you create a mod.'))
+    hits = []                                                  # a folder above it: Downloads, Desktop, the unpacked zip...
+    for c in _children(p):
+        if engine_here(c):
+            hits.append(c)
+        else:                                                  # (Games/PsychOnline, Downloads/PsychOnline-win/PsychOnline)
+            hits += [g for g in _children(c, 80) if engine_here(g)]
+            if any(w in c.name.lower() for w in SEARCH_WORDS):
+                hits += [h for g in _children(c, 20) for h in _children(g, 20) if engine_here(h)]
+    if hits:
+        hits.sort(key=lambda d: (not _mods_dir_of(d).is_dir(), -d.stat().st_mtime))
+        m = _mods_dir_of(hits[0])
+        return ModsFolder(m, hits[0], True, f'Found Psych Online in {hits[0].name}.' + (' (There are more; pick the one you play from if this is not it.)' if len(hits) > 1 else ''))
+    if (p / 'mods').is_dir():
+        return ModsFolder(p / 'mods', None, False, 'This has a mods folder but PsychOnline.exe was not found beside it.')
+    if sum(1 for d in _children(p) if looks_like_mod(d)) >= 1:
+        return ModsFolder(p, None, False, 'This looks like a folder of mods (PsychOnline.exe is not beside it).')
+    raise StudioError('Psych Online was not found there. Pick the folder that has PsychOnline.exe in it (or the folder called mods next to it).')
+
+
+def find_psych_online(saved=()):
+    """ModsFolders of the Psych Online installs found in the usual places, the one to use first."""
+    bases = [Path(x) for x in saved]
+    bases += [REPO.parent, REPO.parent.parent, HERE.parent, Path(sys.executable).resolve().parent, Path.cwd()]
+    home = Path.home()
+    for n in ('Desktop', 'Downloads', 'Documents', 'Games', 'Applications', ''):
+        bases.append(home / n if n else home)
+    if sys.platform == 'win32':
+        for d in 'CDEFG':
+            bases += [Path(f'{d}:/'), Path(f'{d}:/Games'), Path(f'{d}:/Program Files'), Path(f'{d}:/Program Files (x86)')]
+        bases += [Path(os.environ.get(v, 'C:/')) for v in ('LOCALAPPDATA', 'APPDATA')]
+    else:
+        bases += [Path('/opt'), Path('/Applications'), home / '.local/share', home / '.local/opt']
+    seen, found = set(), []
+
+    def check(d):
+        try:
+            key = d.resolve()
+            if key in seen or not d.is_dir():
+                return
+            seen.add(key)
+            if engine_here(d):
+                found.append(d)
+        except OSError:
+            pass
+
+    for b in bases:
+        check(b)
+        for c in _children(b):
+            check(c)
+            if any(w in c.name.lower() for w in SEARCH_WORDS):
+                for g in _children(c, 60):
+                    check(g)
+                    if any(w in g.name.lower() for w in SEARCH_WORDS):
+                        for h in _children(g, 30):
+                            check(h)
+    found.sort(key=lambda d: (not _mods_dir_of(d).is_dir(), -d.stat().st_mtime))
+    out = []
+    for d in found:
+        m = _mods_dir_of(d)
+        out.append(ModsFolder(m, d, True, ''))
+    return out
+
+
+def safe_folder_name(text):
+    """A folder name Psych Online is happy with: letters, digits, - and _ (a space or a dot breaks the download of a zip). '' if nothing is left."""
+    return re.sub(r'[^A-Za-z0-9_-]+', '_', str(text or '').strip()).strip('_')
+
+
+def free_name(parent, name):
+    """name, or name_2, name_3... when that folder is there already (in any spelling: Windows does not tell Abc and abc apart)."""
+    try:
+        taken = {d.name.lower() for d in Path(parent).iterdir()}
+    except OSError:
+        taken = set()
+    out, n = name, 1
+    while out.lower() in taken:
+        n += 1
+        out = f'{name}_{n}'
+    return out
+
+
+def create_mod(mods, name, title=None, description=None):
+    """Make a new addon (a mod that adds to the Counter-Strike mod, which supplies the game) in Psych Online's mods folder (a ModsFolder or a path).
+    The name may be anything typed ("My cool maps!" gives the folder My_cool_maps and keeps the words as the title). Returns its path."""
+    folder = mods.path if isinstance(mods, ModsFolder) else Path(mods)
+    typed = str(name or '').strip()
+    safe = safe_folder_name(typed)
+    if not safe:
+        raise StudioError('Give the mod a name (letters and digits).')
+    if safe.lower() in ('mods', 'counter-strike'):
+        raise StudioError(f'"{safe}" would be confused with something else. Pick another name.')
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise StudioError(f'The folder {folder} can not be made ({e.strerror or e}). Pick another place.')
+    probe = folder / '.studio_write_test'
+    try:
+        probe.write_text('x')
+        probe.unlink()
+    except OSError:
+        raise StudioError(f'This program may not write in {folder}. If it is in Program Files, move Psych Online to a folder like C:\\Games, or run Studio as administrator.')
+    if REPO in (folder, *folder.parents) and folder.name == 'mod-template':
+        raise StudioError('That is the template itself. Pick the mods folder of Psych Online.')
+    final = free_name(folder, safe)
+    p = new_addon(folder, final, title or (typed if typed != final else None), description)
+    (p / 'cstrike' / 'maps').mkdir(parents=True, exist_ok=True)
+    tut = TEMPLATE / 'ADDON_TUTORIAL.md'
+    if tut.is_file():
+        shutil.copyfile(tut, p / 'ADDON_TUTORIAL.md')
+    return p
+
+
+# ----- addons -------------------------------------------------------------------------------------------------------------
+def new_addon(parent, name, title=None, description=None):
+    """An empty addon: pack.json (the file Psych Online reads), a week file, the blank stage and the Freeplay icon. Returns its path."""
     if not re.fullmatch(r'[A-Za-z0-9_-]+', name or ''):
-        raise StudioError('A pack\'s folder name can only have letters, digits, - and _ (no spaces or dots: Psych Online names a download after the zip).')
+        raise StudioError('An addon\'s folder name can only have letters, digits, - and _ (no spaces or dots: Psych Online names a download after the zip).')
     p = Path(parent) / name
     if p.exists() and any(p.iterdir()):
         raise StudioError(f'{p} already exists and is not empty.')
     p.mkdir(parents=True, exist_ok=True)
-    write_json(p / 'pack.json', {'name': title or name, 'description': description or 'Maps for the GoldSrc Port. Needs the Counter-Strike mod.',
+    write_json(p / 'pack.json', {'name': title or name, 'description': description or 'An addon for the Counter-Strike port for Psych Online. Needs the Counter-Strike mod.',
                                  'restart': False, 'runsGlobally': True, 'color': [255, 120, 40]})
     write_json(p / 'stages' / 'bl.json', BLANK_STAGE)
     write_json(own_week(p), new_week(p))
@@ -653,7 +868,7 @@ def install_lumod(pack):
 
 
 def pack_models(mod):
-    """The names of the player models a pack carries: cstrike/models/player/<name>/<name>.mdl, and the lines of data/models.txt."""
+    """The names of the player models an addon carries: cstrike/models/player/<name>/<name>.mdl, and the lines of data/models.txt."""
     mod, names = Path(mod), set()
     for sub in ('cstrike', 'valve', ''):
         base = mod / sub / 'models' / 'player' if sub else mod / 'models' / 'player'
@@ -679,9 +894,9 @@ def skin_stand_in():
 
 
 def ensure_skin_stand_ins(mod):
-    """Wearing a model of a pack in the model menu also makes it the player's Psych Online skin (lumod/SkinsState.lua), so the lobby gets everybody the
-    pack. A skin is a character: characters/cs_<model>.json, a plain Boyfriend that the lobby shows. The menu writes it when a model is worn; this
-    makes sure a pack that is shared has them all. Returns the names added."""
+    """Wearing a model of an addon in the model menu also makes it the player's Psych Online skin (lumod/SkinsState.lua), so the lobby gets everybody the
+    addon. A skin is a character: characters/cs_<model>.json, a plain Boyfriend that the lobby shows. The menu writes it when a model is worn; this
+    makes sure an addon that is shared has them all. Returns the names added."""
     mod, added = Path(mod), []
     if is_game_mod(mod):
         return added
@@ -694,11 +909,11 @@ def ensure_skin_stand_ins(mod):
     return added
 
 
-def zip_pack(mod, dest=None, url=None):
-    """Zip a pack the way Psych Online wants it: <folder>.zip with the folder at its top."""
+def zip_addon(mod, dest=None, url=None):
+    """Zip an addon the way Psych Online wants it: <folder>.zip with the folder at its top."""
     mod = Path(mod).resolve()
     if is_game_mod(mod):
-        raise StudioError('That is the Counter-Strike mod, not a map pack.')
+        raise StudioError('That is the Counter-Strike mod itself, not an addon.')
     if not re.fullmatch(r'[A-Za-z0-9_-]+', mod.name):
         raise StudioError(f'The folder name "{mod.name}" has characters Psych Online cannot name a download after: rename it to letters, digits, - and _ only.')
     ensure_skin_stand_ins(mod)
@@ -757,3 +972,6 @@ def doctor():
     inst = find_installs()
     out.append((bool(inst), 'Counter-Strike installs found: ' + ', '.join(map(str, inst)) if inst else 'no Steam install of Counter-Strike 1.6 found here (you can pick its folder yourself)'))
     return out
+
+
+new_pack, zip_pack = new_addon, zip_addon                        # (the old names)

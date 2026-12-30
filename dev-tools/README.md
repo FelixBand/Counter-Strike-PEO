@@ -1,29 +1,39 @@
-# GoldSrc Studio
+# Port Studio
 
-`studio.py` sets up the game files and adds maps: a window (PyQt6) for players and people making map packs, and the same functions on the command
-line. The game reads the original `cstrike` and `valve` folders as they are, so nothing is converted.
+`studio.py` sets up the game files, adds maps (GoldSrc or Source) and makes **addons**: a window (PyQt6) for players and people making
+addons, and the same functions on the command line. An addon is a small mod for Psych Online that adds to the Counter-Strike mod: maps,
+models, sounds, scripts, anything. The game reads the original files as they are (the `cstrike` and `valve` folders, `.bsp` maps), so nothing
+is converted.
 
     pip install PyQt6                                             (the window only; the command line needs nothing)
-    python dev-tools/studio.py                                    the window: Start, Maps, Map packs, Help
+    python dev-tools/studio.py                                    the window: Start, Maps, Addons, Help
     python dev-tools/studio.py status                             are the cstrike and valve folders there?
     python dev-tools/studio.py import "C:/.../Half-Life"          copy cstrike + valve from an install (DLLs and icons are left out)
     python dev-tools/studio.py map add my_map.bsp [--nav f.nav] [--wad-dir DIR] [--mod DIR]
     python dev-tools/studio.py map list | map remove NAME | map register     (register = every map of cstrike/maps into Freeplay)
-    python dev-tools/studio.py pack new MyMapPack | pack zip --mod DIR --url https://... | pack bump --mod DIR
+    python dev-tools/studio.py where [DIR]                        which mods folder of Psych Online it would use
+    python dev-tools/studio.py addon new "My Addon" [--in DIR] | addon zip --mod DIR --url https://... | addon bump --mod DIR
+
+**Create addon** (the button at the top of the window, or `addon new`) makes the addon in Psych Online's `mods` folder with everything set up
+(`pack.json`, week file, loader scripts, icon, `cstrike/maps`, a copy of the tutorial). The folder is found by itself (the usual places: next to
+the app, Downloads, Desktop, Documents, Games, the drives), and it is remembered. If it is wrong, give it anything near Psych Online: the
+`PsychOnline.exe`, its folder, the `mods` folder, a mod inside it, or a folder that holds it (Downloads); a typo with quotes or a dropped
+file is fine too. A zip is refused with the way out, and a name like `My cool addon!` becomes the folder `My_cool_addon` (players see the
+words). A name that is taken gets `_2`.
 
 Adding a map copies the `.bsp`, its `.nav` (bots) and the `.wad` files it asks for into the mod's `cstrike` folder, writes its chart
-`data/<map>/<map>.json` (plus `load-cs.lua` in a pack) and its line in the week file (`weeks/cstrike-maps.json`, or the pack's own), so it is in
+`data/<map>/<map>.json` (plus `load-cs.lua` in an addon) and its line in the week file (`weeks/cstrike-maps.json`, or the addon's own), so it is in
 Freeplay at once. The game does the same when a map starts (`engine/raw/custom.lua`); Studio only does it ahead of time. Without `--mod` the
 Counter-Strike mod next to `dev-tools` is used. `studio_core.py` is the logic with no window in it.
 
 **Stand-alone app** (build on each system you want it for; PyInstaller does not cross-compile). No data files to bundle: `studio_assets.py` holds
-the pack loader and icon (`doctor` says when it differs from `mod-template/data/my_map/load-cs.lua`):
+the addon loader and icon (`doctor` says when it differs from `mod-template/data/my_map/load-cs.lua`):
 
     pip install PyQt6 pyinstaller
     cd dev-tools
-    pyinstaller --noconfirm --windowed --name GoldSrcStudio studio.py          (output: dev-tools/dist/GoldSrcStudio/)
+    pyinstaller --noconfirm --windowed --name PortStudio studio.py          (output: dev-tools/dist/PortStudio/)
 
-Put the app next to the `Counter-Strike` folder (or in Psych Online's folder), or pick the mod with Browse.
+Put the app in Psych Online's folder (or next to the `Counter-Strike` folder), or just run it anywhere: it looks for Psych Online itself.
 
 # How the mod works
 
