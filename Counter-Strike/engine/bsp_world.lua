@@ -2309,7 +2309,7 @@ function W.createView()
     addHaxeLibrary('NullBounds', 'away3d.bounds')
     addHaxeLibrary('BoundingSphere', 'away3d.bounds')
     runHaxeCode([==[
-        var W3 = { quads: new StringMap(), doors: new IntMap(), skyFaces: null, posesBuilt: 0 };
+        var W3 = { quads: new StringMap(), doors: new IntMap(), skyFaces: null, posesBuilt: 0, vmTarget: null, vmUp: null };
         game.variables.set('w3', W3);
 
         function subGeometry(v, idx) {
@@ -2974,8 +2974,9 @@ function W.createView()
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
         });
         // key: which pose, vertices: its positions the first time it is shown (kept here afterwards); x y z: where the mesh sits, tx ty tz: a point it looks at,
-        // roll: its roll (W.vm works both out: the camera's, plus the bob of the weapon), s: the sprite scale, scale: world scale about the eye
-        createCallback('w3VM', function(i:Int, key:Int, vertices:Array<Float>, x:Float, y:Float, z:Float, tx:Float, ty:Float, tz:Float, roll:Float, s:Float, scale:Float, lr:Float, lg:Float, lb:Float) {
+        // ux uy uz: the up axis of the view (see W.vm), roll: its roll (the camera's, plus the bob of the weapon),
+        // s: the sprite scale, scale: world scale about the eye
+        createCallback('w3VM', function(i:Int, key:Int, vertices:Array<Float>, x:Float, y:Float, z:Float, tx:Float, ty:Float, tz:Float, ux:Float, uy:Float, uz:Float, roll:Float, s:Float, scale:Float, lr:Float, lg:Float, lb:Float) {
             var e = W3.vm.get(i);
             if (W3.vmShown != e) {
                 if (W3.vmShown != null) W3.vmShown.mesh.visible = false;
@@ -2993,7 +2994,10 @@ function W.createView()
             }
             var m = e.mesh;
             m.x = x; m.y = y; m.z = z;
-            m.lookAt(new Vector3D(tx, ty, tz));              // (the camera is turned the same way: lookAt, then roll)
+            if (W3.vmTarget == null) { W3.vmTarget = new Vector3D(); W3.vmUp = new Vector3D(); }
+            W3.vmTarget.setTo(tx, ty, tz);
+            W3.vmUp.setTo(ux, uy, uz);
+            m.lookAt(W3.vmTarget, W3.vmUp);                  // (the camera is turned the same way: lookAt, then roll)
             if (roll != 0) m.roll(roll);
             m.scaleX = scale * s; m.scaleY = scale * s; m.scaleZ = scale;
             m.visible = true;
@@ -3337,8 +3341,12 @@ function W.vm(slot, frame, bob, bare)
     local roll = c.roll + bob * 1                              -- (the engine's roll turns the other way than GoldSrc's: strafing left is positive)
     local px, py, pz = c.x + fx * push, c.y + fy * push, c.z + fz * push
     local cp2 = cos(pitch)
+    -- The gun's own up axis (renderer: x, up, -y), perpendicular to its look direction. Away3D's lookAt uses the world up (0, 1, 0) by default:
+    -- near straight down, bob pushes the gun's pitch past -90 degrees, the two become parallel and lookAt flips the gun 180 degrees.
+    -- This axis is (0, 1, 0) at level aim and stays smooth through the vertical.
+    local ux, uy, uz = -sin(pitch) * cos(yaw), cos(pitch), sin(pitch) * sin(yaw)
     -- renderer: (x, up, -y)
-    w3VM(slot, key, vertices, px, pz, -py, px + cos(yaw) * cp2 * 100, pz + sin(pitch) * 100, -(py + sin(yaw) * cp2 * 100), roll, 1.035, VM_SCALE / (100 * VM_STEPS), viewLight(c))
+    w3VM(slot, key, vertices, px, pz, -py, px + cos(yaw) * cp2 * 100, pz + sin(pitch) * 100, -(py + sin(yaw) * cp2 * 100), ux, uy, uz, roll, 1.035, VM_SCALE / (100 * VM_STEPS), viewLight(c))
 end
 function W.vmHide()
     if not vmNear then return end
