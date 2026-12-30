@@ -19,6 +19,7 @@ if not sec then return nil end
 
 -- planes / nodes use the file's 0-based numbering
 local pnx, pny, pnz, pd, clipTree, drawTree = unpack(sec.hulls)
+local BR = sec.hulls.brush                                  -- a Source map: brushes are traced, not clip hulls (see sweep below)
 
 local EMPTY, SOLID, SKY = -1, -2, -6
 local function solidContents(c) return c == SOLID or c == SKY end
@@ -81,6 +82,116 @@ local POOL_N, POOL, pooled = 32, {}, 0
 for i = 1, POOL_N do POOL[i] = { fraction = 1, x = 0, y = 0, z = 0, nx = 0, ny = 0, nz = 0, startsolid = false, allsolid = false } end
 local SCRATCH = { fraction = 1, x = 0, y = 0, z = 0, nx = 0, ny = 0, nz = 0, startsolid = false, allsolid = true }
 
+
+-- ===== a Source map: the brushes of a leaf, as in the Quake 3 trace (CM_TraceThroughTree) ===================================
+-- The tree is walked with the box of the hull as an offset on every plane; in a leaf every brush is tested with its planes pushed out by the box.
+local sweepRoot, pointHit
+if BR then
+    local TP, TA, TB = BR.tree.p, BR.tree.a, BR.tree.b
+    local leafFirst, leafCount, leafBrush = BR.leafFirst, BR.leafCount, BR.leafBrush
+    local bFirst, bNum, bKind, sidePlane = BR.brushFirst, BR.brushNum, BR.brushKind, BR.sidePlane
+    local EPS, HALF = DIST_EPSILON, { [0] = { 0, 0, 0 }, [1] = { 16, 16, 36 }, [3] = { 16, 16, 18 } }
+    local ALLOW = { shot = {}, noglass = {}, player = {} }         -- kind -> does it stop the trace (kinds: 1 solid, 2 window, 4 grate, 8 player clip, 16 moveable)
+    for k = 0, 31 do
+        local s, w, g, p, m = k % 2 == 1, floor(k / 2) % 2 == 1, floor(k / 4) % 2 == 1, floor(k / 8) % 2 == 1, floor(k / 16) % 2 == 1
+        ALLOW.shot[k], ALLOW.noglass[k], ALLOW.player[k] = s or m or w, s or m, s or m or w or g or p
+    end
+    local allow, ex, ey, ez, stamp, seen = ALLOW.shot, 0, 0, 0, 0, {}
+    local X1, Y1, Z1, X2, Y2, Z2
+    local function throughBrush(bi)
+        local enter, leave, startOut, getOut, cx, cy, cz = -1, 1, false, false, 0, 0, 0
+        local first = bFirst[bi]
+        for s = first, first + bNum[bi] - 1 do
+            local p = sidePlane[s]
+            local nx, ny, nz = pnx[p], pny[p], pnz[p]
+            local dist = pd[p] + ex * abs(nx) + ey * abs(ny) + ez * abs(nz)
+            local d1 = nx * X1 + ny * Y1 + nz * Z1 - dist
+            local d2 = nx * X2 + ny * Y2 + nz * Z2 - dist
+            if d2 > 0 then getOut = true end
+            if d1 > 0 then startOut = true end
+            if d1 > 0 and (d2 >= EPS or d2 >= d1) then return end
+            if d1 > 0 or d2 > 0 then
+                if d1 > d2 then
+                    local f = (d1 - EPS) / (d1 - d2)
+                    if f < 0 then f = 0 end
+                    if f > enter then enter, cx, cy, cz = f, nx, ny, nz end
+                else
+                    local f = (d1 + EPS) / (d1 - d2)
+                    if f > 1 then f = 1 end
+                    if f < leave then leave = f end
+                end
+            end
+        end
+        if not startOut then
+            tr.startsolid = true
+            if not getOut then tr.allsolid = true end
+            return
+        end
+        if enter < leave and enter > -1 and enter < tr.fraction then
+            tr.fraction, tr.nx, tr.ny, tr.nz = enter < 0 and 0 or enter, cx, cy, cz
+        end
+    end
+    local function throughLeaf(leaf)
+        local first = leafFirst[leaf]
+        for i = first, first + leafCount[leaf] - 1 do
+            local bi = leafBrush[i]
+            if seen[bi] ~= stamp then
+                seen[bi] = stamp
+                if bNum[bi] > 0 and allow[bKind[bi]] then throughBrush(bi) end
+            end
+        end
+    end
+    local function walk(num, p1f, p2f, x1, y1, z1, x2, y2, z2)
+        if tr.fraction <= p1f then return end
+        if num < 0 then return throughLeaf(-1 - num) end
+        local p = TP[num]
+        local nx, ny, nz, d = pnx[p], pny[p], pnz[p], pd[p]
+        local t1, t2 = nx * x1 + ny * y1 + nz * z1 - d, nx * x2 + ny * y2 + nz * z2 - d
+        local off = ex * abs(nx) + ey * abs(ny) + ez * abs(nz)
+        if t1 >= off + 1 and t2 >= off + 1 then return walk(TA[num], p1f, p2f, x1, y1, z1, x2, y2, z2) end
+        if t1 < -off - 1 and t2 < -off - 1 then return walk(TB[num], p1f, p2f, x1, y1, z1, x2, y2, z2) end
+        local side, frac, frac2
+        if t1 < t2 then
+            local idist = 1 / (t1 - t2)
+            side, frac2, frac = 1, (t1 + off + EPS) * idist, (t1 - off + EPS) * idist
+        elseif t1 > t2 then
+            local idist = 1 / (t1 - t2)
+            side, frac2, frac = 0, (t1 - off - EPS) * idist, (t1 + off + EPS) * idist
+        else
+            side, frac, frac2 = 0, 1, 0
+        end
+        frac, frac2 = max(0, min(1, frac)), max(0, min(1, frac2))
+        local midf = p1f + (p2f - p1f) * frac
+        local mx, my, mz = x1 + frac * (x2 - x1), y1 + frac * (y2 - y1), z1 + frac * (z2 - z1)
+        walk(side == 0 and TA[num] or TB[num], p1f, midf, x1, y1, z1, mx, my, mz)
+        midf = p1f + (p2f - p1f) * frac2
+        mx, my, mz = x1 + frac2 * (x2 - x1), y1 + frac2 * (y2 - y1), z1 + frac2 * (z2 - z1)
+        walk(side == 0 and TB[num] or TA[num], midf, p2f, mx, my, mz, x2, y2, z2)
+    end
+    -- fills tr (set by the caller, like check does): fraction, x y z, nx ny nz, startsolid, allsolid
+    function sweepRoot(hull, head, x1, y1, z1, x2, y2, z2, skipGlass)
+        local h = HALF[hull]
+        ex, ey, ez = h[1], h[2], h[3]
+        allow = hull == 0 and (skipGlass and ALLOW.noglass or ALLOW.shot) or ALLOW.player
+        stamp = stamp + 1
+        X1, Y1, Z1, X2, Y2, Z2 = x1, y1, z1, x2, y2, z2
+        tr.allsolid = false
+        walk(head, 0, 1, x1, y1, z1, x2, y2, z2)
+        if tr.allsolid then tr.fraction = 0 end
+        local f = tr.fraction
+        tr.x, tr.y, tr.z = x1 + (x2 - x1) * f, y1 + (y2 - y1) * f, z1 + (z2 - z1) * f
+    end
+    function pointHit(hull, head, x, y, z)                  -- is the hull, with its centre here, in a brush of this model?
+        local keep = tr
+        tr = SCRATCH
+        tr.fraction, tr.nx, tr.ny, tr.nz, tr.startsolid, tr.allsolid = 1, 0, 0, 0, false, false
+        sweepRoot(hull, head, x, y, z, x, y, z)
+        local hit = tr.startsolid
+        tr = keep
+        return hit
+    end
+end
+
 local function trace(hull, x1, y1, z1, x2, y2, z2, worldOnly, skipGlass)
     pooled = pooled % POOL_N + 1
     local best = POOL[pooled]
@@ -95,7 +206,7 @@ local function trace(hull, x1, y1, z1, x2, y2, z2, worldOnly, skipGlass)
             head = r[hull + 1]
             tr = SCRATCH
             tr.fraction, tr.x, tr.y, tr.z, tr.nx, tr.ny, tr.nz, tr.startsolid, tr.allsolid = 1, x2, y2, z2, 0, 0, 0, false, true
-            check(head, 0, 1, x1, y1, z1, x2, y2, z2)
+            if BR then sweepRoot(hull, head, x1, y1, z1, x2, y2, z2, skipGlass) else check(head, 0, 1, x1, y1, z1, x2, y2, z2) end
             if tr.startsolid then best.startsolid = true end
             if tr.allsolid then
                 best.allsolid, best.fraction, best.x, best.y, best.z = true, 0, x1, y1, z1
@@ -117,8 +228,8 @@ local function trace(hull, x1, y1, z1, x2, y2, z2, worldOnly, skipGlass)
             head = d.h[hull + 1]
             tr = SCRATCH
             tr.fraction, tr.x, tr.y, tr.z, tr.nx, tr.ny, tr.nz, tr.startsolid, tr.allsolid = 1, x2, y2, z2, 0, 0, 0, false, true
-            check(head, 0, 1, cr * ax + sr * ay + tx, -sr * ax + cr * ay + ty, z1 - cz, cr * bx + sr * by + tx,
-                -sr * bx + cr * by + ty, z2 - cz)
+            local u1, v1, w1, u2, v2, w2 = cr * ax + sr * ay + tx, -sr * ax + cr * ay + ty, z1 - cz, cr * bx + sr * by + tx, -sr * bx + cr * by + ty, z2 - cz
+            if BR then sweepRoot(hull, head, u1, v1, w1, u2, v2, w2, skipGlass) else check(head, 0, 1, u1, v1, w1, u2, v2, w2) end
             if tr.startsolid then best.startsolid = true end
             if tr.allsolid then
                 best.allsolid, best.fraction, best.x, best.y, best.z = true, 0, x1, y1, z1
@@ -370,6 +481,7 @@ local function hits(d, s)
     if s.hullDuck then hull, half = 3, 18 end
     local qx, qy = s.x - d.cx, s.y - d.cy
     local px, py, pz = d.cr * qx + d.sr * qy + d.tx, -d.sr * qx + d.cr * qy + d.ty, s.jumpZ + half - d.cz
+    if BR then return pointHit(hull, d.h[hull + 1], px, py, pz) end
     return solidContents(contentsAt(clipTree, d.h[hull + 1], px, py, pz))
 end
 
@@ -996,7 +1108,7 @@ function ladders.move(s, dt, jump, hull, half, x, y, z)
     if s.ladderCool <= 0 then
         for _, l in ipairs(ladders) do                                      -- the middle of the hull in the ladder, grown by the hull
             if x > l.x0 - 16 and x < l.x1 + 16 and y > l.y0 - 16 and y < l.y1 + 16 and z > l.z0 - half and z < l.z1 + half
-                    and (not l[hull] or contentsAt(clipTree, l[hull], x, y, z) ~= EMPTY) then L = l break end      -- (a ladder can stand at an angle in its box)
+                    and (not l[hull] or BR or contentsAt(clipTree, l[hull], x, y, z) ~= EMPTY) then L = l break end      -- (a ladder can stand at an angle in its box)
         end
     end
     if not L then s.ladder = nil return false end
@@ -1011,7 +1123,7 @@ function ladders.move(s, dt, jump, hull, half, x, y, z)
             best, nx, ny, nz = t, a * k, b * k, c * k
         end
     end
-    if L[0] then
+    if L[0] and not BR then
         T, head, tr = drawTree, L[0], SCRATCH
         tr.fraction, tr.startsolid, tr.allsolid = 1, false, true
         check(head, 0, 1, x, y, z, L.cx, L.cy, z + dz)

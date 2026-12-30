@@ -19,7 +19,7 @@ local function open(map)
     if cur and cur.map == map then return cur end
     cur = nil
     local b = B.open(map)
-    if not b or b.lights <= 0 then return nil end
+    if not b or b.source or b.lights <= 0 then return nil end     -- (a Source map: the lightmaps are not those of GoldSrc, the view model is not lit by them yet)
     local world = b.models[0]
     local nd = b:lump(5)
     local nodes = {}

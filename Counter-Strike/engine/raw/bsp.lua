@@ -90,6 +90,11 @@ function M.open(name)
     local path = RAW.find('maps/' .. name .. '.bsp')
     if not path then return end
     if last and last.path == path then return last end
+    if string.sub(RAW.read(path, 0, 4), 1, 4) == 'VBSP' then       -- Counter-Strike: Source (engine/raw/vbsp.lua)
+        M.parts = parts
+        last = RAW.module('vbsp').open(path, name, M)
+        return last
+    end
     local head = RAW.read(path, 0, 124)
     if i32(head, 0) ~= 30 then error(path .. ' is not a GoldSrc (version 30) map', 0) end
     local b = { path = path, name = name, head = head, lumps = {}, n = {} }
@@ -103,5 +108,6 @@ function M.open(name)
     end })
     return last
 end
+M.parts = parts
 function M.drop() last = nil end
 return M

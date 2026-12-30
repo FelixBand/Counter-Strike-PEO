@@ -169,7 +169,110 @@ local function black(t)                                     -- nothing in it giv
     end
     return t.black
 end
+-- ----- a Source map: its materials have no picture here (VTF is not read yet): the .wad file textures that look most like them stand in
+local FALLBACK = {                                          -- { words of the material name, patterns of the names in the .wad files }, the first rule that fits
+    { 'glass window', { 'window', 'wnd', 'glass' } },
+    { 'brick', { 'brick', 'brk' } },
+    { 'dust sand desert adobe', { 'sand', 'dust' } },
+    { 'concrete cement plaster stucco', { 'crete', 'concrete', 'cstrike_wr' } },
+    { 'tile floor linoleum carpet', { 'tile', 'flr', 'carpet' } },
+    { 'wood plywood crate plank board', { 'wood', 'crate', 'ply' } },
+    { 'metal steel iron pipe vent duct tin rust', { 'metl', 'metal', 'mtl', 'duct', 'cstrike_me' } },
+    { 'grass dirt ground gravel asphalt road mud snow', { 'grass', 'grss', 'dirt', 'grvl', 'gravel', 'asph', 'apht', 'road', 'mud', 'snow' } },
+    { 'rock stone cliff cobble', { 'rk', 'rock', 'stone', 'cbbl' } },
+    { 'ceiling', { 'ceil' } },
+    { 'door', { 'door', 'dr1', 'dr2' } },
+    { 'light lamp', { 'light', 'lgt' } },
+    { 'sign poster', { 'sign' } },
+    { 'cardboard box', { 'cardbox', 'bcrate' } },
+    { 'wall', { 'crete', 'concrete', 'cstrike_wr' } },
+}
+local WATERS = { '!waterblue', '!watergreen', '!toxicgrn' }
+local catalogue
+local function wadNames()                                   -- { list of names, name -> { path, position } } of every texture in the .wad files
+    if catalogue then return catalogue[1], catalogue[2] end
+    local list, at = {}, {}
+    local there, files = RAW.list(''), {}
+    for name in pairs(there) do if sub(name, -4) == '.wad' then files[#files + 1] = name end end
+    table.sort(files)
+    for _, w in ipairs(files) do
+        local ok = pcall(function()
+            local s = RAW.read(there[w], 0, 12)
+            if #s < 12 or sub(s, 1, 4) ~= 'WAD3' then return end
+            local n, pos = i32(s, 4), i32(s, 8)
+            if n < 1 or n > 65536 then return end
+            s = RAW.read(there[w], pos, n * 32)
+            for o = 0, #s - 32, 32 do
+                if byte(s, o + 13) == 0x43 then
+                    local name = lower(RAW.str(s, o + 16, 16))
+                    if not at[name] then at[name] = { there[w], i32(s, o) } list[#list + 1] = name end
+                end
+            end
+        end)
+    end
+    table.sort(list)
+    catalogue = { list, at }
+    return list, at
+end
+local function similar(mat)                                 -- the name of a .wad texture for a Source material, or nil
+    local list, at = wadNames()
+    if #list == 0 then return end
+    local sum = 0
+    for i = 1, #mat do sum = (sum * 31 + byte(mat, i)) % 1000003 end
+    if sub(mat, 1, 1) == '!' or find(mat, 'water', 1, true) then return WATERS[sum % #WATERS + 1] end
+    local words = {}
+    for w in string.gmatch(mat, '%a+') do words[w] = true end
+    local rule
+    for _, r in ipairs(FALLBACK) do
+        for w in string.gmatch(r[1], '%S+') do
+            if find(mat, w, 1, true) then rule = r break end
+        end
+        if rule then break end
+    end
+    rule = rule or FALLBACK[#FALLBACK]
+    local pick = {}
+    for _, name in ipairs(list) do
+        local c = byte(name)
+        if c ~= 43 and c ~= 33 and c ~= 123 and c ~= 126 and c ~= 45 and name ~= 'sky' then
+            for _, pat in ipairs(rule[2]) do
+                if find(name, pat, 1, true) then pick[#pick + 1] = name break end
+            end
+        end
+    end
+    if #pick == 0 then return end
+    return pick[sum % #pick + 1]
+end
+local function sourceTextures(b)                            -- the same two tables as textures(): the picture of a material is a .wad texture that looks like it
+    local out, byName, list, said = {}, {}, b.textures, {}
+    local _, at = wadNames()
+    b.tscale = {}
+    for k = 0, b.n.textures - 1 do
+        local t = list[k]
+        local found
+        if t.src then
+            local name = similar(t.src)
+            local w = name and at[name]
+            if w then
+                local ok, tex = pcall(function() return header(name, w[1], w[2], RAW.read(w[1], w[2], 40), 0) end)
+                found = ok and tex or nil
+            end
+        end
+        if found then
+            out[k] = found
+            b.tscale[k] = { found.w / max(1, t.w), found.h / max(1, t.h) }
+        else
+            local w, h = max(1, min(t.w, 1024)), max(1, min(t.h, 1024))
+            out[k] = { name = t.name, w = w, h = h }
+            if t.src then b.tscale[k] = { w / max(1, t.w), h / max(1, t.h) } end
+        end
+        byName[out[k].name] = byName[out[k].name] or out[k]
+        if t.src then said[#said + 1] = t.src .. ' -> ' .. (found and found.name or 'a plain checker') end
+    end
+    debugPrint('original files: Source map ' .. b.name .. ': ' .. #said .. ' materials, stand-ins from the .wad files: ' .. table.concat(said, '; ', 1, min(#said, 12)))
+    return out, byName
+end
 local function textures(b)                                  -- texture number -> its table; the first one of a name
+    if b.source then return sourceTextures(b) end
     local out, byName, want, left, gone = {}, {}, {}, 0, {}
     local list = b.textures
     for k = 0, b.n.textures - 1 do
@@ -310,6 +413,8 @@ local function newFace(b, f, texs)
     if not tex or f[4] < 3 or f[4] > 256 then error('a face of the map is broken', 0) end
     local face = { tex = tex, name = tex.name, vec = ti, cs = tex.w, ct = tex.h }
     local a1, a2, a3, a4, b1, b2, b3, b4 = unpack(ti, 1, 8)
+    local sc = b.tscale and b.tscale[ti[9]]                 -- (Source: the picture is another size than the material's)
+    if sc then a1, a2, a3, a4, b1, b2, b3, b4 = a1 * sc[1], a2 * sc[1], a3 * sc[1], a4 * sc[1], b1 * sc[2], b2 * sc[2], b3 * sc[2], b4 * sc[2] end
     local wet = isWater(face.name)                          -- (EmitWaterPolys knows no texture offset)
     local p, s0, t0, s1, t1 = {}, 1e30, 1e30, -1e30, -1e30
     local e0, f0, e1, f1 = 1e30, 1e30, -1e30, -1e30          -- the same as the engine and the compiler have them: floats (extents of the lightmap)
@@ -345,6 +450,11 @@ local function newFace(b, f, texs)
     -- lightmaps in de_dust2: no face is off)
     face.lx, face.ly = floor(e0 / 16), floor(f0 / 16)
     face.lw, face.lh = ceil(e1 / 16) - face.lx + 1, ceil(f1 / 16) - face.ly + 1
+    face.Ls, face.Lt = 16, 16                               -- (a luxel in texels)
+    if f[13] then                                           -- Source: its lightmap was made on a grid of its own (engine/raw/vbsp.lua), in unscaled texels
+        face.lx, face.ly, face.lw, face.lh = f[13], f[14], f[15], f[16]
+        face.Ls, face.Lt = f[11] * (sc and sc[1] or 1), f[12] * (sc and sc[2] or 1)
+    end
     if f[10] >= 0 and f[6] ~= 255 and f[10] + face.lw * face.lh * 3 <= b.lights then face.at = b.light + f[10] end        -- (some maps ship broken lightmaps)
     return face
 end
@@ -470,7 +580,7 @@ local function bake(b, face, density)
                 end
             end
             if at then
-                local x, y = max(0, min(lw - 1, s / 16 - face.lx)), max(0, min(lh - 1, t / 16 - face.ly))
+                local x, y = max(0, min(lw - 1, s / face.Ls - face.lx)), max(0, min(lh - 1, t / face.Lt - face.ly))
                 local x0, y0 = floor(x), floor(y)
                 local fx, fy, o00 = x - x0, y - y0, at + (y0 * lw + x0) * 3 + 1
                 local o01, down = o00 + (x0 + 1 < lw and 3 or 0), y0 + 1 < lh and lw * 3 or 0
@@ -812,7 +922,7 @@ local function build(map)
                     local r = poly[k]
                     local px, py, pz, s, t = r[1] + sx, r[3], r[2] - sy, r[4], r[5]
                     vertex(v, n + k - 1, px, py, pz, (x0 + (s - kx * cs) * ps) / W, (y0 + (t - ky * ct) * pt) / H)
-                    if lv then vertex(lv, n + k - 1, px, py, pz, (f.lmx + 1 + (s / 16 - f.lx) + 0.5) / lside, (f.lmy + 1 + (t / 16 - f.ly) + 0.5) / lheight) end
+                    if lv then vertex(lv, n + k - 1, px, py, pz, (f.lmx + 1 + (s / f.Ls - f.lx) + 0.5) / lside, (f.lmy + 1 + (t / f.Lt - f.ly) + 0.5) / lheight) end
                 end
             end
         end

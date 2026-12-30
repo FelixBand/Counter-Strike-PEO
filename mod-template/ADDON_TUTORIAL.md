@@ -2,8 +2,11 @@
 
 The game reads the maps of Counter-Strike 1.6 as they are. There is nothing to convert.
 
-> **Supported maps:** GoldSrc maps, the kind Counter-Strike 1.6 and Half-Life 1 use (BSP version 30). Maps for the Source engine
-> (CS:S, CS:GO, HL2...) are a different format and do not work.
+> **Supported maps:** GoldSrc maps, the kind Counter-Strike 1.6 and Half-Life 1 use (BSP version 30), and, as a first step,
+> Counter-Strike: Source / HL2 maps (VBSP version 19 to 21; put the `.bsp` in `cstrike/maps/` like any other). A Source map is drawn and
+> collides, but its materials (VTF/VMT, VPK) are not read yet: every material gets a texture from the `.wad` files that looks like it
+> (brick, concrete, metal, sand, wood...), and its lightmaps are resampled to a coarser grid. Not read yet: displacements (terrain is left out),
+> static props, ladders, Source `.nav` files and compressed console maps. Maps from CS:GO and newer (version 21 with different lumps) are not tested.
 
 ## Just for you
 

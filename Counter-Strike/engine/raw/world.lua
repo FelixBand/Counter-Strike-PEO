@@ -104,6 +104,7 @@ end
 
 -- the trees for the traces, in the form bsp_world.lua keeps them. A tree that goes round in circles is refused: it would hang a trace.
 local function hulls(b)
+    if b.source then return RAW.module('vbsp').hulls(b, b.ox, b.oy) end         -- (brushes, not clip hulls)
     local d, n = b:lump(1), 0
     local nx, ny, nz, pd = {}, {}, {}, {}
     local ox, oy = b.ox, b.oy
@@ -622,7 +623,7 @@ local function make(map)
     if not world then error('a map without a world', 0) end
     for _, m in pairs(b.models) do
         if not (inside(m[1], m[2], m[3]) and inside(m[4], m[5], m[6])) then error('a model without an end', 0) end
-        for k = 10, 13 do if m[k] >= 0 and not (k == 10 and b.nodes or b.clip)[m[k]] then error('a model without a tree', 0) end end
+        for k = 10, 13 do if m[k] >= 0 and not ((k == 10 or b.source) and b.nodes or b.clip)[m[k]] then error('a model without a tree', 0) end end
     end
     b.ox, b.oy = 64 - world[1], world[5] + 64               -- every coordinate is positive then
     sort(b)
