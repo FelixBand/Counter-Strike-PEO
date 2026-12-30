@@ -20,6 +20,7 @@ function hurt(s, amount, armorMod, zone, killerSid, wIdx)
         amount = through
     end
     s.hp = s.hp - max(1, floor(amount))
+    if s.isBot and s.hp > 0 and AI and AI.hurt then AI.hurt(s, ships[killerSid]) end            -- a bot that is hit turns round and dodges
     s.slow = 0.5                                         -- m_flVelocityModifier: a hit nearly stops you for a moment (W.move)
     if s == me and not armored and zone ~= 'legs' then   -- CBasePlayer::TraceAttack: a hit on bare skin throws the view up
         V.punchUp = headshot and min(12, raw * 0.5) or min(4, raw * 0.1)

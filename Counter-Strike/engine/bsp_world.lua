@@ -233,6 +233,7 @@ local function doorBox(d)
     local p = d.p
     return d.rx0 + d.mx * p, d.ry0 + d.my * p, d.rz0 + d.mz * p, d.rx1 + d.mx * p, d.ry1 + d.my * p, d.rz1 + d.mz * p
 end
+D.box = doorBox                                            -- (the bots look for closed doors: gamemodes/counter-strike/ai.lua)
 
 local function near(d, x, y, z, margin)                    -- is a body (feet at z, 72 tall) touching the door?
     local x0, y0, z0, x1, y1, z1 = doorBox(d)

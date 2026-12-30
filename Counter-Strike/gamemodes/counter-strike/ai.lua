@@ -119,6 +119,10 @@ function AI.applyLook(b, dt)
     local a = b.ai
     local want = a.look or a.moveYaw or b.ang
     local rate = a.lookRate or (3.5 + 4 * b.skill)
+    local hit = a.faceHit
+    if hit and not a.look then                                   -- hit by somebody he has not seen: round on him, fast
+        if clock < hit.t then want, rate = hit.yaw, 9 + 6 * b.skill else a.faceHit = nil end
+    end
     b.ang = AI.turn(b.ang, want, rate * dt)
     a.lookRate = nil
     if not b.pitch then b.pitch = 0 end
@@ -279,6 +283,33 @@ function AI.safeToDefuse(b)
     return clock - (a.lostAt or -99) > 2.5
 end
 
+-- A bot that holds a spot does not stand like a statue: now and then he steps out sideways and back (a shoulder peek), and a crouching one stands up
+function AI.peek(b, t, dt, k)
+    if k ~= 'hold' or b.skill < 0.3 or t.noPeek then return end
+    if t.back then
+        if clock < t.back then AI.moveTo(b, t.x, t.y, t.z, 0.5, dt, 4) else t.back = nil end
+        return
+    end
+    local p = t.peek
+    if p then
+        if clock < p.t then
+            b.wx, b.wy, b.wspeed, b.wduck = p.dx, p.dy, weapons[b.weapon].speed * 0.45, false
+        else
+            t.peek, t.back, t.peekAt = nil, clock + 0.5, clock + AI.rnd(7, 20)
+        end
+        return
+    end
+    t.peekAt = t.peekAt or clock + AI.rnd(3, 12)
+    if clock > t.peekAt then
+        t.peekAt = clock + AI.rnd(4, 10)
+        if AI.chance(0.2 + 0.4 * b.aggr) then
+            local side = AI.chance(0.5) and 1 or -1
+            local yaw = (t.lookYaw or t.face or b.ang) + 1.5708 * side
+            t.peek = { t = clock + AI.rnd(0.22, 0.4), dx = cos(yaw), dy = sin(yaw) }
+        end
+    end
+end
+
 function AI.runTask(b, dt)
     local a = b.ai
     local t = a.task
@@ -304,6 +335,7 @@ function AI.runTask(b, dt)
             t.arrived = t.arrived or clock
             b.wduck = t.crouch and true or false
             AI.scanLook(b, t)
+            AI.peek(b, t, dt, k)
             if k == 'hold' and t.dur and clock - t.arrived > t.dur then AI.finish(b)
             elseif k == 'wait' and (t.cond() or clock - t.arrived > t.max) then AI.finish(b) end
         end
@@ -444,6 +476,21 @@ function AI.idle(b, dt)                                     -- nothing assigned:
 end
 
 -- ---------- reacting to what was heard -------------------------------------------------------------------------------------
+-- ---------- being hit -------------------------------------------------------------------------------------------------------
+-- (damage.lua hurt): somebody he has not seen shot him. He turns to where it came from, and most do not stand still for the next one
+function AI.hurt(b, from)
+    local a = b.ai
+    if not (a and from and from ~= b and from.alive and hostile(from, b) and isBotAuthority()) then return end
+    local yaw = atan2(from.y - b.y, from.x - b.x)
+    b.hear = { x = from.x, y = from.y, z = from.jumpZ, t = clock, d = AI.d2(b.x, b.y, from.x, from.y), kind = 'hit' }
+    a.alertUntil = clock + 5
+    if a.vis then return end
+    a.faceHit = { yaw = yaw, t = clock + 0.9 }
+    if AI.chance(0.35 + 0.55 * b.skill) then
+        a.dodgeUntil, a.dodgeDir, a.dodgeFrom = clock + AI.rnd(0.35, 0.8), AI.chance(0.5) and 1 or -1, { x = from.x, y = from.y }
+    end
+end
+
 function AI.consider(b)
     local a, h = b.ai, b.hear
     if not h or h.t <= (a.hearSeen or 0) then return end
@@ -453,6 +500,11 @@ function AI.consider(b)
     local holding = t and (t.kind == 'hold' or t.kind == 'wait' or t.kind == 'follow' or t.kind == 'escort'
         or t.kind == 'route' and t.nxt and t.nxt.kind == 'hold')           -- (on the way to his post)
     if h.kind ~= 'radio' then a.alertUntil = clock + 3 end
+    if h.kind == 'hit' and not critical then                     -- shot by somebody out of sight: the brave go for him, the others hold the angle
+        if b.hp > 35 and AI.chance(0.25 + 0.6 * b.aggr) and not holding then a.inv = { x = h.x, y = h.y, z = h.z, t = clock, dur = 7, chase = true }
+        elseif b.hp > 35 and holding and b.aggr > 0.5 and AI.chance(0.4) then a.inv = { x = h.x, y = h.y, z = h.z, t = clock, dur = 5 } end
+        return
+    end
     if h.kind ~= 'radio' and h.kind ~= 'defuse' and CH then CH.heardNoise(b) end
     if h.kind == 'defuse' and b.team == 0 and not critical then                          -- someone is defusing: stop them
         if b.hp > 40 and AI.chance(0.5 + 0.4 * b.aggr) then a.inv = { x = bomb.x, y = bomb.y, z = bomb.z, t = clock, dur = 12 } end
@@ -668,6 +720,7 @@ function AI.fight(b, e, dist, dt)
             else
                 a.fmMode, a.fmT = 'shoot', AI.rnd(0.35, 0.9) * (0.7 + 0.8 * sk)
                 if holder and dist > 600 and AI.chance(0.4) then b.wduck = true end
+                a.crouchShot = not holder and dist > 450 and w.sp ~= 'shotgun' and AI.chance(0.15 + 0.3 * sk)       -- (a crouching shot is the steadier one)
             end
         end
         if a.fmMode == 'strafe' then
@@ -676,11 +729,11 @@ function AI.fight(b, e, dist, dt)
             if not holder and dist > 500 and (b.aggr > 0.55 or b.hp > 70) or shielded and dist > 200 then fwd = 0.5 elseif dist < 160 then fwd = -0.5 end
             local mx, my = px + cos(want) * fwd, py + sin(want) * fwd
             local len = sqrt(mx * mx + my * my)
-            b.wx, b.wy, b.wspeed, b.wjump, b.wduck = mx / len, my / len, w.speed * 0.9, false, false
+            b.wx, b.wy, b.wspeed, b.wjump, b.wduck = mx / len, my / len, w.speed * 0.9, dist < 450 and sk < 0.6 and AI.chance(0.012), false
             moving = true
         else
             still = true
-            if dist > 750 and holder then b.wduck = true end
+            if dist > 750 and holder or a.crouchShot then b.wduck = true end
         end
     end
     -- the pistol when the magazine runs dry up close
@@ -780,6 +833,124 @@ function AI.fight(b, e, dist, dt)
 end
 
 -- ---------- no enemy in sight ----------------------------------------------------------------------------------------------
+-- ---------- doors and keypads ------------------------------------------------------------------------------------------------
+-- A door that something else works (a button, a keypad: a trigger volume on the wall beside it) is no use to a bot that only walks at it. So when a closed
+-- one is ahead he goes to what opens it: touches the volume, or presses E on the button (or on the door, if it is use-only), and then goes on.
+local function opensNames(D, goal)                               -- the names that, fired, end in the door's name (through relays)
+    local set = { [goal] = true }
+    for _ = 1, 3 do
+        for name, rows in pairs(D.acts or {}) do
+            if not set[name] then
+                for _, r in ipairs(rows) do if r[1] == 'relay' and set[r[4]] then set[name] = true break end end
+            end
+        end
+    end
+    return set
+end
+
+function AI.findOpener(b)
+    local D = BSP and BSP.doors
+    local a = b.ai
+    if not (D and D.list and D.box and #D.list > 0) then return end
+    local fx, fy = cos(a.moveYaw or b.ang), sin(a.moveYaw or b.ang)
+    a.doorBad = a.doorBad or {}
+    for _, d in ipairs(D.list) do
+        if d.kind ~= 2 and d.state == 0 and d.p < 0.05 and not d.passable and not d.vertical and (d.name ~= '-' or d.useOnly)
+            and (a.doorBad[d.id] or 0) < clock then
+            local x0, y0, z0, x1, y1, z1 = D.box(d)
+            if d.kind == 1 then x0, y0, x1, y1 = d.px - d.radius, d.py - d.radius, d.px + d.radius, d.py + d.radius end
+            if b.jumpZ + 72 > z0 and b.jumpZ < z1 then
+                local dx, dy = max(x0 - b.x, 0, b.x - x1), max(y0 - b.y, 0, b.y - y1)
+                local dist = sqrt(dx * dx + dy * dy)
+                local cx, cy = (x0 + x1) / 2 - b.x, (y0 + y1) / 2 - b.y
+                local len = max(sqrt(cx * cx + cy * cy), 1)
+                if dist < 90 and (cx * fx + cy * fy) / len > 0.15 then
+                    local best, bd
+                    local names = d.name ~= '-' and opensNames(D, d.name) or {}
+                    for _, bt in ipairs(D.buttons) do
+                        if names[bt.target] and not bt.fired and bt.cd <= 0 then
+                            local e = AI.d2(b.x, b.y, (bt.x0 + bt.x1) / 2, (bt.y0 + bt.y1) / 2)
+                            if not bd or e < bd then best, bd = bt, e end
+                        end
+                    end
+                    if best then return { door = d, btn = best, t0 = clock } end
+                    if d.useOnly then return { door = d, t0 = clock, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2 } end
+                    a.doorBad[d.id] = clock + 12                 -- nothing a bot can work: leave it to the stuck code
+                end
+            end
+        end
+    end
+end
+
+-- Where to stand for something that sits in a wall (a keypad is a thin volume on it): the floor next to it, and from there as far as the wall lets him go. The
+-- centre of the volume itself is inside the wall, where the map has no floor to walk to.
+function AI.reachSpot(b, cx, cy)
+    local f = b.jumpZ
+    local best, bd
+    for _, r in ipairs({ 24, 40, 56, 80 }) do
+        for k = 0, 11 do
+            local px, py = cx + cos(k * 0.5236) * r, cy + sin(k * 0.5236) * r
+            local tr = BSP.trace(1, px, py, f + 36, px, py, f + 36)
+            local area = not (tr.startsolid or tr.allsolid) and BSP.areaAt(px, py, f)
+            if area and abs(area.cz - f) < 60 then
+                local ok = BSP.trace(1, px, py, f + 36, cx, cy, f + 36)                  -- (and nothing else in between)
+                local d = AI.d2(px, py, cx, cy) + (ok.fraction < 1 and 0 or 100)
+                if not bd or d < bd then best, bd = { px, py }, d end
+            end
+        end
+        if best then break end
+    end
+    if not best then return cx, cy end
+    local tr = BSP.trace(1, best[1], best[2], f + 36, cx, cy, f + 36)
+    return tr.x, tr.y
+end
+
+-- true while he is busy with a door (he walks there himself)
+function AI.opening(b, dt)
+    local a = b.ai
+    if not a.opener then
+        if clock - (a.walkT or -9) < 0.3 and clock >= (a.doorScan or 0) then
+            a.doorScan = clock + 0.25
+            a.opener = AI.findOpener(b)
+        end
+        if not a.opener then return false end
+    end
+    local o = a.opener
+    local d, bt = o.door, o.btn
+    if d.state ~= 0 or d.p > 0.05 or clock - o.t0 > 14 or (bt and (bt.fired or bt.cd > 0)) then
+        if d.state == 0 and d.p <= 0.05 then a.doorBad = a.doorBad or {} a.doorBad[d.id] = clock + 20 end      -- (did not work)
+        a.opener = nil
+        return false
+    end
+    local cx, cy, z0, z1
+    if bt then cx, cy, z0, z1 = (bt.x0 + bt.x1) / 2, (bt.y0 + bt.y1) / 2, bt.z0, bt.z1 else cx, cy, z0, z1 = o.cx, o.cy, d.rz0, d.rz1 end
+    local tz = b.jumpZ                                           -- (the floor he stands on: a trigger volume starts higher up, which is no place on the map)
+    a.sT, a.stuck = 0, 0
+    if b.nav then b.nav.check = clock end
+    local touch = bt and bt.touch
+    if not o.spot then o.spot = { AI.reachSpot(b, cx, cy) } end
+    local dist = AI.d2(b.x, b.y, cx, cy)
+    if touch or dist > 52 then
+        local sx, sy = o.spot[1], o.spot[2]
+        if AI.moveTo(b, sx, sy, tz, 1, dt, 5) and touch then       -- (there, and it did not go off: push at the wall a little more, then give up on it)
+            o.stuckAt = o.stuckAt or clock
+            local yaw = atan2(cy - b.y, cx - b.x)
+            b.wx, b.wy, b.wspeed = cos(yaw), sin(yaw), 60
+            if clock - o.stuckAt > 2 then a.opener, a.doorBad[d.id] = nil, clock + 20 end
+        end
+        return true
+    end
+    -- close enough to press E: look at it first
+    local want = atan2(cy - b.y, cx - b.x)
+    a.look, a.lookRate = want, 10
+    b.wspeed = 0
+    if abs(angDiff(b.ang, want)) < 0.35 and BSP.use then
+        local kind, id = BSP.use(b.x, b.y, b.jumpZ + EYE_STAND, b.ang, b)
+        if kind then net('O|U|' .. kind .. '|' .. id .. '|' .. b.sid) else a.opener = nil a.doorBad[d.id] = clock + 20 end
+    end
+    return true
+end
+
 function AI.noEnemy(b, dt)
     local a = b.ai
     a.botBurstLeft, a.botBurstNext, a.botBurstDamage, a.botBurstSpread = 0, nil, nil, nil
@@ -793,6 +964,12 @@ function AI.noEnemy(b, dt)
     if a.engaged then                                            -- just lost sight of an enemy
         a.engaged, a.shotsInBurst, a.burstLeft = nil, 0, 0
         a.lostAt = clock
+        local t = a.task                                         -- (the one holding a spot has been seen there: most move to another)
+        if t and t.kind == 'hold' and not t.noMove and AI.chance(0.25 + 0.5 * b.skill) and b.hp > 20 then
+            local s = AI.pickSpot(t.home and t.home.x or b.x, t.home and t.home.y or b.y, t.home and t.home.z or b.jumpZ,
+                t.home and t.home.rmin or 90, t.home and t.home.rmax or 420, {}, 100)
+            if s and s.dist ~= 0 then t.x, t.y, t.z, t.face, t.alt, t.arrived, t.lookT, t.peek, t.back = s.x, s.y, s.z, s.face, s.alt, nil, nil, nil, nil end
+        end
     end
     if b.reloadUntil <= clock and clock - (a.lostAt or -99) > 2 and clock >= (a.bestT or 0) then      -- back to the best gun that has rounds
         a.bestT = clock + 0.5
@@ -842,6 +1019,12 @@ function AI.noEnemy(b, dt)
         end
         if a.inv then return end
     end
+    if clock < (a.dodgeUntil or 0) and a.dodgeFrom then          -- just hit: not an easy target for the next one
+        local yaw = atan2(a.dodgeFrom.y - b.y, a.dodgeFrom.x - b.x) + 1.5708 * (a.dodgeDir or 1)
+        b.wx, b.wy, b.wspeed, b.wjump, b.wduck = cos(yaw), sin(yaw), weapons[b.weapon].speed, false, false
+        return
+    end
+    if AI.opening(b, dt) then return end
     AI.runTask(b, dt)
 end
 
