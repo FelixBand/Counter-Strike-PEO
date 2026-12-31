@@ -412,19 +412,24 @@ function posesFor(s)
     local torso
     local weapon = weapons[s.weapon] or weapons[1]
     local w = weapon.cls
+    local ext = w
+    if w < 4 then                                           -- how this one is held, as the game does (the weapon a map pack borrows the model of is held like it)
+        local look = weapons[weapon.viewId or 0] or weapon
+        ext = weapon.ext or ANIM_EXT[look.key] or ANIM_EXT[weapon.key] or w
+    end
     local since = clock - s.shotAt
     if s.reloadUntil > clock then s.rlFrom = s.rlFrom or clock else s.rlFrom = nil end           -- (when this reload began)
     if w >= 4 then                                          -- knife and grenades: an aim pose, and the swing / throw of the model
         local kind = min(1, w - 4)
         local dur = kind == 0 and sec.melee or sec.nade
-        if since < dur then torso = CLIP.base + CLIP.reload * 8 + kind * CLIP.melee + BL.sample(CLIP.melee, since, dur)
-        else torso = 62 + (w - 4) * 2 end
+        if since < dur then torso = CLIP.base + CLIP.reload * CLIP.exts * 2 + kind * CLIP.melee + BL.sample(CLIP.melee, since, dur)
+        else torso = CLIP.base - 4 + (w - 4) * 2 end
     elseif s.rlFrom then                                    -- the reload, played over the time the weapon takes to do it
-        torso = CLIP.base + (s.duck and CLIP.reload * 4 or 0) + w * CLIP.reload + BL.sample(CLIP.reload, clock - s.rlFrom, max(0.3, weapon.reload or sec.reload[w + 1]))
+        torso = CLIP.base + (s.duck and CLIP.reload * CLIP.exts or 0) + ext * CLIP.reload + BL.sample(CLIP.reload, clock - s.rlFrom, max(0.3, weapon.reload or sec.reload[ext + 1]))
     elseif s.duck then
-        torso = 44 + w * 2 + (since < 0.15 and 1 or 0)
+        torso = CLIP.crouch + ext * 2 + (since < 0.15 and 1 or 0)
     else
-        torso = 24 + w * 5
+        torso = 24 + ext * 5
         if since < 0.1 then torso = torso + 1
         elseif since < 0.2 then torso = torso + 2 end
     end

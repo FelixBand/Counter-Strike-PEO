@@ -2710,6 +2710,8 @@ function W.createView()
                 var pitchPoseCount = head.length > 5 ? Std.parseInt(head[5]) : 0;
                 var flatStart = head.length > 9 ? Std.parseInt(head[8]) : 0;       // the upper bodies without pitch (reloads, knife, grenade): their hands come after those of the pitch ones
                 var flatCount = head.length > 9 ? Std.parseInt(head[9]) : 0;
+                var aimCount = head.length > 11 ? Std.parseInt(head[10]) : 28;         // the aim poses from pitchStart on, and where the 4 of the knife and the grenades start
+                var extraAt = head.length > 11 ? Std.parseInt(head[11]) : 62;
                 var total = n + pitchCount * pitchPoseCount;      // pose number: the base poses, then the pitch bank sample by sample
                 // finish() in engine/raw/players.lua: a pose is the pose it shares its texture spots and triangles with, then its positions. Only the positions
                 // are parsed for every pose: a whole vertex list took 15 to 30 ms, a stutter each time somebody first died or crouched.
@@ -2753,7 +2755,7 @@ function W.createView()
                 }
                 // geo: the poses built so far (pose number -> geometry). A map and a record, never arrays: on the older script engines
                 // reading a[i] of a long array costs time proportional to its length, and this is read for every player every frame.
-                W3.models.set(team, { geo: new IntMap(), make: makePose, base: n, mat: textured(img, true), pitchCount: pitchCount, pitchStart: pitchStart, pitchPoseCount: pitchPoseCount, total: total, lazy: head[7] == 'lazy', flatStart: flatStart, flatCount: flatCount });
+                W3.models.set(team, { geo: new IntMap(), make: makePose, base: n, mat: textured(img, true), pitchCount: pitchCount, pitchStart: pitchStart, pitchPoseCount: pitchPoseCount, total: total, lazy: head[7] == 'lazy', flatStart: flatStart, flatCount: flatCount, aimCount: aimCount, extraAt: extraAt });
                 geoAt(team, 0);                                // (a bad file fails here, at load, not later)
                 return 'ok ' + n + ' poses, ' + pitchCount + ' pitch samples';
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
@@ -2835,7 +2837,7 @@ function W.createView()
             var poses = [legs, torso];
             var yaws = [yawLeg, yawTorso];
             var shieldSlot = (W3.shieldOf != null && W3.shieldOf.exists(team)) ? W3.shieldOf.get(team) : 9;        // (a class of the `model` command has its own, in a slot of its own)
-            var shielded = torso >= 1000 && W3.models.get(shieldSlot) != null;      // an upper body with the shield: pose torso - 1000 of its slot, pitch included
+            var shielded = torso >= 2000 && W3.models.get(shieldSlot) != null;      // an upper body with the shield: pose torso - 2000 of its slot, pitch included
             b.shielded = shielded;
             for (k in 0...2) {
                 var part = b.parts[k];
@@ -2844,11 +2846,11 @@ function W.createView()
                 var no = poses[k];                                // the pose in the file: only the one that is shown gets built
                 var pitchIndex = -1;
                 var slot = team;
-                if (k == 1 && shielded) { slot = shieldSlot; no -= 1000; }
+                if (k == 1 && shielded) { slot = shieldSlot; no -= 2000; }
                 else if (k == 1 && md.pitchCount > 0) {
                     var pitchPose = -1;
-                    if (poses[k] >= md.pitchStart && poses[k] < md.pitchStart + 28) pitchPose = poses[k] - md.pitchStart;
-                    else if (poses[k] >= 62 && poses[k] < 66) pitchPose = 28 + poses[k] - 62;
+                    if (poses[k] >= md.pitchStart && poses[k] < md.pitchStart + md.aimCount) pitchPose = poses[k] - md.pitchStart;
+                    else if (poses[k] >= md.extraAt && poses[k] < md.extraAt + 4) pitchPose = md.aimCount + poses[k] - md.extraAt;
                     if (pitchPose >= 0 && pitchPose < md.pitchPoseCount) {
                         var pitchDegrees = Math.max(-15.0, Math.min(15.0, -pitch * 57.29578));
                         pitchIndex = Std.int(Math.floor((pitchDegrees + 15.0) * (md.pitchCount - 1) / 30.0 + 0.5));
@@ -2882,9 +2884,12 @@ function W.createView()
             var tC = prof ? T.stamp() : 0.0;
             var tp = poses[1];
             var hi = -1;
-            if (tp >= 24 && tp < 52) hi = tp - 24;
-            else if (tp >= 62 && tp < 66) hi = 28 + tp - 62;
-            else if (shielded) hi = tp - 1000;
+            var mdT = W3.models.get(team);
+            var aimN = mdT != null ? mdT.aimCount : 28;
+            var extraN = mdT != null ? mdT.extraAt : 62;
+            if (tp >= 24 && tp < 24 + aimN) hi = tp - 24;
+            else if (tp >= extraN && tp < extraN + 4) hi = aimN + tp - extraN;
+            else if (shielded) hi = tp - 2000;
             else if (md.flatCount > 0 && tp >= md.flatStart && tp < md.flatStart + md.flatCount) hi = md.pitchPoseCount + tp - md.flatStart;
             var hand = team >= 12 ? 1 : team;                     // (12: the VIP, 13 and up: the classes of the `model` command: bodies of their own, with the hands of a CT)
             if (weapon >= 0 && hi >= 0 && hand < 2 && W3.weaponGeo != null && weapon < W3.weaponCount && W3.hands != null) {
@@ -3465,7 +3470,7 @@ function W.soldier(slot, team, legs, torso, aimYaw, legYaw, dz, x, y, z, camX, c
     if loadModels() then return end
     if model and not (vip and vipModel) then
         team = modelSlot(model) or team
-        if shieldOk and torso >= 1000 and team >= 13 then shieldSlot(model, team) end      -- (the first time one is seen with the shield: its own upper body is made)
+        if shieldOk and torso >= 2000 and team >= 13 then shieldSlot(model, team) end      -- (the first time one is seen with the shield: its own upper body is made)
     end
     if vip and vipModel then team = VIP_SLOT end
     bodyShown[slot] = true

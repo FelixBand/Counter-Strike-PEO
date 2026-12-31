@@ -23,14 +23,21 @@ PI = math.pi
 -- a fixed number of them, whatever the model, so that posesFor (engine/frame.lua) can pick one by the time that has passed. After the 66 poses of
 -- the walk, run, aim and so on come: reload (4 weapon classes x standing / crouching), the knife swing and the grenade throw, all of them upper bodies
 -- with the weapon in the hand; then four ways to die. `sec`: how long the real sequence lasts (it is played at that speed), [0] terrorists, [1] counter-terrorists
-CLIP = { reload = 36, melee = 12, die = 16, base = 66 }
-CLIP.flat = CLIP.reload * 8 + CLIP.melee * 2                -- the poses of the upper bodies of all of them
+-- exts: the ways to hold a weapon, the m_szAnimExtention of the game (ref_aim_<ext> in player.mdl): 0 onehanded 1 ak47 2 shotgun 3 rifle 4 carbine 5 mp5 6 m249
+-- 7 dualpistols 8 c4 (EXT_NAMES in engine/raw/players.lua, ANIM_EXT below says which weapon holds which). base: the poses before the animations
+CLIP = { reload = 36, melee = 12, die = 16, exts = 9 }
+CLIP.base = 38 + CLIP.exts * 7
+CLIP.crouch = 24 + CLIP.exts * 5                            -- the first crouching aim pose
+CLIP.flat = CLIP.reload * CLIP.exts * 2 + CLIP.melee * 2                -- the poses of the upper bodies of all of them
 CLIP.dieAt = CLIP.base + CLIP.flat                          -- the first pose of the first way to die; the others follow, `die` each
 CLIP.keys = CLIP.dieAt + CLIP.die * 4                       -- the number of poses before the ones in between (the chains) start
 CLIP.sec = {
-    [0] = { reload = { 1.0, 1.667, 1.667, 1.667 }, melee = 0.5, nade = 0.833, die = { 0.818, 0.923, 1.125, 1.423 } },
-    [1] = { reload = { 2.0, 3.0, 2.5, 3.0 }, melee = 1.0, nade = 0.667, die = { 1.167, 1.333, 1.833, 1.767 } },
+    [0] = { reload = { 1.0, 1.667, 1.667, 1.667, 1.667, 1.667, 1.667, 1.0, 1.667 }, melee = 0.5, nade = 0.833, die = { 0.818, 0.923, 1.125, 1.423 } },
+    [1] = { reload = { 2.0, 3.0, 2.5, 3.0, 3.0, 3.0, 3.0, 3.5, 2.0 }, melee = 1.0, nade = 0.667, die = { 1.167, 1.333, 1.833, 1.767 } },
 }
+-- how a soldier holds each weapon of the game (CBasePlayerWeapon::DefaultDeploy in the game's code): the number of its ext above
+ANIM_EXT = { usp = 0, glock18 = 0, deagle = 0, p228 = 0, fiveseven = 0, mac10 = 0, tmp = 0, elite = 7, ak47 = 1, galil = 1, m3 = 2, awp = 3, scout = 3, m4a1 = 3, sg550 = 3,
+    aug = 4, famas = 4, p90 = 4, ump45 = 4, mp5 = 5, g3sg1 = 5, sg552 = 5, m249 = 6, xm1014 = 6, c4 = 8 }
 
 MMS = 1                                            -- radar scale (set from the map's radar picture)
 MM_X, MM_Y = 16, 16

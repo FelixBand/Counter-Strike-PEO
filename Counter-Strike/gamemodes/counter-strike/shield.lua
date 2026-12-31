@@ -53,7 +53,7 @@ function SHIELD.pose(s, cls, since)
     elseif since < 0.2 then i = 1
     elseif s.reloadUntil > clock then i = 2 end
     local degrees = max(-15, min(15, -(s.pitch or 0) * 57.29578))
-    return 1000 + (i + (s.duck and 8 or 0)) * 5 + floor((degrees + 15) * 4 / 30 + 0.5)
+    return 2000 + (i + (s.duck and 8 or 0)) * 5 + floor((degrees + 15) * 4 / 30 + 0.5)
 end
 
 -- ===== having one =====

@@ -111,14 +111,14 @@ local function studioZone(target, sx, sy, sz, dx, dy, slope, reach, grow)
     if legs < 0 then return false end
     if target.legYawS then legYaw = target.legYawS end
     local keys, P = bodyKey(target)
-    local shielded = torso >= 1000
+    local shielded = torso >= 2000
     local pitch = max(-15, min(15, -(target.pitch or 0) * 57.29578))
     pitch = -15 + 30 * floor((pitch + 15) * 24 / 30 + 0.5) / 24         -- (as drawn: 25 pitches)
     local lower, upper
     for _, key in ipairs(keys) do
         lower = P.hitboxes(key, legs, 0, 0, false)
         if lower then
-            upper = P.hitboxes(shielded and 'ct_shield' or key, shielded and torso - 1000 or torso, pitch, up, true)
+            upper = P.hitboxes(shielded and 'ct_shield' or key, shielded and torso - 2000 or torso, pitch, up, true)
             break
         end
     end

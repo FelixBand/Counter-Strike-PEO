@@ -282,7 +282,8 @@ local function finish(key, b, list, chains, width)
         end
     end
     M[key] = b
-    local first, out = {}, { format('%d %d %d %d 24 %d 1 lazy %d %d', b.n, w, h, #b.upper > 0 and PITCHES or 0, #b.upper, b.flatStart or 0, #(b.flat or {})) }
+    local first, out = {}, { format('%d %d %d %d 24 %d 1 lazy %d %d %d %d', b.n, w, h, #b.upper > 0 and PITCHES or 0, #b.upper, b.flatStart or 0, #(b.flat or {}),
+        CLIP.exts * 7, CLIP.base - 4) }          -- (the last two: how many aim poses start at 24, and where the knife and grenade ones are)
     for no = 0, b.n + #b.upper * PITCHES - 1 do
         local k = b.between[no] and b.between[no][1] or no
         local name = b.keys[no >= b.n and b.upper[(no - b.n) % #b.upper + 1] or k].group
@@ -301,9 +302,9 @@ local function finish(key, b, list, chains, width)
 end
 
 local TEAMS = {
-    ct = { 'player', stand = 'idle1', run = 'run', crouchrun = 'crouchrun', deaths = { 'death1', 'head' }, anim = { 'onehanded', 'ak47', 'shotgun', 'rifle' },
+    ct = { 'player', stand = 'idle1', run = 'run', crouchrun = 'crouchrun', deaths = { 'death1', 'head' },
         extra = { 'knife', 'grenade' }, reload = 'ref_reload_', dies = { 'death1', 'death2', 'head', 'gutshot' } },
-    t = { 'guerilla', stand = 'idle', run = 'run2', crouchrun = 'crawl', deaths = { 'die_simple', 'headshot' }, anim = { 'onehanded', 'mp5', 'shotgun', 'sniper' },
+    t = { 'guerilla', stand = 'idle', run = 'run2', crouchrun = 'crawl', deaths = { 'die_simple', 'headshot' },
         extra = { 'crowbar', 'trip' }, reload = 'reload_', dies = { 'die_simple', 'die_backwards1', 'headshot', 'gutshot' } },
 }
 TEAMS.vip = setmetatable({ 'player/vip/vip' }, { __index = TEAMS.ct })
@@ -314,13 +315,28 @@ for _, name in ipairs(modelNames()) do
 end
 -- Half-Life's own player models (valve/models/player: Gordon, Barney, the scientist...) have its animations: idle, run2, crawl, die_simple, headshot and the
 -- ref_aim_<weapon> of its weapons, like guerilla.mdl, but no reload of their own (the aiming pose stands in for it)
-local HL = setmetatable({ anim = { 'onehanded', 'mp5', 'shotgun', 'gauss' }, extra = { 'crowbar', 'trip' }, reload = 'reload_' }, { __index = TEAMS.t })
+local HL = setmetatable({ extra = { 'crowbar', 'trip' }, reload = 'reload_' }, { __index = TEAMS.t })
+-- How a weapon is held: the ext of CBasePlayerWeapon (ref_aim_<ext> in the model), in the order of CLIP.exts (engine/constants.lua, ANIM_EXT: which weapon has which).
+-- A model without the sequence of one (the old guerilla.mdl, the models of Half-Life) holds those weapons like the nearest it has
+local EXT_NAMES = { 'onehanded', 'ak47', 'shotgun', 'rifle', 'carbine', 'mp5', 'm249', 'dualpistols', 'c4' }
+local EXT_ELSE = { ak47 = { 'mp5', 'carbine' }, rifle = { 'sniper', 'silenced_rifle', 'carbine', 'gauss', 'mp5' }, carbine = { 'aug', 'p90', 'mp5' }, mp5 = { 'tmp' },
+    m249 = { 'mp5' }, shotgun = { 'mp5' }, dualpistols = { 'onehanded' }, c4 = { 'trip', 'onehanded' } }
+local function holds(m, name)                               -- the sequence name in `m` that stands for ext `name`
+    local list = { name }
+    for _, w in ipairs(EXT_ELSE[name] or {}) do list[#list + 1] = w end
+    for _, w in ipairs(list) do
+        if m.seqs['ref_aim_' .. w] and m.seqs['crouch_aim_' .. w] and m.seqs['ref_shoot_' .. w] and m.seqs['crouch_shoot_' .. w] then return w end
+    end
+    return 'onehanded'
+end
 local function player(key)
     local cfg = TEAMS[key]
     local m = open(cfg[1])
     if string.sub(key, 1, 2) == 'm_' and not m.seqs.idle1 and m.seqs.run2 then cfg = setmetatable({ cfg[1] }, { __index = HL }) end
     local b = { keys = {}, upper = {}, pelvisZ = {}, pelvis = bone(m, 'Bip01 Pelvis'), hand = bone(m, 'Bip01 R Hand'), model = m }
     local n = 0
+    cfg = setmetatable({ anim = {} }, { __index = cfg })
+    for i, name in ipairs(EXT_NAMES) do cfg.anim[i] = holds(m, name) end
     local function key_(name, part, group, up, on)          -- part: of the way through the sequence
         local q = sequence(m, name)
         b.keys[n] = moment(m, q, part * (q.frames - 1), { group = group, up = up, on = on })

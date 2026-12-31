@@ -18,6 +18,8 @@ local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, 
 --   bullet, ammo    calibre; guns with the same one share their spare ammo, `ammo` gives a gun a stock of its own
 --   auto            holding the trigger keeps firing        slot   1 primary, 2 pistol, 3 knife, 4 grenades
 --   cls             pose of the third person model: 0 pistol 1 rifle 2 shotgun 3 sniper 4 knife 5 grenade
+--   ext             (optional) how the soldier holds it, 0 onehanded 1 ak47 2 shotgun 3 rifle 4 carbine 5 mp5 6 m249 7 dualpistols 8 c4; the weapons of the
+--                   game have theirs (ANIM_EXT in engine/constants.lua), a weapon that borrows a model is held like it, otherwise `cls` decides
 --   sp              how the spread is worked out: 'pistol' 'rifle' 'shotgun' 'sniper' 'none'
 --   price, team, buy   buy menu price, 0 = T only / 1 = CT only, and the menu page it appears on ('Rifles', 'Handguns'...)
 --   sound           the shot sound      noise   how far bots hear it (default 2000)
