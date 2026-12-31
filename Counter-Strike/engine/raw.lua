@@ -279,6 +279,7 @@ local function names(dir)
     end
     return t
 end
+RAW.names = names                                          -- (engine/raw/source.lua lists folders too)
 -- the file in cstrike, else in valve, whatever its capitals: "maps/de_dust2.bsp" -> its path, or nil. Never leaves those folders.
 -- Other mods with a cstrike or valve folder (an addon pack with its own player models) count for models/player/ only: their files come after the
 -- originals, and a map pack keeps its whole say through RAW.pack
@@ -323,6 +324,12 @@ function RAW.find(file)
             dir = dir .. '/' .. name
         end
         if ok then return dir end
+    end
+    -- a map of Counter-Strike: Source or HL2 (Counter-Strike/hl2/cstrike/maps/de_dust2.bsp) is the song de_dust2_source: engine/raw/source.lua
+    local map, ext = string.match(lower(file), '^maps/([%w_%-]+)_source%.(%a+)$')
+    if map and (ext == 'bsp' or ext == 'nav') and (names(RAW.dir).hl2 or (RAW.pack and names(RAW.pack).hl2)) then
+        local ok, found = pcall(function() return RAW.module('source').map(map, ext) end)
+        if ok then return found end
     end
 end
 function RAW.list(dir)                                      -- { name (lower case) = path } of a folder, of both games; cstrike goes first

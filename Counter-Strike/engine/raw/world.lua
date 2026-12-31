@@ -50,6 +50,7 @@ local function readNav(map)
     local path = RAW.find('maps/' .. map .. '.nav')
     if not path then return {} end
     local d, at = RAW.read(path), 0
+    if #d >= 8 and i32(d, 0) == -17958194 and i32(d, 4) ~= 5 then return RAW.module('source').nav(d) end        -- (Counter-Strike: Source)
     local function int4() at = at + 4 return i32(d, at - 4) end               -- (past the end: an error, and the map goes without bots)
     if int4() ~= -17958194 or int4() ~= 5 then error(path .. ' is not a nav mesh of version 5', 0) end          -- 0xFEEDFACE
     at = 14
@@ -805,6 +806,15 @@ local function letters()                                    -- texture (its firs
     end
     return t
 end
+-- Source: the $surfaceprop of a material -> the letter of the game's materials (what a step sounds like)
+local SURFACE = { metal = 'M', metal_box = 'M', metalpanel = 'M', solidmetal = 'M', chainlink = 'M', canister = 'M', metalgrate = 'G', grate = 'G', metalvent = 'V', duct = 'V',
+    dirt = 'D', gravel = 'D', sand = 'D', grass = 'D', mud = 'D', rock = 'D', wood = 'W', wood_crate = 'W', wood_box = 'W', wood_plank = 'W', wood_solid = 'W', wood_furniture = 'W',
+    tile = 'T', ceiling_tile = 'T', glass = 'Y', glassbottle = 'Y', computer = 'P', snow = 'N', flesh = 'F', slime = 'S', water = 'S' }
+local function surfaceLetter(b, src)
+    if not b.source or not src then return end
+    local ok, prop = pcall(function() local S = RAW.module('source') S.pak(b) local m = S.material(src) return m and m.surfaceprop end)
+    return ok and prop and SURFACE[string.lower(prop)] or nil
+end
 RAW.text[#RAW.text + 1] = { '^maps/([^/]+)/materials%.txt$', has = there, make = function(map)
     local b, list = B.open(map), letters()
     local world = b.models[0]
@@ -813,7 +823,7 @@ RAW.text[#RAW.text + 1] = { '^maps/([^/]+)/materials%.txt$', has = there, make =
         local n = t.name
         if not UNSEEN[n] and sub(n, 1, 1) ~= '!' then
             n = gsub(gsub(n, '^[-+].', ''), '^[{!~ ]', '')
-            local letter = list[sub(n, 1, 12)]
+            local letter = surfaceLetter(b, t.src) or list[sub(n, 1, 12)]
             mats[i] = letter and string.find('MDVGTSWPYFN', letter, 1, true) and letter or nil
         end
     end

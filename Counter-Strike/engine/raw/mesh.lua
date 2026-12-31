@@ -246,10 +246,16 @@ local function sourceTextures(b)                            -- the same two tabl
     local out, byName, list, said = {}, {}, b.textures, {}
     local _, at = wadNames()
     b.tscale = {}
+    local real, Source = 0
+    local haveSource = pcall(function() Source = RAW.module('source') Source.pak(b) end) and Source and Source.present()
     for k = 0, b.n.textures - 1 do
         local t = list[k]
         local found
-        if t.src then
+        local mat = t.src and t.name ~= '!water' and haveSource and Source.material(t.src)
+        if mat then
+            found = { name = (mat.cut and '{' or '') .. t.name, w = mat.w, h = mat.h, rgba = mat.rgba, cut = mat.cut or false, glass = mat.glass, surfaceprop = mat.surfaceprop }
+            real = real + 1
+        elseif t.src then
             local name = similar(t.src)
             local w = name and at[name]
             if w then
@@ -266,9 +272,9 @@ local function sourceTextures(b)                            -- the same two tabl
             if t.src then b.tscale[k] = { w / max(1, t.w), h / max(1, t.h) } end
         end
         byName[out[k].name] = byName[out[k].name] or out[k]
-        if t.src then said[#said + 1] = t.src .. ' -> ' .. (found and found.name or 'a plain checker') end
+        if t.src then said[#said + 1] = t.src .. ' -> ' .. (found and (found.rgba and 'its own picture' or found.name) or 'a plain checker') end
     end
-    debugPrint('original files: Source map ' .. b.name .. ': ' .. #said .. ' materials, stand-ins from the .wad files: ' .. table.concat(said, '; ', 1, min(#said, 12)))
+    debugPrint('original files: Source map ' .. b.name .. ': ' .. #said .. ' materials, ' .. real .. ' of them read from the VTF files, the others stand in from the .wad files: ' .. table.concat(said, '; ', 1, min(#said, 12)))
     return out, byName
 end
 local function textures(b)                                  -- texture number -> its table; the first one of a name
@@ -367,7 +373,7 @@ function Page:slot(t)                                       -- the texture as a 
     if not self.slots[t] then
         self.n = self.n + 1
         self.slots[t] = 't' .. self.n
-        self.c[#self.c + 1] = t.path and { 'indexed', self.slots[t], t.path, t.at, t.w, t.h, t.cut and rgba(t) or t.pal } or { 'pixels', self.slots[t], t.w, t.h, 3, flat(t) }
+        self.c[#self.c + 1] = t.rgba and { 'pixelbytes', self.slots[t], t.w, t.h, 4, t.rgba } or t.path and { 'indexed', self.slots[t], t.path, t.at, t.w, t.h, t.cut and rgba(t) or t.pal } or { 'pixels', self.slots[t], t.w, t.h, 3, flat(t) }
     end
     return self.slots[t]
 end
@@ -558,7 +564,8 @@ local function bake(b, face, density)
     local w, h = bakedSize(face, density)
     local tex, d, out, n = face.tex, b.d, {}, 0
     local px, pal, tw, th, hole = nil, nil, tex.w, tex.h, byte(tex.name) == 123 and 255 or -1
-    if tex.path then px, pal = pixels(tex) else px, pal = string.rep('\0', tw * th), string.rep('\128', 768) end
+    local full = tex.rgba
+    if full then px, pal = '', '' elseif tex.path then px, pal = pixels(tex) else px, pal = string.rep('\0', tw * th), string.rep('\128', 768) end
     local at, lw, lh = face.at, face.lw, face.lh
     for j = 0, h - 1 do
         local t = face.t0 + (j - 0.5) / density
@@ -572,11 +579,20 @@ local function bake(b, face, density)
             local fu, u1 = u % 1, (u0 + 1) % tw
             local r, g, bl, a = 0, 0, 0, 0
             for k = 0, 3 do
-                local c = byte(px, (k < 2 and v0 or v1) * tw + (k % 2 == 0 and u0 or u1) + 1)
+                local o = (k < 2 and v0 or v1) * tw + (k % 2 == 0 and u0 or u1)
+                if full then
+                    local c1, c2, c3, c4 = byte(full, o * 4 + 1, o * 4 + 4)
+                    if c4 > 0 then
+                        local f = (k < 2 and 1 - fv or fv) * (k % 2 == 0 and 1 - fu or fu) * c4 / 255
+                        r, g, bl, a = r + c1 * f, g + c2 * f, bl + c3 * f, a + 255 * f
+                    end
+                else
+                local c = byte(px, o + 1)
                 if c ~= hole then
                     local f = (k < 2 and 1 - fv or fv) * (k % 2 == 0 and 1 - fu or fu)
                     local c1, c2, c3 = byte(pal, c * 3 + 1, c * 3 + 3)
                     r, g, bl, a = r + c1 * f, g + c2 * f, bl + c3 * f, a + 255 * f
+                end
                 end
             end
             if at then
@@ -679,8 +695,8 @@ local function build(map)
             face.door, face.model, face.out = door, model, out
             if buttons[model] then face.button = { ox + models[model][1], oy - models[model][5], models[model][3] } end
             face.move = moving(face, byName, conveyors[model], face.button)
-            face.alpha = additive[model] or trans[model] or water[model] or 255
-            face.kind = additive[model] and 4 or trans[model] and 3 or 0
+            face.alpha = additive[model] or trans[model] or water[model] or tex.glass and 140 or 255
+            face.kind = additive[model] and 4 or (trans[model] or tex.glass) and 3 or 0
             face.baked = tex.cut and face.kind == 4
             face.lit = face.at and not face.baked and not (face.move and face.move[4] <= 0)
             faces[#faces + 1] = face
@@ -1012,11 +1028,16 @@ local function skyFile(name)                                -- skybox/<name>: "d
     local sky, suffix = sub(name, 1, -3), sub(name, -2)
     return RAW.find('gfx/env/' .. name .. '.tga') or RAW.find('gfx/env/' .. sky .. '_' .. suffix .. '.tga')
 end
+local function sourceSky(name)                              -- a side of a Source sky box (materials/skybox/sky_<name>.vtf), if there is the hl2 folder
+    if not RAW.on then return end
+    local ok, tex = pcall(function() local S = RAW.module('source') return S.present() and S.sky(name) end)
+    return ok and tex or nil
+end
 local function skyOf(map)
     local world = B.open(map).entities[1] or {}
     for _, sky in ipairs({ (string.gsub(lower(world.skyname or ''), '[^a-z0-9_%-]', '')), 'desert' }) do
         local ok = sky ~= ''
-        for _, s in ipairs(SIDES) do ok = ok and skyFile(sky .. s) end
+        for _, s in ipairs(SIDES) do ok = ok and (skyFile(sky .. s) or sourceSky(sky .. s)) end
         if ok then return sky end
     end
 end
@@ -1025,7 +1046,11 @@ RAW.text[#RAW.text + 1] = { '^maps/([^/]+)/sky%.txt$', has = function(map) retur
     local across = math.sqrt((m[4] - m[1]) ^ 2 + (m[5] - m[2]) ^ 2 + (m[6] - m[3]) ^ 2)
     return skyOf(map) .. ' ' .. max(4096, ceil(across * 1.05 / 256) * 256) .. '\n'
 end }
-RAW.image[#RAW.image + 1] = { '^skybox/([^/]+)$', has = skyFile, make = function(name)
+RAW.image[#RAW.image + 1] = { '^skybox/([^/]+)$', has = function(name) return skyFile(name) or sourceSky(name) end, make = function(name)
+    if not skyFile(name) then
+        local t = sourceSky(name)
+        return RAW.picture('skybox/' .. name, t.w, t.h, { { 'pixelbytes', 'a', t.w, t.h, 4, t.rgba }, { 'copy', 'a', 0, 0 } })
+    end
     local d = RAW.read(skyFile(name))
     local kind, w, h, size, flags = byte(d, 3), RAW.u16(d, 12), RAW.u16(d, 14), (byte(d, 17) or 0) / 8, byte(d, 18)
     if (kind ~= 2 and kind ~= 10) or (size ~= 3 and size ~= 4) or w < 1 or h < 1 or w > 2048 or h > 2048 then error('a .tga of a kind that is not read', 0) end

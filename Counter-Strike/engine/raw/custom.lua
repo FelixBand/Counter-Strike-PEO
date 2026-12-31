@@ -31,6 +31,19 @@ for i, name in ipairs(names) do
     end
     songs[i] = '["' .. name .. '", "cstrike", [200, 170, 110]]'
 end
+-- the maps of Counter-Strike: Source and Half-Life 2 (Counter-Strike/hl2/cstrike/maps, Counter-Strike/hl2/hl2/maps): the song is <map>_source, so that de_dust2 of 1.6 and de_dust2 of Source live next to each other
+local ok, found = pcall(function() local S = RAW.module('source') return S.present() and S.maps() or {} end)
+if ok then
+    local sources = {}
+    for _, m in ipairs(found) do
+        local name = string.lower(m.name) .. '_source'
+        if not sources[name] then
+            sources[name] = true
+            if not checkFileExists('data/' .. name .. '/' .. name .. '.json') then save('data/' .. name, name .. '.json', (string.gsub(chart, 'de_dust2', name))) end
+            songs[#songs + 1] = '["' .. name .. '", "cstrike", [100, 150, 210]]'
+        end
+    end
+else debugPrint('original files: the hl2 folder: ' .. tostring(found)) end
 local old = checkFileExists(WEEK) and getTextFromFile(WEEK)
 local week = '{"storyName": "Counter-Strike maps", "weekName": "cstrike-maps", "hideStoryMode": true, "hideFreeplay": false, "weekBackground": "black", '
     .. '"startUnlocked": true, "weekCharacters": ["", "", ""], "difficulties": "Normal", "songs": [' .. table.concat(songs, ', ') .. ']}'

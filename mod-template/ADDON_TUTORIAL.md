@@ -1,16 +1,38 @@
-# Playing your own maps, and making addons
+# Playing your own maps, and sharing them
 
-The game reads the original maps as they are (Counter-Strike 1.6 / Half-Life 1, and Source). There is nothing to convert.
+The game reads the maps of Counter-Strike 1.6 as they are. There is nothing to convert.
 
-> **The easy way:** run **Port Studio** (`dev-tools/studio.py`, or the built app) and press **Create addon...**. It finds Psych Online's
-> `mods` folder by itself, makes the addon there with everything below already set up, and adds your maps for you (**Maps** tab).
-> The rest of this page is what it does, for when you want to do it by hand.
+> **Supported maps:** GoldSrc maps, the kind Counter-Strike 1.6 and Half-Life 1 use (BSP version 30), and Counter-Strike: Source / HL2 maps
+> (VBSP version 19 to 21). See "Counter-Strike: Source and Half-Life 2 maps" below.
 
-> **Supported maps:** GoldSrc maps, the kind Counter-Strike 1.6 and Half-Life 1 use (BSP version 30), and, as a first step,
-> Counter-Strike: Source / HL2 maps (VBSP version 19 to 21; put the `.bsp` in `cstrike/maps/` like any other). A Source map is drawn and
-> collides, but its materials (VTF/VMT, VPK) are not read yet: every material gets a texture from the `.wad` files that looks like it
-> (brick, concrete, metal, sand, wood...), and its lightmaps are resampled to a coarser grid. Not read yet: displacements (terrain is left out),
-> static props, ladders, Source `.nav` files and compressed console maps. Maps from CS:GO and newer (version 21 with different lumps) are not tested.
+## Counter-Strike: Source and Half-Life 2 maps
+
+Put the folder of Half-Life 2 (or just its files) in `Counter-Strike/hl2/`, and the `cstrike` folder of Counter-Strike: Source inside it:
+
+```
+Counter-Strike/hl2/                    materials/ models/ maps/ ... (loose), hl2_textures_dir.vpk, hl2_misc_dir.vpk ...
+Counter-Strike/hl2/cstrike/            maps/de_dust2.bsp, maps/de_dust2.nav, cstrike_pak_dir.vpk, materials/ ...
+Counter-Strike/hl2/hl2/                (also read, if you have the folder of HL2 itself there)
+```
+
+The game still needs the `cstrike` or `valve` folder of the 1.6 / Half-Life it is made for next to it. Every map in a `maps` folder of these shows up in
+Freeplay as `<name>_source` (so `de_dust2_source` is the one of Counter-Strike: Source, `de_dust2` stays the one of 1.6). What is read:
+
+- **Materials:** the `.vmt` and `.vtf` of the map's own pakfile (every Source map carries the materials it brought), then the loose files of the folders, then the
+  VPK archives (version 1 and 2). `patch` materials are followed. DXT1, DXT3, DXT5 and the plain formats; the biggest mip of at most 128 x 128 is used
+  (`S.TEXMAX` in `engine/raw/source.lua`). A material that is nowhere gets a texture from the `.wad` files that looks like it (brick, concrete, metal, sand...).
+  Alpha-tested materials (fences, grates) have holes, translucent ones (glass) are see-through. Water keeps the `.wad` water.
+- **Sky:** `materials/skybox/<skyname>` six sides, else the engine's own.
+- **Displacements** (terrain): drawn, as a grid of faces (every second point of a big one), with the light of their corners. The collision of the terrain is the flat brush
+  it was made from: it is where the displacement started, not where it ended up.
+- **Step sounds:** by `$surfaceprop` of the material (metal, dirt, wood, tile, glass...).
+- **Bots:** with the `.nav` of Counter-Strike: Source (versions 6 to 16) beside the map. A Source map without one has no bots, like any map.
+- **Entities:** the spawns, buy zones, bomb targets, hostages, doors, buttons and breakables of Source map to the ones of 1.6 (`func_brush` is a wall, or only seen if it is
+  "never solid", `func_breakable_surf` a breakable).
+
+Not read: static props and `prop_*` models, ladders (`func_ladder` brushes need a nav mesh to be climbed), decals, the lights of the entities, the HDR lightmaps, compressed
+maps of consoles. Maps from CS:GO and newer (version 21 with different lumps) are not tested. `python3 dev-tools/make_source_test_files.py` makes a small test folder of
+your own (a VPK, VTF files, a map with a pakfile, a `.nav`) if you want to see where it goes without the files of the real game.
 
 ## Just for you
 
@@ -20,26 +42,25 @@ The game reads the original maps as they are (Counter-Strike 1.6 / Half-Life 1, 
 
 Use lowercase letters, digits and `_` in the name of the map: no spaces, no dots.
 
-## Sharing it: an addon
+## Sharing it: a map pack
 
-An **addon** is a small Psych Online mod that adds to the Counter-Strike mod: maps (GoldSrc or Source), models, sounds, scripts,
-anything you make. When someone in an online room picks a map or model of one, everybody who
-doesn't have the addon yet gets Psych Online's normal "Do you want to download this mod?" prompt. Everyone still needs the
-**Counter-Strike** mod itself. The addon can offer to download it for them: see *Installing Counter-Strike for you* below.
+A **map pack** is a small Psych Online mod that carries one or more maps. When someone in an online room picks one of them, everybody who
+doesn't have the pack yet gets Psych Online's normal "Do you want to download this mod?" prompt. Everyone still needs the
+**Counter-Strike** mod itself. The pack can offer to download it for them: see *Installing Counter-Strike for you* below.
 
-This folder is an empty one. To make it yours (Port Studio's **Create addon...** does this for you):
+This folder is an empty one. To make it yours:
 
-1. **Copy the folder** `mod-template` and give the copy the name of your addon, for example `MyAddon`. Short, no spaces, no dots.
+1. **Copy the folder** `mod-template` and give the copy the name of your pack, for example `MyMapPack`. Short, no spaces, no dots.
 2. **Put your map in it**, in the same places as in the game: `cstrike/maps/my_map.bsp`, `cstrike/maps/my_map.nav` and
    `cstrike/my_textures.wad`. Only add files that the Counter-Strike mod doesn't have.
 3. **Give everything the name of the map** (here `my_map`; not the name of a map that the Counter-Strike mod already has):
    - the folder `data/my_map/`,
    - the file `data/my_map/my_map.json` in it, and `"song": "my_map"` inside that file,
    - the entry in `weeks/srcmod.json`. You may rename that file. One more map = one more entry there and one more `data/<map>/` folder.
-4. Write the name and a description of your addon in `pack.json`.
+4. Write the name and a description of your pack in `pack.json`.
 
 ```
-MyAddon/
+MyMapPack/
   pack.json                       the mod's name; "runsGlobally": true
   mod_url.txt                     the download link (see below)
   lumod/*.lua                     offers to download the Counter-Strike mod when it is missing; SkinsState.lua is the character-model menu (see below)
@@ -89,19 +110,19 @@ Walls in one flat colour mean that a `.wad` file is missing.
 
 ### Share it so that other players get it automatically
 
-1. **Zip the addon.** Zip the folder itself, so that the zip has the folder at its top (`MyAddon/pack.json`, ...). Name the zip exactly
-   like the folder: **`MyAddon.zip`**. Psych Online takes the folder name from the zip, and it has to match the name on the host's
+1. **Zip the pack.** Zip the folder itself, so that the zip has the folder at its top (`MyMapPack/pack.json`, ...). Name the zip exactly
+   like the folder: **`MyMapPack.zip`**. Psych Online takes the folder name from the zip, and it has to match the name on the host's
    computer. Don't put the folder inside another `mods/` folder in the zip: Psych Online skips anything under `mods/`.
 2. **Upload it** somewhere with a direct download: a GitHub release, GameBanana, or a Google Drive / MediaFire *file* link. Drive
    *folder* links don't work.
-3. **Put the link in `mod_url.txt`** in your addon: one line with the URL, nothing else. Then zip and upload again. The link in the
+3. **Put the link in `mod_url.txt`** in your pack: one line with the URL, nothing else. Then zip and upload again. The link in the
    **host's** `mod_url.txt` is the one everybody is sent to.
 
-When a host picks one of your maps, players who don't have the addon see the download prompt. (With Psych Online's "disable auto
+When a host picks one of your maps, players who don't have the pack see the download prompt. (With Psych Online's "disable auto
 downloads" switched on they use the room's "Download/Verify" button.)
 
-**Updating an addon:** upload the new zip. Psych Online replaces the whole folder of a mod when it downloads it again, so make your changes
-in your own copy, not in the installed one. To make everybody update, run `python dev-tools/bump_version.py path/to/MyAddon`: it adds
+**Updating a pack:** upload the new zip. Psych Online replaces the whole folder of a mod when it downloads it again, so make your changes
+in your own copy, not in the installed one. To make everybody update, run `python dev-tools/bump_version.py path/to/MyMapPack`: it adds
 one to the `"GoldSrcVersion"` in the charts, and players whose charts differ from the host's are offered the new version.
 
 ## Good to know
@@ -116,9 +137,9 @@ one to the `"GoldSrcVersion"` in the charts, and players whose charts differ fro
   spawn points or a buy zone of Counter-Strike = team elimination, anything else = **sandbox**: no rounds, no score, you respawn a moment
   after you die, and buying is free everywhere. You can switch while playing with `/gamemode sandbox` or `/gamemode counter-strike` (the
   host, in an online room).
-- **Trust:** an addon contains one script for each map, `data/<map>/load-cs.lua`, and it is always the same file as the one here. An addon
+- **Trust:** a pack contains one script for each map, `data/<map>/load-cs.lua`, and it is always the same file as the one here. A pack
   with other `.lua` or `.hx` files, or a different loader, does something extra: only download those from people you trust.
-- **An addon is global** (`"runsGlobally": true`): that is how the game finds its files. Anything else you put in it (menu pictures,
+- **A pack is global** (`"runsGlobally": true`): that is how the game finds its files. Anything else you put in it (menu pictures,
   sounds, characters) is visible to every other mod too.
 - **Freeplay icon:** put `icon-<name>.png` in `images/icons/` and write `<name>` in the entry of the week file.
 
@@ -131,7 +152,7 @@ one to the `"GoldSrcVersion"` in the charts, and players whose charts differ fro
 
 The three files are the same: when no installed mod is called `Counter-Strike`, Psych Online's normal *"Do you want to download this
 mod?"* window opens with the link of the Counter-Strike mod, once per session. Yes installs it like any other mod; no leaves things as they are.
-Addons made in the Studio get the folder by themselves. Copy a file to another state's name (`FindRoomState.lua`, `OnlineState.lua`...) to ask there too.
+Packs made in the Studio get the folder by themselves. Copy a file to another state's name (`FindRoomState.lua`, `OnlineState.lua`...) to ask there too.
 It needs a Psych Online that has lumod; in one without it the files do nothing.
 
 
@@ -145,26 +166,26 @@ It does nothing unless the Counter-Strike mod is installed. The same choice is m
 
 The list is built from the files, so adding a model is only adding files:
 
-1. Put the model in your addon as `cstrike/models/player/<name>/<name>.mdl` (the same place as in the real game; it needs the same animations as the
+1. Put the model in your pack as `cstrike/models/player/<name>/<name>.mdl` (the same place as in the real game; it needs the same animations as the
    original `leet.mdl`). The name may only use letters, digits, `_` and `-`.
 2. Optional: next to it, `<name>.txt` with two lines, `team T` (or `CT`, or `any`) and `title My Fancy Model`.
-3. Or, without a file next to it, list it in your addon's `data/models.txt`, one per line: `name|T|Title` (side is `T`, `CT` or `ANY`).
+3. Or, without a file next to it, list it in your pack's `data/models.txt`, one per line: `name|T|Title` (side is `T`, `CT` or `ANY`).
 
 Counter-Strike scans every installed mod's `cstrike` and `valve` folders at the start of a match and writes what it found to its own
-`data/models_found.txt`; the menu reads `data/models.txt` and `data/models_found.txt` of all mods. So a model shows up in the menu after one match with the addon installed.
+`data/models_found.txt`; the menu reads `data/models.txt` and `data/models_found.txt` of all mods. So a model shows up in the menu after one match with the pack installed.
 
 ### Sharing a model with the lobby
 
-Wearing a model of an **addon** in the menu also makes it your Psych Online **skin**, the way a real skin works: everybody in the room is told, and
-players who do not have the addon are asked (or, with that option on in their settings, download it by themselves) from the addon's `mod_url.txt`.
-So put the download link of your addon in `mod_url.txt` (the Studio's "Download link" box does).
+Wearing a model of a **pack** in the menu also makes it your Psych Online **skin**, the way a real skin works: everybody in the room is told, and
+players who do not have the pack are asked (or, with that option on in their settings, download it by themselves) from the pack's `mod_url.txt`.
+So put the download link of your pack in `mod_url.txt` (the Studio's "Download link" box does).
 
-- The skin is a stand-in character, `characters/cs_<model>.json` in your addon: a plain Boyfriend, which is what the lobby shows. The menu writes it
-  the first time you wear the model, and the Studio adds the missing ones when it zips an addon. It must be in the zip: without it the others
-  would download the addon and still see no skin.
-- Your real skin is kept and comes back when you wear a model of the Counter-Strike mod itself (nothing of an addon is worn on either side).
+- The skin is a stand-in character, `characters/cs_<model>.json` in your pack: a plain Boyfriend, which is what the lobby shows. The menu writes it
+  the first time you wear the model, and the Studio adds the missing ones when it zips a pack. It must be in the zip: without it the others
+  would download the pack and still see no skin.
+- Your real skin is kept and comes back when you wear a model of the Counter-Strike mod itself (nothing of a pack is worn on either side).
 - Models of the Counter-Strike mod and Half-Life's do not touch your skin: everybody has those files.
-- The model in the game itself is still sent in the match (`MD|`), so it also works for those who joined before they had the addon.
+- The model in the game itself is still sent in the match (`MD|`), so it also works for those who joined before they had the pack.
 
 ### The preview next to the list
 
@@ -173,4 +194,4 @@ that has none yet (out of the `.mdl` itself: its triangles in the idle pose, wit
 `images/modelstill/<name>.png` in the Counter-Strike folder. So a modded character is previewed too, from the first match after you install it.
 Delete a picture there to have it drawn again (after changing a model, for example). Until the first match the list has no previews yet.
 Half-Life's own player models (`valve/models/player`: Gordon, Barney, the scientist...) are listed too; the game moves them with their own animations
-(no reload of their own: the aiming pose stands in for it). Models of an addon should have the animations of `leet.mdl` or those of Half-Life's.
+(no reload of their own: the aiming pose stands in for it). Models of a pack should have the animations of `leet.mdl` or those of Half-Life's.

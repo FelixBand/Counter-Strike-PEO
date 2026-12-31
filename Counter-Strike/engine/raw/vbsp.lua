@@ -164,6 +164,97 @@ local function toByte(r, g, bl, e)
     end
     return out[1], out[2], out[3]
 end
+-- A displacement (lump 26) is a face of four corners with a grid of (2^power + 1)^2 points: a point is where the flat face has it, moved by dist along a direction (lump 33).
+-- Here every four neighbours of the grid are a face of their own (a grid of power 4 is taken every second point: 8 x 8 faces), with new vertices and edges after the
+-- ones of the file. The light is one colour for every one of them (the luxels at the corners, averaged); the collision stays the flat brush of the displacement.
+local function dispFaces(b, d, o, info, index, light, flag)
+    local dd, dv = lump(b, 26), lump(b, 33)
+    local at = index * 176
+    if at + 176 > #dd or i16(d, o + 8) ~= 4 then return end
+    local sp = { f32(dd, at), f32(dd, at + 4), f32(dd, at + 8) }
+    local vstart, power = i32(dd, at + 12), i32(dd, at + 20)
+    if power < 2 or power > 4 then return end
+    local size = 2 ^ power + 1
+    if vstart < 0 or (vstart + size * size) * 20 > #dv then return end
+    local surf, edges, verts = b.surfedges, b.edges, b.verts
+    local c = {}
+    for q = 0, 3 do
+        local e = surf[i32(d, o + 4) + q]
+        c[q + 1] = verts[e >= 0 and edges[e][1] or edges[-e][2]]
+    end
+    local best, bestD = 1, 1e30
+    for q = 1, 4 do
+        local dist = (c[q][1] - sp[1]) ^ 2 + (c[q][2] - sp[2]) ^ 2 + (c[q][3] - sp[3]) ^ 2
+        if dist < bestD then best, bestD = q, dist end
+    end
+    c = { c[best], c[best % 4 + 1], c[(best + 1) % 4 + 1], c[(best + 2) % 4 + 1] }
+    local step = power == 4 and 2 or 1
+    local g = (size - 1) / step + 1
+    local first = { verts = b.n.verts, edges = b.n.edges, surf = b.n.surfedges }
+    local id = {}
+    local nv, ne, ns = b.n.verts, b.n.edges, b.n.surfedges
+    local function grid(x, y)                               -- the point of the grid x, y (0 to size - 1): its row in the verts
+        local key = y * size + x
+        if id[key] then return id[key] end
+        local l, r, fy = c[1], c[4], y / (size - 1)
+        local ax, ay, az = c[1][1] + (c[2][1] - c[1][1]) * fy, c[1][2] + (c[2][2] - c[1][2]) * fy, c[1][3] + (c[2][3] - c[1][3]) * fy
+        local bx, by, bz = c[4][1] + (c[3][1] - c[4][1]) * fy, c[4][2] + (c[3][2] - c[4][2]) * fy, c[4][3] + (c[3][3] - c[4][3]) * fy
+        local fx = x / (size - 1)
+        local p = (vstart + key) * 20
+        local dx, dy, dz, dist = f32(dv, p), f32(dv, p + 4), f32(dv, p + 8), f32(dv, p + 12)
+        verts[nv] = { ax + (bx - ax) * fx + dx * dist, ay + (by - ay) * fx + dy * dist, az + (bz - az) * fx + dz * dist }
+        id[key] = nv
+        nv = nv + 1
+        return id[key]
+    end
+    local W, H = i32(d, o + 36), i32(d, o + 40)
+    local base = flag and i32(d, o + 20) or -1
+    local function luxel(x, y)                              -- the light at a point of the grid: r g b as a GoldSrc lightmap byte
+        if base < 0 or W + 1 ~= size or H + 1 ~= size then return end
+        local p = base + (y * size + x) * 4
+        if p + 4 > #light then return end
+        local cr, cg, cb, ce = byte(light, p + 1, p + 4)
+        if ce > 127 then ce = ce - 256 end
+        return toByte(cr, cg, cb, ce)
+    end
+    local out = {}
+    local style = u8(d, o + 16)
+    for gy = 0, g - 2 do
+        for gx = 0, g - 2 do
+            local x0, y0, x1, y1 = gx * step, gy * step, (gx + 1) * step, (gy + 1) * step
+            local ring = { grid(x0, y0), grid(x0, y1), grid(x1, y1), grid(x1, y0) }
+            local firstSurf = ns
+            for q = 1, 4 do
+                edges[ne] = { ring[q], ring[q % 4 + 1] }
+                surf[ns] = ne
+                ne, ns = ne + 1, ns + 1
+            end
+            local f = { u16(d, o), u8(d, o + 2), firstSurf, 4, i16(d, o + 10), 255, 255, 255, 255, -1 }
+            local rr, gg, bb, n = 0, 0, 0, 0
+            for _, pt in ipairs({ { x0, y0 }, { x0, y1 }, { x1, y1 }, { x1, y0 } }) do
+                local r, g2, b2 = luxel(pt[1], pt[2])
+                if r then rr, gg, bb, n = rr + r, gg + g2, bb + b2, n + 1 end
+            end
+            local q = { f = f }
+            if n > 0 then
+                f[6] = style
+                local sMin, tMin = 1e30, 1e30
+                for _, v in ipairs(ring) do
+                    local pos = verts[v]
+                    sMin = min(sMin, pos[1] * info[1] + pos[2] * info[2] + pos[3] * info[3] + info[4])
+                    tMin = min(tMin, pos[1] * info[5] + pos[2] * info[6] + pos[3] * info[7] + info[8])
+                end
+                local cr, cg, cb = char(floor(rr / n + 0.5), floor(gg / n + 0.5), floor(bb / n + 0.5))
+                q.chunk = string.rep(cr .. cg .. cb, 4)
+                q.lx, q.ly = floor(sMin / 16), floor(tMin / 16)
+            end
+            out[#out + 1] = q
+        end
+    end
+    b.n.verts, b.n.edges, b.n.surfedges = nv, ne, ns
+    return out
+end
+local function lit0(d, o) return i32(d, o + 20) >= 0 and u8(d, o + 16) ~= 255 end
 function vparts.faces(b)
     local ti = b.texinfo
     local light = lump(b, 8)
@@ -177,7 +268,24 @@ function vparts.faces(b)
         local o = k * 56
         local info = ti[i16(d, o + 10)]
         local nedges, disp = i16(d, o + 8), i16(d, o + 12)
-        if info and disp < 0 and nedges >= 3 and nedges <= 256 then
+        if info and disp >= 0 then
+            local texture = b.vtex[info[9]]
+            local ok, quads = false, nil
+            if texture and texture.src then ok, quads = pcall(dispFaces, b, d, o, info, disp, light, lit0(d, o) and #light > 0) end
+            if ok and quads then
+                keep[k] = cnt
+                for _, q in ipairs(quads) do
+                    local f = q.f
+                    if q.chunk then
+                        f[10], f[11], f[12], f[13], f[14], f[15], f[16] = at, 16, 16, q.lx, q.ly, 2, 2
+                        chunks[#chunks + 1] = q.chunk
+                        at = at + #q.chunk
+                    end
+                    out[cnt] = f
+                    cnt = cnt + 1
+                end
+            elseif not ok then debugPrint('original files: displacement ' .. disp .. ': ' .. tostring(quads)) end
+        elseif info and disp < 0 and nedges >= 3 and nedges <= 256 then
             local f = { u16(d, o), u8(d, o + 2), i32(d, o + 4), nedges, i16(d, o + 10), u8(d, o + 16), u8(d, o + 17), u8(d, o + 18), u8(d, o + 19), -1 }
             keep[k] = cnt
             out[cnt] = f
@@ -260,11 +368,12 @@ end
 function vparts.d(b) local _ = b.faces return b.sourceD end
 
 -- ===== the entities =========================================================================================================
-local MAPPED = { func_brush = 'func_wall', func_simpleladder = 'func_ladder' }
+local MAPPED = { func_brush = 'func_wall', func_simpleladder = 'func_ladder', func_breakable_surf = 'func_breakable' }
 local function normalise(b, list)
     for _, e in ipairs(list) do
         local c = e.classname
-        if MAPPED[c] then e.classname = MAPPED[c] c = e.classname end
+        if c == 'func_brush' and e.solidity == '1' then e.classname = 'func_illusionary' c = e.classname       -- (never solid: only to be seen)
+        elseif MAPPED[c] then e.classname = MAPPED[c] c = e.classname end
         if e.movedir and not e.angle then                   -- the way a door goes: pitch yaw (-90: up)
             local p, y = string.match(e.movedir, '(%S+)%s+(%S+)')
             p, y = tonumber(p) or 0, tonumber(y) or 0
@@ -366,4 +475,5 @@ function M.open(path, name, shared)
         return nil
     end })
 end
+M.lump = lump
 return M
