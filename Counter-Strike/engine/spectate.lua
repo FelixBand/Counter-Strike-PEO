@@ -1,6 +1,6 @@
 -- spectator cameras (dlls/observer.cpp, the client's view of a dead player): your own death, the six cameras of the original and the
 -- security cameras of a map. Everything ends in V.cam: where the view is when it is not somebody's eye (nil = it is).
--- mp_forcecamera (host): 0 = watch anybody and fly free (off by default: type /mp_forcecamera 0), 1 = only your team (the default), 2 = only your team and only through their eyes
+-- mp_forcecamera (host): 0 = watch anybody and fly free (off by default: type /mp_forcecamera 0), 1 = only your team while it has survivors (the default), 2 = only your team in first person while it has survivors
 local atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI = atan2, sqrt, cos, sin, tan, atan, floor, ceil, max, min, abs, PI
 
 cvar('cl_rollangle', 0, { min = 0, max = 10, float = true, own = true, help = 'degrees the view leans while strafing' })
@@ -17,11 +17,23 @@ local cam = { duck = false, speed = 0, alive = true }       -- the one camera (i
 
 local function force() return RP.replay and 0 or CV.mp_forcecamera or 0 end
 
+local function ownTeamDead()
+    if noTeams() or not me then return true end
+    for _, s in ipairs(order or {}) do
+        if s.team == me.team and s.alive then return false end
+    end
+    return true
+end
+
 function SPEC.may(s)                                        -- may the dead watch this player?
-    return force() == 0 or noTeams() or s.team == me.team
+    return force() == 0 or noTeams() or s.team == me.team or ownTeamDead()
 end
 
 local function allowed(mode)
+    local target = V.specTarget
+    if target and target.team ~= me.team and ownTeamDead() then
+        return true
+    end
     return force() == 0 and (mode < MAP or V.radar) or force() == 1 and (mode <= CHASE or mode == EYE) or mode == EYE
 end
 
@@ -200,10 +212,16 @@ end
 function SPEC.title() return NAME[SPEC.mode()] end
 local CLICK = 'LEFT / RIGHT CLICK: PLAYER   SPACE: CAMERA'
 local KEYS = { CLICK, CLICK, 'WASD: FLY   CLICK: PLAYER   SPACE: CAMERA', CLICK, 'WASD   WHEEL: ZOOM   CLICK: PLAYER   SPACE: CAMERA', 'WHEEL: ZOOM   CLICK: PLAYER   SPACE: CAMERA' }
-function SPEC.keys() return force() == 2 and 'LEFT / RIGHT CLICK, WHEEL: OTHER PLAYER' or KEYS[SPEC.mode()] end
+function SPEC.keys()
+    local target = V.specTarget
+    if force() == 2 and not (target and target.team ~= me.team and ownTeamDead()) then
+        return 'LEFT / RIGHT CLICK, WHEEL: OTHER PLAYER'
+    end
+    return KEYS[SPEC.mode()]
+end
 
 GM.on('help', function(say)
-    say('SPECTATING: SPACE next camera  /spec_mode 1-6  left / right click: other player  /mp_forcecamera 0-2 (host; 0 lets you watch the other team and fly free, the default 1 does not)     VIEW: /cl_rollangle 0-10', 145)
+    say('SPECTATING: SPACE next camera  /spec_mode 1-6  left / right click: other player  /mp_forcecamera 0-2 (host; 0 lets you watch anybody, 1/2 also let you watch opponents after your whole team is dead)     VIEW: /cl_rollangle 0-10', 145)
 end, true)
 
 -- ===== what a guest does not know about the host's bots: rounds left and how far they look up or down =====

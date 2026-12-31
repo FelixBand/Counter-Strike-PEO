@@ -7,7 +7,7 @@ cvar('mp_autokick', 1, { help = '1: a guest who kills three teammates leaves the
 cvar('mp_autoteambalance', 1, { help = '1: bots change sides when the teams are uneven', changed = function() if TR then TR.uneven = false end end })
 cvar('mp_limitteams', 0, { max = 20, help = '/bot_add <team> stops at this many more than the other team (0 = no limit, the original has 2)' })
 cvar('mp_hostagepenalty', 13, { max = 99, help = 'a guest who kills this many hostages leaves the room (0 = never)' })
-cvar('mp_forcecamera', 1, { max = 2, help = 'dead players watch: 0 anybody and the free cameras (turn it on), 1 their team (default), 2 their team in first person' })
+cvar('mp_forcecamera', 1, { max = 2, help = 'dead players watch: 0 anybody and free cameras, 1 their team until it is fully dead (default), 2 their team in first person until it is fully dead' })
 
 TR = { rounds = 0, warned = false, uneven = false, kits = false }
 local TEAM_BULLET, TK_LIMIT = 0.35, 3
