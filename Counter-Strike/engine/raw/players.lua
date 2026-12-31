@@ -446,8 +446,9 @@ local function inverse(a)                                   -- of a matrix that 
     for i = 0, 8, 4 do r[i + 4] = -(r[i + 1] * a[4] + r[i + 2] * a[8] + r[i + 3] * a[12]) end
     return r
 end
-local function shield()
-    local ct, m, g = body('ct'), open('player'), open('shield/p_shield_usp')
+local function shield(base)                                  -- base: the body it is the upper half of: 'ct', or the class of the `model` command (m_gign...)
+    base = base or 'ct'
+    local ct, m, g = body(base), open(TEAMS[base][1]), open('shield/p_shield_usp')
     local list, hangs, low = {}, bone(g, 'shield'), ct.low
     local b = { keys = {}, pelvis = ct.pelvis, pelvisZ = ct.pelvisZ, hand = ct.hand, left = bone(m, 'Bip01 L Hand'), shield = #m.bones, groups = { upper = empty() },
         model = m, low = low }
@@ -468,7 +469,7 @@ local function shield()
     add(b.groups.upper, list, g, r, function(x, y, z) return v2[x] == hangs and v2[y] == hangs and v2[z] == hangs end, b.shield)
     b.groups.upper.bones = bonesOf(m, b.groups.upper, b.pelvis, b.hand, b.left)
     b.handBones = chain(m, { [b.pelvis] = true, [b.hand] = true })
-    return finish('ct_shield', b, list, {}, 512)
+    return finish(base .. '_shield', b, list, {}, 512)
 end
 
 -- ===== the right hand in every upper body: a turn and a place, for the weapon in it =================================================
@@ -574,7 +575,11 @@ end
 for key, cfg in pairs(TEAMS) do offer({ cfg[1] }, TEXT:format(key), key, function() return player(key) end) end
 for key, file in pairs(THINGS) do offer({ file }, TEXT:format(key), key, function() return thing(key) end) end
 for _, key in ipairs({ 'h0', 'h1' }) do offer({ 'hostage' }, TEXT:format(key), key, function() return hostage(key) end) end
-offer({ 'player', 'shield/p_shield_usp' }, TEXT:format('ct_shield'), 'ct_shield', shield)
+for key, cfg in pairs(TEAMS) do                             -- the one of a CT, and of every class a CT can wear (the skin of the legs and the upper body must be one)
+    if key == 'ct' or string.sub(key, 1, 2) == 'm_' then
+        offer({ cfg[1], 'shield/p_shield_usp' }, TEXT:format(key .. '_shield'), key .. '_shield', function() return shield(key) end)
+    end
+end
 for key, file in pairs({ t = 'guerilla', ct = 'player', shield = 'shield/p_shield_usp' }) do
     offer({ file }, 'models/weapons3d/hands_' .. key .. '.txt', nil, function() return handText(key) end)
 end

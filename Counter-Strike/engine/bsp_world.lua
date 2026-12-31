@@ -2801,6 +2801,10 @@ function W.createView()
             } catch (e:Dynamic) { return 'error: ' + Std.string(e); }
         });
         // the hands of the shield poses (model slot 9), one row for all of them
+        createCallback('w3ShieldOf', function(team:Int, slot:Int) {         // the body of a class with the shield is in this slot
+            if (W3.shieldOf == null) W3.shieldOf = new IntMap();
+            W3.shieldOf.set(team, slot);
+        });
         createCallback('w3ShieldHands', function(text:String) {
             if (W3.hands == null) W3.hands = new IntMap();
             W3.hands.set(2, parseHands(text));
@@ -2823,20 +2827,16 @@ function W.createView()
                     var m = new Mesh(geoAt(team, 0), md.mat);
                     m.bounds = new NullBounds(true);
                     W3.view.scene.addChild(m);
-                    b.parts.push({ m: m, pose: 0, pitchIndex: -1 });
+                    b.parts.push({ m: m, pose: 0, pitchIndex: -1, slot: team });
                 }
                 W3.bodies.set(id, b);
             }
             var tB = prof ? T.stamp() : 0.0;
             var poses = [legs, torso];
             var yaws = [yawLeg, yawTorso];
-            var shielded = torso >= 1000;                         // an upper body with the shield: pose torso - 1000 of slot 9, pitch included
-            if (b.shielded != shielded) {
-                b.shielded = shielded;
-                var shieldModel = W3.models.get(shielded ? 9 : team);
-                b.parts[1].m.material = shieldModel == null ? null : shieldModel.mat;
-                b.parts[1].pose = -1;
-            }
+            var shieldSlot = (W3.shieldOf != null && W3.shieldOf.exists(team)) ? W3.shieldOf.get(team) : 9;        // (a class of the `model` command has its own, in a slot of its own)
+            var shielded = torso >= 1000 && W3.models.get(shieldSlot) != null;      // an upper body with the shield: pose torso - 1000 of its slot, pitch included
+            b.shielded = shielded;
             for (k in 0...2) {
                 var part = b.parts[k];
                 if (poses[k] < 0) { part.m.visible = false; continue; }
@@ -2844,7 +2844,7 @@ function W.createView()
                 var no = poses[k];                                // the pose in the file: only the one that is shown gets built
                 var pitchIndex = -1;
                 var slot = team;
-                if (k == 1 && shielded) { slot = 9; no -= 1000; }
+                if (k == 1 && shielded) { slot = shieldSlot; no -= 1000; }
                 else if (k == 1 && md.pitchCount > 0) {
                     var pitchPose = -1;
                     if (poses[k] >= md.pitchStart && poses[k] < md.pitchStart + 28) pitchPose = poses[k] - md.pitchStart;
@@ -2856,15 +2856,19 @@ function W.createView()
                     }
                 }
                 // building a pose takes a few ms: one per frame at most, the others keep the pose they have one frame longer
+                // The picture and the triangles of an upper body belong together: the shield's is 512 x 704, the body's 512 x 512, and the texture spots (u, v) of one
+                // drawn on the other are somebody else's pixels. So the picture changes in the very moment the geometry does, never before it is there.
                 var built = W3.models.get(slot).geo.exists(no);
+                var slotChanged = k == 1 && part.slot != slot;
                 if (!built && W3.models.get(slot).lazy) {            // (these are quick: three a frame)
                     if (want < 0 && W3.posesBuilt < 3) { W3.posesBuilt++; want = slot * 10000 + no; }
-                } else if ((part.pose != poses[k] || part.pitchIndex != pitchIndex) && (built || W3.posesBuilt < 1)) {
+                } else if ((part.pose != poses[k] || part.pitchIndex != pitchIndex || slotChanged) && (built || W3.posesBuilt < 1)) {
                     if (!built) W3.posesBuilt++;
                     var tg0 = prof ? T.stamp() : 0.0;
                     var geoNow = geoAt(slot, no);
                     var tg1 = prof ? T.stamp() : 0.0;
                     part.m.geometry = geoNow;
+                    if (slotChanged) { part.m.material = W3.models.get(slot).mat; part.slot = slot; }
                     if (prof) { tGeo += tg1 - tg0; tSet += T.stamp() - tg1; tBuilt += ' part' + k + ' ' + slot + '/' + no + (built ? '' : ' (built now)'); }
                     part.pose = poses[k];
                     part.pitchIndex = pitchIndex;
@@ -3444,10 +3448,25 @@ local function modelSlot(name)
     end
     return modelLoaded[name] and MODEL_SLOT[name] or nil
 end
+local SHIELD_SLOT = {}                                        -- class -> the slot of its upper bodies with the shield, or false (then those of the default CT)
+local function shieldSlot(name, slot)
+    if SHIELD_SLOT[name] == nil then
+        local at = nextSlot
+        nextSlot = nextSlot + 1
+        RAW_BODY[at] = 'm_' .. name .. '_shield'
+        if body(at, 'm_' .. name .. '_shield') then
+            SHIELD_SLOT[name] = at
+            if type(w3ShieldOf) == 'function' then w3ShieldOf(slot, at) end
+        else SHIELD_SLOT[name] = false end
+    end
+end
 function W.hasModel(name) return not loadModels() and modelSlot(name) ~= nil end
 function W.soldier(slot, team, legs, torso, aimYaw, legYaw, dz, x, y, z, camX, camY, pitch, weapon, vip, model)
     if loadModels() then return end
-    if model and not (vip and vipModel) then team = modelSlot(model) or team end
+    if model and not (vip and vipModel) then
+        team = modelSlot(model) or team
+        if shieldOk and torso >= 1000 and team >= 13 then shieldSlot(model, team) end      -- (the first time one is seen with the shield: its own upper body is made)
+    end
     if vip and vipModel then team = VIP_SLOT end
     bodyShown[slot] = true
     showBody('P' .. slot, team, legs, torso, x, y, z, dz, legYaw, aimYaw, pitch or 0, (weaponsOk and weapon) or -1)
