@@ -874,6 +874,23 @@ function RP.step(dt)
     if tgt and tgt ~= me then me.x, me.y, me.jumpZ, me.team = tgt.x, tgt.y, tgt.jumpZ, tgt.team end
 end
 
+-- PlayState.waitReadySpr ("PRESS ACCEPT TO START", then "waiting for other player..."): PEO hides it itself when its server says "startSong", which does not come in
+-- the case of a player who leaves during the loading screen. The mod starts the match then (arenaAllReady), and the text goes with it.
+function hideWaitText()
+    runHaxeCode([==[
+        var s = Reflect.getProperty(game, 'waitReadySpr');
+        if (s != null) {
+            var f = Reflect.getProperty(game, 'freakyFlicker');
+            if (f != null) { try { f.stop(); } catch (e:Dynamic) {} }
+            var t = Reflect.getProperty(game, 'readyTween');
+            if (t != null) { try { t.cancel(); } catch (e:Dynamic) {} }
+            s.alpha = 0;
+            s.visible = false;
+            try { game.remove(s, true); } catch (e:Dynamic) {}
+        }
+    ]==])
+end
+
 function onUpdate(elapsed)
     if not BSP then return end
     if not me then return end
@@ -891,7 +908,13 @@ function onUpdate(elapsed)
     inputTick(dt)                                           -- touch buttons and gamepad (engine/touch.lua)
     if online and not V.started and type(_G.arenaAllReady) == 'function' then
         local ok, ready = pcall(arenaAllReady)
-        if ok and ready == true then V.started = true end
+        if ok and ready == true then V.started = true V.waitHideUntil = clock + 4 end
+    end
+    if online and not V.waitDone and getProperty('startedCountdown') == true then V.waitDone = true V.waitHideUntil = V.waitHideUntil or clock + 4 end      -- (the countdown began: either way)
+    if V.waitHideUntil and clock >= (V.waitHideAt or 0) then      -- PEO's "waiting for other player...": it stays on screen when somebody left while it was loading
+        V.waitHideAt = clock + 0.25
+        hideWaitText()
+        if clock > V.waitHideUntil then V.waitHideUntil = nil end
     end
     local live = game.phase == PH_LIVE
     local frozen = game.phase == PH_FREEZE
